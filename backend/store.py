@@ -192,11 +192,15 @@ class Store:
 
     # -- preferences ------------------------------------------------------
 
-    def preferences(self):
+    def preferences(self, effective: bool = True):
         with self.engine.connect() as db:
             stored = db.execute(select(settings.c.config).where(settings.c.id == 1)).scalar_one()
         # Settings saved by an older version lack newer fields; their defaults apply until the owner saves.
-        return {**Preferences().model_dump(), **stored}
+        value = {**Preferences().model_dump(), **stored}
+        # An empty search address means the built-in one; the stored value stays empty so clearing returns to it.
+        if effective and not value.get("search_url"):
+            value["search_url"] = self.config.default_search_url
+        return value
 
     def set_preferences(self, value):
         with self.engine.begin() as db:

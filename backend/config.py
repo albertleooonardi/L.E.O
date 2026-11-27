@@ -45,6 +45,8 @@ class Config:
     sandbox_token: str = field(default_factory=lambda: os.getenv("LEO_SANDBOX_TOKEN", ""), repr=False)
     # Local launcher: a pinned npm 9Router server, managed as loopback-only child processes instead of Docker.
     local_router_entry: str = field(default_factory=lambda: os.getenv("LEO_LOCAL_ROUTER_ENTRY", ""))
+    # The SearXNG address the launcher bundles; used whenever the owner has not saved their own search address.
+    default_search_url: str = field(default_factory=lambda: os.getenv("LEO_DEFAULT_SEARCH_URL", "").rstrip("/"))
     frontend_dir: Path = field(default_factory=lambda: Path(__file__).resolve().parents[1] / "frontend/dist")
 
     def __post_init__(self):

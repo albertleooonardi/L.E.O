@@ -36,6 +36,13 @@ def add_provider(store, **kwargs):
     return store.save_connection(Connection(name='Local test', protocol='openai', base_url='http://local.test/v1', model='test-model', free=True, local=True, **kwargs).model_dump(), user_id=store.user_id)
 
 
+def saved_settings(client):
+    """The settings form as the browser sends it back: without the read-only built-in search address."""
+    body = client.get('/api/settings').json()
+    body.pop('default_search_url')
+    return body
+
+
 def make_run(store, mode='quick', prompt='Write a Python add function', **kwargs):
     import uuid
     return store.create_run(RunInput(prompt=prompt, mode=mode, request_id=str(uuid.uuid4()), **kwargs), store.user_id)

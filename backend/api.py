@@ -629,7 +629,8 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
 
     @app.get("/api/settings")
     def read_settings():
-        return store.preferences()
+        # The stored values, so saving the form never writes the built-in search address; the default is shown alongside.
+        return {**store.preferences(effective=False), "default_search_url": config.default_search_url}
 
     @app.put("/api/settings")
     def write_settings(body: Preferences, user: CurrentUser = Depends(require_admin)):

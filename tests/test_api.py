@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from backend.api import create_app
 from backend.schemas import Connection, RunInput
-from .conftest import add_provider, make_run
+from .conftest import add_provider, make_run, saved_settings
 
 
 def test_keys_are_encrypted_and_never_returned(client, store):
@@ -33,7 +33,7 @@ def test_invalid_settings_and_urls_do_not_echo_secrets(client):
     response = client.post('/api/connections', json={'name': 'bad', 'base_url': 'file:///tmp/test', 'model': 'x', 'api_key': 'hidden-value'})
     assert response.status_code == 422
     assert 'hidden-value' not in response.text
-    response = client.put('/api/settings', json={**client.get('/api/settings').json(), 'context_tokens': 1024, 'max_output_tokens': 2048})
+    response = client.put('/api/settings', json={**saved_settings(client), 'context_tokens': 1024, 'max_output_tokens': 2048})
     assert response.status_code == 422
 
 
@@ -119,7 +119,7 @@ def test_one_key_serves_many_models_on_the_same_host_only(client, store):
 def test_search_test_explains_missing_setup_and_settings_validate_url(client):
     response = client.post('/api/search/test')
     assert response.status_code == 400 and 'not set up' in response.json()['detail']
-    bad = client.put('/api/settings', json={**client.get('/api/settings').json(), 'search_url': 'ftp://x'})
+    bad = client.put('/api/settings', json={**saved_settings(client), 'search_url': 'ftp://x'})
     assert bad.status_code == 422
-    good = client.put('/api/settings', json={**client.get('/api/settings').json(), 'search_url': 'http://localhost:8888/'})
+    good = client.put('/api/settings', json={**saved_settings(client), 'search_url': 'http://localhost:8888/'})
     assert good.status_code == 200 and good.json()['search_url'] == 'http://localhost:8888'
