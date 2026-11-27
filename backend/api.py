@@ -101,7 +101,13 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
                 saved["url"] = await router_manager.ensure_router(user_id, saved["password"])
                 store.save_router(user_id, saved["url"], saved["password"])
             elif create:  # Removed after its last account was disconnected; persisted data remains.
-                await router_manager.ensure_router(user_id, saved["password"])
+                url = await router_manager.ensure_router(user_id, saved["password"])
+                if url and url != saved["url"]:
+                    # It came back at another address (the local launcher's port file was reset): models follow it.
+                    moved = store.move_connections(user_id, saved["url"], url)
+                    store.set_router_url(user_id, url)
+                    print(f"L.E.O.: the model router moved from {saved['url']} to {url}; updated {moved} models")
+                    saved["url"] = url
             router = NineRouter(saved["url"], saved["password"])
             if create:
                 await router.wait_ready()
@@ -154,8 +160,12 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         try:
             if local_routers:
                 # Restore before accepting requests, including models called directly by the worker.
+                # One router that cannot start (its port taken, say) must not keep every other user out.
                 for uid in store.router_users():
-                    await router_for(uid, create=True)
+                    try:
+                        await router_for(uid, create=True)
+                    except (RouterError, OSError) as exc:
+                        print(f"L.E.O.: the model router of user {uid} did not start ({exc}); Settings → Models tries again")
             if sandbox:
                 app.state.adopting = asyncio.create_task(adopt_legacy_routers())
             if signins and config.router9_callback_port:

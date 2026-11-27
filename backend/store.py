@@ -388,6 +388,10 @@ class Store:
             db.execute(insert(routers).values(user_id=user_id, url=url, secret=self.cipher.encrypt(password.encode()).decode(),
                                               created_at=time.time()))
 
+    def set_router_url(self, user_id: str, url: str) -> None:
+        with self.engine.begin() as db:
+            db.execute(update(routers).where(routers.c.user_id == user_id).values(url=url))
+
     def connection_owners(self, base: str) -> set[str]:
         """Users with a connection at `base…`."""
         with self.engine.connect() as db:
