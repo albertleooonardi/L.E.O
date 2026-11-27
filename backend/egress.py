@@ -1,19 +1,25 @@
-"""Egress proxy for agent sandboxes: package registries only.
+"""Egress proxy for agent sandboxes (package registries only) and for the agent's browser (any public host).
 
 Sandboxes sit on an internal Docker network with no route out; this proxy is their only exit. It accepts HTTPS
 CONNECT tunnels and plain-HTTP requests to allowlisted hosts (npm, PyPI, crates.io, the Go proxy, RubyGems, Maven
-Central by default), and only when every address the host resolves to is public. Everything else gets a 403 that
-tells the agent why. Run with `python -m backend.egress`.
+Central by default) on ports 80 and 443, and only when every address the host resolves to is public. Everything else
+gets a 403 that tells the agent why. Run with `python -m backend.egress`.
 
 LEO_EGRESS_ALLOW replaces the allowlist; LEO_EGRESS_ALLOW_EXTRA adds to it. An entry that starts with a dot
-(".example.com") also allows its subdomains.
+(".example.com") also allows its subdomains. An entry of "*" allows any host on any port, still only at public
+addresses: the agent's headless browser runs behind such a copy, which is its only guard against reaching this
+machine (L.E.O., model routers, other local services), the private network, and cloud metadata addresses.
+LEO_EGRESS_HOST and LEO_EGRESS_PORT set where the proxy listens (default 0.0.0.0:3128).
+
+The proxy connects to the address it checked, never to the hostname again, so DNS rebinding cannot swap in a private
+address between the check and the connection. TLS clients keep their SNI and plain-HTTP requests keep their Host header.
 """
 import asyncio
 import logging
 import os
 import socket
 
-from .tools import _public_host
+from .tools import public_addresses
 
 DEFAULT_ALLOW = ["registry.npmjs.org", "registry.yarnpkg.com", "pypi.org", "files.pythonhosted.org", "crates.io",
                  "index.crates.io", "static.crates.io", "proxy.golang.org", "sum.golang.org", "rubygems.org",
@@ -31,6 +37,8 @@ def allowlist():
 
 
 def allowed(host, rules):
+    if "*" in rules:
+        return True
     host = host.lower().rstrip(".")
     return any(host == rule or (rule.startswith(".") and (host.endswith(rule) or host == rule[1:])) for rule in rules)
 
@@ -43,13 +51,17 @@ def parse_target(line):
     method, target, _ = parts
     if method == "CONNECT":
         host, _, port = target.rpartition(":")
-        return (method, host.strip("[]"), int(port), None) if port.isdigit() else None
+        return (method, host.strip("[]"), int(port), None) if _digits(port) else None
     if not target.lower().startswith("http://"):
         return None
     rest = target[7:]
     authority, slash, path = rest.partition("/")
     host, _, port = authority.rpartition(":") if ":" in authority else (authority, "", "80")
-    return (method, host, int(port), "/" + path if slash else "/") if port.isdigit() else None
+    return (method, host.strip("[]"), int(port), "/" + path if slash else "/") if _digits(port) else None
+
+
+def _digits(port):
+    return port.isascii() and port.isdigit()  # str.isdigit alone accepts "²", which int() rejects.
 
 
 async def pipe(reader, writer):
@@ -69,13 +81,17 @@ async def pipe(reader, writer):
             pass
 
 
-def denied(writer, reason):
-    body = f"L.E.O. sandbox: {reason}. Sandboxes can only reach package registries; use the web_search and read_url tools for the web.\n"
+def denied(writer, reason, any_host=False):
+    if any_host:
+        body = f"L.E.O. browser: {reason}. The agent's browser can only open public web addresses.\n"
+    else:
+        body = f"L.E.O. sandbox: {reason}. Sandboxes can only reach package registries; use the web_search and read_url tools for the web.\n"
     writer.write(f"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}".encode())
 
 
 async def handle(reader, writer, rules, resolver=socket.getaddrinfo):
     upstream = None
+    any_host = "*" in rules
     try:
         head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 30)
         if len(head) > MAX_HEAD:
@@ -83,17 +99,24 @@ async def handle(reader, writer, rules, resolver=socket.getaddrinfo):
         lines = head.decode("latin-1").split("\r\n")
         target = parse_target(lines[0])
         if not target:
-            denied(writer, "unsupported proxy request")
+            denied(writer, "unsupported proxy request", any_host)
             return
         method, host, port, path = target
-        if port not in (80, 443) or not allowed(host, rules):
+        if any_host and not 1 <= port <= 65535:
+            logger.info("denied %s %s:%s", method, host, port)
+            denied(writer, f"port {port} is not valid", any_host)
+            return
+        if not any_host and (port not in (80, 443) or not allowed(host, rules)):
             logger.info("denied %s %s:%s", method, host, port)
             denied(writer, f"{host} is not on the package registry allowlist")
             return
-        if not await asyncio.to_thread(_public_host, host, resolver):
-            denied(writer, f"{host} does not resolve to a public address")
+        addresses = await asyncio.to_thread(public_addresses, host, resolver)
+        if not addresses:
+            logger.info("denied %s %s:%s (not public)", method, host, port)
+            denied(writer, f"{host} does not resolve to a public address", any_host)
             return
-        upstream_reader, upstream = await asyncio.wait_for(asyncio.open_connection(host, port), 15)
+        # Connect to the address that was checked: resolving the name again could return a private one.
+        upstream_reader, upstream = await asyncio.wait_for(asyncio.open_connection(addresses[0], port), 15)
         if method == "CONNECT":
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await writer.drain()
@@ -123,6 +146,10 @@ async def serve(host="0.0.0.0", port=3128):
         await server.serve_forever()
 
 
-if __name__ == "__main__":
+def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    asyncio.run(serve(port=int(os.getenv("LEO_EGRESS_PORT", "3128"))))
+    asyncio.run(serve(host=os.getenv("LEO_EGRESS_HOST", "0.0.0.0"), port=int(os.getenv("LEO_EGRESS_PORT", "3128"))))
+
+
+if __name__ == "__main__":
+    main()
