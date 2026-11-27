@@ -11,7 +11,7 @@ from backend import connector_sessions
 from backend.api import create_app
 from backend.connector_sessions import SessionPool
 from backend.connectors import Connectors
-from backend.mcp_client import MCPClient, MCPError, NeedsAuth
+from backend.mcp_client import MCPClient, MCPError, NeedsAuth, StaleSession
 from backend.worker import process_one
 from .conftest import add_provider, make_run
 from .test_agent import tool_reply
@@ -35,10 +35,12 @@ def pool(monkeypatch):
 
 
 class SessionServer:
-    """An MCP server that issues a new Mcp-Session-Id per initialize, records DELETEs and answers 404 for unknown ids."""
+    """An MCP server that issues a new Mcp-Session-Id per initialize, records DELETEs and answers 404 for unknown ids.
+    Tool `bad` answers a JSON-RPC error, `slow` times out after the server got it, `broken` answers HTTP 500;
+    `failing_inits` initializes answer HTTP 500 first."""
 
     def __init__(self):
-        self.live, self.issued, self.deleted, self.calls, self.requests = set(), 0, [], [], 0
+        self.live, self.issued, self.deleted, self.calls, self.requests, self.failing_inits = set(), 0, [], [], 0, 0
 
     def __call__(self, request):
         self.requests += 1
@@ -51,6 +53,9 @@ class SessionServer:
             return httpx.Response(200)
         body = json.loads(request.content)
         if body['method'] == 'initialize':
+            if self.failing_inits:
+                self.failing_inits -= 1
+                return httpx.Response(500)
             self.issued += 1
             session = f's{self.issued}'
             self.live.add(session)
@@ -62,6 +67,12 @@ class SessionServer:
             return httpx.Response(202)
         name = body['params']['name']
         self.calls.append((session, name))
+        if name == 'bad':
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'error': {'code': -32602, 'message': 'Invalid params'}})
+        if name == 'slow':
+            raise httpx.ReadTimeout('slow page', request=request)
+        if name == 'broken':
+            return httpx.Response(500)
         text = f'{session}:{name}'
         return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'content': [{'type': 'text', 'text': text}]}})
 
@@ -114,13 +125,57 @@ async def test_scope_reuses_one_session():
 
 
 async def test_concurrent_calls_share_one_session_and_close_waits_for_them():
-    server, pool = SessionServer(), SessionPool()
-    transport = httpx.MockTransport(server)
-    results = await asyncio.gather(*(pool.call(browser(), 'run:a', f'tool{n}', {}, None, transport) for n in range(3)),
-                                   pool.close_scope('run:a'))
-    assert [r['text'] for r in results[:3]] == ['s1:tool0', 's1:tool1', 's1:tool2'] and server.issued == 1
+    """Calls in one scope queue on its session; closing waits for the call in flight, and a call made after the close
+    began gets a new session instead of the one being closed."""
+    server, pool, gate, started = SessionServer(), SessionPool(), asyncio.Event(), asyncio.Event()
+
+    async def gated(request):
+        if request.method == 'POST' and b'"hold"' in request.content:
+            started.set()
+            await gate.wait()
+        return server(request)
+
+    transport = httpx.MockTransport(gated)
+    held = asyncio.create_task(pool.call(browser(), 'run:a', 'hold', {}, None, transport))
+    await started.wait()
+    queued = asyncio.create_task(pool.call(browser(), 'run:a', 'queued', {}, None, transport))
+    await asyncio.sleep(0)
+    closing = asyncio.create_task(pool.close_scope('run:a'))
+    await asyncio.sleep(0.05)
+    assert not closing.done() and server.deleted == [], 'the close waits for the call in flight'
+    later = asyncio.create_task(pool.call(browser(), 'run:a', 'later', {}, None, transport))
+    assert (await later)['text'] == 's2:later', 'a call after the close began does not use the closing session'
+    gate.set()
+    assert (await held)['text'] == 's1:hold' and (await queued)['text'] == 's1:queued'
+    await closing
+    assert server.deleted == ['s1'] and server.calls == [('s2', 'later'), ('s1', 'hold'), ('s1', 'queued')]
     await pool.close_scope('run:a')
-    assert server.deleted == ['s1'] and not pool.entries
+    assert server.deleted == ['s1', 's2'] and not pool.entries
+
+
+async def test_a_cancelled_close_still_finishes():
+    """A worker cancelled while closing a session does not cut the DELETE off or leak the httpx client."""
+    server, pool, gate, deleting = SessionServer(), SessionPool(), asyncio.Event(), asyncio.Event()
+    finished = []
+
+    async def slow_delete(request):
+        if request.method == 'DELETE':
+            deleting.set()
+            await gate.wait()
+            finished.append(request.headers['mcp-session-id'])
+        return server(request)
+
+    await pool.call(browser(), 'run:a', 'navigate', {}, None, httpx.MockTransport(slow_delete))
+    http = pool.entries[('browser-1', 'run:a')].client.http
+    closing = asyncio.create_task(pool.close_scope('run:a'))
+    await deleting.wait()
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    gate.set()
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert finished == ['s1'] and server.deleted == ['s1'] and http.is_closed and not pool.entries
 
 
 async def test_scopes_get_separate_sessions():
@@ -144,25 +199,50 @@ async def test_stale_session_is_replaced_once():
     await pool.close_scope('run:a')
 
 
-async def test_a_failing_server_is_retried_only_once():
+async def test_a_stale_session_is_retried_only_once():
     pool, opened = SessionPool(), []
 
-    def broken(request):
+    def forgetful(request):  # Issues a session, then never knows it.
         if request.method == 'DELETE':
-            return httpx.Response(200)
+            return httpx.Response(404)
         body = json.loads(request.content)
         if body['method'] == 'initialize':
             opened.append(1)
             return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {}}, headers={'mcp-session-id': f'x{len(opened)}'})
-        if 'id' not in body:
-            return httpx.Response(202)
-        return httpx.Response(500)
+        return httpx.Response(202) if 'id' not in body else httpx.Response(404)
 
-    with pytest.raises(MCPError, match='HTTP 500'):
-        await pool.call(browser(), 'run:a', 'navigate', {}, None, httpx.MockTransport(broken))
+    with pytest.raises(StaleSession):
+        await pool.call(browser(), 'run:a', 'navigate', {}, None, httpx.MockTransport(forgetful))
     assert len(opened) == 2
     await pool.close_scope('run:a')
     assert not pool.entries
+
+
+async def test_a_failed_open_is_retried_once():
+    server, pool = SessionServer(), SessionPool()
+    server.failing_inits = 1
+    assert (await pool.call(browser(), 'run:a', 'navigate', {}, None, httpx.MockTransport(server)))['text'] == 's1:navigate'
+    server.failing_inits = 2
+    with pytest.raises(MCPError, match='HTTP 500'):
+        await pool.call(browser(), 'run:b', 'navigate', {}, None, httpx.MockTransport(server))
+    assert server.issued == 1
+    await pool.close_scope('run:a')
+    await pool.close_scope('run:b')
+
+
+@pytest.mark.parametrize('tool, error', [('bad', 'Invalid params'), ('slow', 'did not answer in time'), ('broken', 'HTTP 500')])
+async def test_other_errors_keep_the_session_and_are_not_repeated(tool, error):
+    """A JSON-RPC error, a timeout or a server error is the caller's to handle: the page stays and nothing is sent twice."""
+    server, pool = SessionServer(), SessionPool()
+    transport = httpx.MockTransport(server)
+    await pool.call(browser(), 'run:a', 'navigate', {}, None, transport)
+    with pytest.raises(MCPError, match=error) as raised:
+        await pool.call(browser(), 'run:a', tool, {}, None, transport)
+    assert not isinstance(raised.value, StaleSession)
+    again = await pool.call(browser(), 'run:a', 'snapshot', {}, None, transport)
+    assert again['text'] == 's1:snapshot' and server.issued == 1 and server.deleted == []
+    assert server.calls == [('s1', 'navigate'), ('s1', tool), ('s1', 'snapshot')], 'the failed call was sent once'
+    await pool.close_scope('run:a')
 
 
 async def test_a_refused_token_keeps_the_session_for_a_retry():
@@ -194,13 +274,17 @@ async def test_close_scope_deletes_the_session():
     assert server.deleted == ['s1', 's2'] and not pool.entries
 
 
-async def test_idle_entries_are_closed():
+async def test_idle_cli_entries_are_closed_but_runs_keep_theirs():
+    """A CLI process can exit without a word, so its idle session closes; a run waiting for approval keeps its page."""
     server, pool = SessionServer(), SessionPool(idle_seconds=0)
     transport = httpx.MockTransport(server)
     await pool.call(browser(), 'run:a', 'navigate', {}, None, transport)
-    await pool.call(browser(), 'run:b', 'navigate', {}, None, transport)
-    assert server.deleted == ['s1'] and list(pool.entries) == [('browser-1', 'run:b')]
-    await pool.close_scope('run:b')
+    await pool.call(browser(), 'cli:u1:x', 'navigate', {}, None, transport)
+    await pool.call(browser(), 'cli:u1:y', 'navigate', {}, None, transport)
+    assert server.deleted == ['s2'] and set(pool.entries) == {('browser-1', 'run:a'), ('browser-1', 'cli:u1:y')}
+    assert (await pool.call(browser(), 'run:a', 'snapshot', {}, None, transport))['text'] == 's1:snapshot'
+    await pool.close_scope('run:a')
+    await pool.close_scope('cli:u1:y')
 
 
 async def test_remote_connectors_are_not_pooled(store, pool):

@@ -2,16 +2,34 @@
 
 The agent browser gives each MCP session its own browser context, so a page opened in one call must still be there in
 the next. A chat run (scope `run:<run id>`) or a CLI process (scope `cli:<user id>:<scope>`) keeps one session per
-connector here until the run ends, the scope is closed, or the session sits idle too long.
+connector here until the run ends or the scope is closed; a CLI scope's session also closes when it sits idle too long
+(a CLI process can exit without saying so, while a run waiting for approval must keep its page however long it waits).
 """
 import asyncio
 import contextlib
 import logging
 import time
 
-from .mcp_client import MCPClient, MCPError, NeedsAuth
+from .mcp_client import MCPClient, MCPError, NeedsAuth, StaleSession
 
 logger = logging.getLogger("leo.connector_sessions")
+
+
+def _report(closing):
+    """Log a failed close; a session that fails to close is gone all the same."""
+    if not closing.cancelled() and closing.exception() is not None:
+        logger.warning("Closing an MCP session failed", exc_info=closing.exception())
+
+
+async def _finish(closing):
+    """Run a close to the end in its own task. If the caller is cancelled (a worker stopping a run), the close still
+    finishes (DELETE sent, httpx client closed) instead of being cut off and leaking the client. Errors are logged."""
+    task = asyncio.ensure_future(closing)
+    task.add_done_callback(_report)
+    try:
+        await asyncio.shield(task)
+    except Exception:  # noqa: BLE001 - logged by _report.
+        pass
 
 
 class _Entry:
@@ -30,14 +48,19 @@ class SessionPool:
         self.entries = {}  # (connector id, scope) -> _Entry
 
     async def call(self, connector: dict, scope: str, tool: str, arguments: dict, token: str | None, transport) -> dict:
-        """Call `tool` in this scope's session for the connector, opening it on first use. A failed call (other than
-        the server asking for a sign-in) drops the session and is tried once more on a fresh one."""
+        """Call `tool` in this scope's session for the connector, opening it on first use.
+
+        Only a session the server no longer knows (StaleSession), or a failure to open one, is retried, once, on a fresh
+        session. Any other error (a timeout, a JSON-RPC error, a sign-in) is raised with the session kept and the call
+        not repeated: the server may already have acted on it, and the page must survive one bad call."""
         await self._close_idle()
         key = (connector["id"], scope)
         while True:
             entry = self.entries.setdefault(key, _Entry())
             async with entry.lock:
-                if entry.closed:  # Closed while this call waited for it; open a new one.
+                # Defensive: entries leave `entries` before they are closed, and asyncio.Lock wakes waiters in order, so
+                # a call queued on this entry runs before the close does. Never use a closed entry all the same.
+                if entry.closed:
                     continue
                 try:
                     return await self._call(entry, connector, tool, arguments, token, transport)
@@ -47,18 +70,23 @@ class SessionPool:
     async def close_scope(self, scope: str) -> None:
         """Close every session of this scope: the run ended, or the CLI process is done."""
         for key in [key for key in self.entries if key[1] == scope]:
-            await self._close(self.entries.pop(key))
+            await _finish(self._close(self.entries.pop(key)))
 
     async def _call(self, entry, connector, tool, arguments, token, transport):
         for attempt in range(2):
-            try:
-                if entry.client is None:
+            if entry.client is None:
+                try:
                     await self._open(entry, connector, token, transport)
-                entry.client.token = token  # A refreshed token is used on the open session.
+                except NeedsAuth:
+                    raise
+                except MCPError:
+                    if attempt:
+                        raise
+                    continue
+            entry.client.token = token  # A refreshed token is used on the open session.
+            try:
                 return await entry.client.call_tool(tool, arguments)
-            except NeedsAuth:  # The session stays: the caller may refresh the token and call again on it.
-                raise
-            except MCPError:
+            except StaleSession:
                 await self._shut(entry)
                 if attempt:
                     raise
@@ -75,10 +103,7 @@ class SessionPool:
         """End the entry's session (sending DELETE), leaving the entry ready to open a new one."""
         stack, entry.stack, entry.client = entry.stack, None, None
         if stack:
-            try:
-                await stack.aclose()
-            except Exception:  # noqa: BLE001 - a session that fails to close is gone all the same.
-                logger.warning("Closing an MCP session failed", exc_info=True)
+            await _finish(stack.aclose())
 
     async def _close(self, entry):
         async with entry.lock:
@@ -86,14 +111,16 @@ class SessionPool:
             await self._shut(entry)
 
     async def _close_idle(self):
-        """Close sessions nobody has used for idle_seconds. Busy entries (a call in flight or waiting) are skipped."""
+        """Close CLI sessions nobody has used for idle_seconds. Busy entries (a call in flight or waiting) are skipped.
+        Run scopes are never swept: the worker closes them when the run ends, and a waiting run keeps its page."""
         now = time.monotonic()
-        idle = [(key, entry) for key, entry in self.entries.items() if now - entry.used >= self.idle_seconds]
+        idle = [(key, entry) for key, entry in self.entries.items()
+                if key[1].startswith("cli:") and now - entry.used >= self.idle_seconds]
         for key, entry in idle:
             # Re-checked after each await: the entry may have been used, replaced or closed meanwhile.
             if self.entries.get(key) is entry and not entry.lock.locked() and now - entry.used >= self.idle_seconds:
                 del self.entries[key]
-                await self._close(entry)
+                await _finish(self._close(entry))
 
 
 POOL = SessionPool()

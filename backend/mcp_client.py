@@ -22,6 +22,10 @@ class MCPError(Exception):
     pass
 
 
+class StaleSession(MCPError):
+    """HTTP 404 for a request carrying an Mcp-Session-Id: the server no longer knows the session (it expired or restarted)."""
+
+
 class NeedsAuth(MCPError):
     """HTTP 401: the server wants an OAuth sign-in (or a better token). `challenge` is its WWW-Authenticate header."""
 
@@ -102,6 +106,8 @@ class MCPClient:
             raise MCPError(f"Could not reach the connector: {type(exc).__name__}") from exc
         if response.status_code == 401:
             raise NeedsAuth(response.headers.get("www-authenticate", ""))
+        if response.status_code == 404 and self.session_id:
+            raise StaleSession("The connector no longer knows this session")
         if not response.is_success:
             raise MCPError(f"The connector returned HTTP {response.status_code}")
         if response.headers.get("mcp-session-id"):
