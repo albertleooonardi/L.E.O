@@ -5,7 +5,7 @@ Used by the API (Settings → Connectors) and by the worker, whose sub-agents ca
 import re
 import time
 
-from . import mcp_auth
+from . import connector_sessions, mcp_auth
 from .mcp_client import MCPClient, MCPError, NeedsAuth, check_url
 
 PERMISSIONS = ("ask", "allow", "deny")
@@ -78,19 +78,32 @@ class Connectors:
             self.store.update_connector(connector["id"], connector["user_id"], secret=connector["secret"])
         return tokens["access_token"]
 
-    async def session(self, connector, action):
-        """Run `action(client)` in a fresh MCP session; an OAuth connector gets one token refresh after a 401."""
+    async def check(self, connector):
+        """Refuse a connector whose address is not allowed. Every call goes through here, pooled or not."""
         await check_url(connector["url"], self.allow_private)
-        for attempt in range(2):
-            client = MCPClient(connector["url"], await self.token(connector, force_refresh=attempt == 1), self.transport)
+
+    async def signed(self, connector, attempt):
+        """Run `attempt(token)`; an OAuth connector gets one token refresh after a 401."""
+        for retry in range(2):
+            token = await self.token(connector, force_refresh=retry == 1)
             try:
-                async with client.session():
-                    return await action(client)
+                return await attempt(token)
             except NeedsAuth:
-                if attempt or connector.get("auth") != "oauth":
+                if retry or connector.get("auth") != "oauth":
                     self.mark(connector, "sign_in" if connector.get("auth") == "oauth" else "error",
                               "Sign in again" if connector.get("auth") == "oauth" else "The connector refused the token")
                     raise
+
+    async def session(self, connector, action):
+        """Run `action(client)` in a fresh MCP session; an OAuth connector gets one token refresh after a 401."""
+        await self.check(connector)
+
+        async def attempt(token):
+            client = MCPClient(connector["url"], token, self.transport)
+            async with client.session():
+                return await action(client)
+
+        return await self.signed(connector, attempt)
 
     async def refresh_tools(self, connector):
         """Re-read the tool list. Tools that disappeared lose their permission; new ones start at Ask."""
@@ -106,5 +119,9 @@ class Connectors:
         return self.store.update_connector(connector["id"], connector["user_id"],
                                            config={"tools": tools, "permissions": permissions, "status": "connected", "error": None})
 
-    async def call(self, connector, tool, arguments):
-        return await self.session(connector, lambda client: client.call_tool(tool, arguments))
+    async def call(self, connector, tool, arguments, scope: str | None = None):
+        """Call a tool. With a scope, a stateful connector (the agent browser) reuses that scope's open session."""
+        if not scope or connector.get("builtin") != "browser":
+            return await self.session(connector, lambda client: client.call_tool(tool, arguments))
+        await self.check(connector)
+        return await self.signed(connector, lambda token: connector_sessions.POOL.call(connector, scope, tool, arguments, token, self.transport))

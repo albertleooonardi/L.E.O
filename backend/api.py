@@ -1004,6 +1004,7 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
     class ConnectorCall(BaseModel):
         tool: str = Field(min_length=1, max_length=128)
         arguments: dict = Field(default_factory=dict)
+        scope: str = Field(default="", max_length=64)  # One per CLI process, so a stateful connector keeps its session.
 
     @app.post(CLI_CONNECTOR_PREFIX + "{connector_id}/call")
     async def cli_connector_call(connector_id: str, body: ConnectorCall, request: Request):
@@ -1014,7 +1015,8 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         if not any(tool["name"] == body.tool for tool in found.get("tools") or []) or (found.get("permissions") or {}).get(body.tool) == "deny":
             raise HTTPException(403, "This tool is not allowed in L.E.O Chat's connector settings")
         try:
-            return await connectors.call(found, body.tool, body.arguments)
+            scope = f"cli:{request.state.user.id}:{body.scope}" if body.scope else None
+            return await connectors.call(found, body.tool, body.arguments, scope=scope)
         except NeedsAuth as exc:
             raise HTTPException(409, "Sign in to this connector again in L.E.O Chat → Settings → Connectors") from exc
         except MCPError as exc:

@@ -4,6 +4,7 @@ import logging
 import time
 import uuid
 
+from . import connector_sessions
 from .config import Config
 from .orchestrator import Orchestrator
 from .sandbox import Sandbox
@@ -46,7 +47,18 @@ async def process_one(store, owner, transport=None, sandbox=None, run_id=None):
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        await close_sessions(store, run["id"], user_id)
     return True
+
+
+async def close_sessions(store, run_id, user_id):
+    """Close the run's connector sessions, unless it is waiting for an approval: its browser page must survive that."""
+    try:
+        current = store.get_run(run_id, user_id, True)
+        if not current or current["status"] != "waiting":
+            await connector_sessions.POOL.close_scope(f"run:{run_id}")
+    except Exception:  # noqa: BLE001 - never let cleanup hide how the run ended.
+        logger.exception("Closing the run's connector sessions failed")
 
 
 async def serve(store=None):

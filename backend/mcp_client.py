@@ -124,10 +124,26 @@ class MCPClient:
     async def session(self):
         async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout, connect=10), transport=self.transport,
                                      follow_redirects=False, trust_env=False) as self.http:
-            await self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
-                                              "clientInfo": {"name": "L.E.O.", "version": "0.1.0"}})
-            await self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
-            yield self
+            try:
+                await self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+                                                  "clientInfo": {"name": "L.E.O.", "version": "0.1.0"}})
+                await self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                yield self
+            finally:
+                await self._end()
+
+    async def _end(self):
+        """Tell the server the session is over (a stateful one, like the agent browser, frees it); failures don't matter."""
+        if not self.session_id:
+            return
+        headers = {"Mcp-Session-Id": self.session_id, "MCP-Protocol-Version": PROTOCOL}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        try:
+            await self.http.delete(self.url, headers=headers, timeout=5)
+        except Exception:  # noqa: BLE001 - the session is being dropped either way.
+            pass
+        self.session_id = None
 
     async def list_tools(self):
         """Every tool, following pagination: [{name, description, input_schema, read_only, destructive}]."""

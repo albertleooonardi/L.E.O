@@ -110,7 +110,7 @@ async def run_tool(o, stage, call, index):
             return {**entry, "status": "denied", "text": "The user declined this call. Continue without it."}
     o.status(stage, f"{connector['name']}: {tool}")
     try:
-        result = await Connectors(o.store, o.transport).call(connector, tool, arguments)
+        result = await Connectors(o.store, o.transport).call(connector, tool, arguments, scope=f"run:{o.id}")
     except NeedsAuth:
         o.store.event(o.id, "warning", {"message": f"{connector['name']} needs you to sign in again (Settings → Connectors)."})
         return {**entry, "status": "failed", "text": "Error: the connector needs the user to sign in again."}
