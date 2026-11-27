@@ -92,7 +92,7 @@ def public_addresses(host, resolver):
     if not host:
         return []
     try:
-        literal = ipaddress.ip_address(host)
+        literal = ipaddress.ip_address(host.split("%")[0])  # Drop an IPv6 zone such as %en0 or %25en0.
     except ValueError:
         literal = None
     if literal is not None:
