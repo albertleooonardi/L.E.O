@@ -416,3 +416,60 @@ def test_denied_content_length_counts_utf8_bytes():
     egress.denied(writer, 'caf\xe9.example is this computer', any_host=True)
     head, _, body = writer.data.partition(b'\r\n\r\n')
     assert int(head.split(b'Content-Length: ')[1].split(b'\r\n')[0]) == len(body)
+
+
+# -- IPv6 LAN neighbours ("*" mode) --------------------------------------------------------
+
+LAN_V6 = '2606:4700:10::abcd'  # The connection's local end; the LAN is 2606:4700:10::/64.
+
+
+@pytest.mark.parametrize('proxy_request', [b'CONNECT nas.example:443 HTTP/1.1\r\n\r\n', b'GET http://nas.example/ HTTP/1.1\r\nHost: nas.example\r\n\r\n'])
+@pytest.mark.parametrize('neighbour', ['2606:4700:10::1', '2606:4700:10::ffff:1234', '2606:4700:10:0:1c4f:d851:4f72:5df9'])
+async def test_star_mode_refuses_an_ipv6_peer_in_the_same_64(proxy_request, neighbour, upstream):
+    upstream.sockname = (LAN_V6, 50000, 0, 0)
+    writer = Writer()
+    await egress.handle(client(proxy_request), writer, ['*'], resolver_for({'nas.example': neighbour}))
+    assert writer.data.startswith(b'HTTP/1.1 403') and b"L.E.O. browser: nas.example is on this computer's local network" in writer.data
+    assert b'200 Connection Established' not in writer.data
+    assert upstream.writers[0].data == b'' and upstream.writers[0].closed
+
+
+async def test_same_64_check_runs_on_fallback_connections(upstream):
+    upstream.sockname = (LAN_V6, 50000, 0, 0)
+    upstream.refuse = {'2606:4700:20::1'}
+    resolve = resolver_for({'nas.example': ['2606:4700:20::1', '2606:4700:10::1']})
+    writer = Writer()
+    await egress.handle(client(b'CONNECT nas.example:443 HTTP/1.1\r\n\r\n'), writer, ['*'], resolve)
+    assert upstream.calls == [('2606:4700:20::1', 443), ('2606:4700:10::1', 443)]
+    assert b"is on this computer's local network" in writer.data and upstream.writers[0].data == b''
+
+
+@pytest.mark.parametrize('peer', ['2606:4700:11::1', '2606:4700:10:1::1', '2a00:1450:4001::200e'])
+async def test_star_mode_allows_an_ipv6_peer_in_another_64(peer, upstream):
+    upstream.sockname = (LAN_V6, 50000, 0, 0)
+    writer = Writer()
+    await egress.handle(client(b'CONNECT far.example:443 HTTP/1.1\r\n\r\n'), writer, ['*'], resolver_for({'far.example': peer}))
+    assert writer.data.startswith(b'HTTP/1.1 200 Connection Established')
+
+
+@pytest.mark.parametrize('local, peer', [
+    ('93.184.216.1', '93.184.216.34'),                    # IPv4 neighbours are not judged by prefix.
+    ('::ffff:192.168.1.55', '::ffff:93.184.216.34'),      # IPv4-mapped ends share ::ffff:0:0/64 but are IPv4.
+])
+async def test_ipv4_connections_are_unaffected_by_the_64_check(local, peer, upstream):
+    upstream.sockname = (local, 50000)
+    writer = Writer()
+    await egress.handle(client(b'CONNECT site.example:443 HTTP/1.1\r\n\r\n'), writer, ['*'], resolver_for({'site.example': peer}))
+    assert writer.data.startswith(b'HTTP/1.1 200 Connection Established')
+
+
+def test_connection_refusal_fails_closed_without_socket_names():
+    assert egress.connection_refusal(Writer({}), 'x.example') == 'x.example is this computer'
+    assert egress.connection_refusal(Writer({'sockname': (LAN_V6, 1, 0, 0), 'peername': ('2606:4700:99::1', 443, 0, 0)}), 'x') is None
+
+
+async def test_allowlist_mode_skips_the_64_check(upstream):
+    upstream.sockname = (LAN_V6, 50000, 0, 0)
+    writer = Writer()
+    await egress.handle(client(b'CONNECT pypi.org:443 HTTP/1.1\r\n\r\n'), writer, ['pypi.org'], resolver_for({'pypi.org': '2606:4700:10::1'}))
+    assert writer.data.startswith(b'HTTP/1.1 200')

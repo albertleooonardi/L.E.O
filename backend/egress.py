@@ -14,11 +14,18 @@ LEO_EGRESS_HOST and LEO_EGRESS_PORT set where the proxy listens (default 0.0.0.0
 The proxy connects only to addresses it checked, never to the hostname again, so DNS rebinding cannot swap in a private
 address between the check and the connection. TLS clients keep their SNI and plain-HTTP requests keep their Host header.
 
-In "*" mode upstreams are untrusted, so two more rules apply. Addresses this machine owns (a public IPv4 on a VPS, a
-laptop's global IPv6) are refused before and after connecting. And a plain-HTTP client connection carries exactly one
-request: anything the client sends after it closes both sides, so a hostile server that keeps the connection open
-never receives the browser's next request for another site. Reaching a LAN device through the router's public address
-(NAT hairpin) is not blocked.
+In "*" mode upstreams are untrusted, so more rules apply:
+- Addresses bound to one of this machine's interfaces (a laptop's global IPv6, a VPS's public IPv4 when it sits on an
+  interface) are refused before connecting, and a connection whose two ends are the same address is refused after.
+- After connecting, an IPv6 peer in the same /64 as the connection's local address is refused: on IPv6 LANs the
+  router, NAS, printers and other computers have global addresses and rely on the router's WAN firewall, which this
+  traffic never crosses.
+- A plain-HTTP client connection carries exactly one request: anything the client sends after it closes both sides,
+  so a hostile server that keeps the connection open never receives the browser's next request for another site.
+
+Not covered: a LAN device reached through the router's public address (NAT hairpin); routed home subnets that use a
+different /64 from this machine's; and on 1:1-NAT clouds (AWS Elastic IP, GCP external IP) the machine's own public
+IPv4, which is not on any interface, so connecting to it reaches the machine's listening services.
 """
 import asyncio
 import errno
@@ -118,13 +125,22 @@ def is_local_address(address):
     return True
 
 
-def talks_to_itself(upstream):
-    """True if a connection's two ends are the same address, i.e. it reached a service on this machine."""
+def connection_refusal(upstream, host):
+    """Why a "*"-mode connection must not be used, or None. Checked before any byte goes upstream.
+
+    Refuses a connection that reached this machine (both ends the same address) and an IPv6 peer in the same /64 as
+    the local end, i.e. a device on this machine's LAN. Fails closed when either end is unknown.
+    """
     local, peer = upstream.get_extra_info("sockname"), upstream.get_extra_info("peername")
     try:
-        return not local or not peer or _ip(local[0]) == _ip(peer[0])
-    except ValueError:
-        return True
+        local, peer = _ip(local[0]), _ip(peer[0])
+    except (TypeError, IndexError, ValueError):
+        return f"{host} is this computer"
+    if local == peer:
+        return f"{host} is this computer"
+    if peer.version == 6 and local.version == 6 and peer in ipaddress.ip_network(f"{local}/64", strict=False):
+        return f"{host} is on this computer's local network"
+    return None
 
 
 async def connect_checked(addresses, port):
@@ -237,9 +253,10 @@ async def handle(reader, writer, rules, resolver=socket.getaddrinfo):
             return
         # Connect only to addresses that were checked: resolving the name again could return a private one.
         upstream_reader, upstream = await connect_checked(addresses, port)
-        if any_host and talks_to_itself(upstream):
-            logger.info("denied %s %s:%s (connected to this computer)", method, host, port)
-            denied(writer, f"{host} is this computer", any_host)
+        refusal = connection_refusal(upstream, host) if any_host else None
+        if refusal:
+            logger.info("denied %s %s:%s (%s)", method, host, port, refusal)
+            denied(writer, refusal, any_host)
             return
         if method == "CONNECT":
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
