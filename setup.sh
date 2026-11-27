@@ -20,6 +20,9 @@ if [ "${LEO_LOCAL_ROUTER:-1}" != "0" ]; then
   # Use the standalone server directly: no global 9router install, tray, or postinstall downloads.
   npm ci --prefix deploy/local-router --ignore-scripts --no-audit --no-fund
 fi
+if [ "${LEO_SEARCH:-1}" != "0" ]; then
+  deploy/searxng/install.sh
+fi
 uv tool install --editable ./leo-cli --with-editable .
 echo
 echo "Ready. Run ./start.sh for the app, then leocode in your project in another terminal."

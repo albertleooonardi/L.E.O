@@ -5,23 +5,24 @@
 #   ./start.sh .leo-bench    workspace in another folder (connections, keys, chats, settings)
 #
 # Installs dependencies on first run, rebuilds the UI when its source changed, starts web search
-# (SearXNG) if it is installed in <workspace>/searxng or already running on port 8888, then runs the
-# API and worker on http://127.0.0.1:8000 and opens it in the browser.
+# (SearXNG from deploy/searxng/runtime, or reuses one already answering on LEO_SEARCH_PORT, default 8888;
+# LEO_SEARCH=0 turns it off), then runs the API and worker on http://127.0.0.1:8000 and opens it in the browser.
 set -euo pipefail
 cd "$(dirname "$0")"
 export LEO_DATA_DIR="${1:-${LEO_DATA_DIR:-.leo}}"
 export LEO_LOCAL_ROUTER="${LEO_LOCAL_ROUTER:-1}"
-SEARXNG_DIR="${SEARXNG_DIR:-$LEO_DATA_DIR/searxng}"
 export LEO_PORT="${LEO_PORT:-8000}"
-if ! [[ "$LEO_PORT" =~ ^[0-9]+$ ]] || [ "$LEO_PORT" -lt 1 ] || [ "$LEO_PORT" -gt 65535 ]; then
-  echo "LEO_PORT must be a port between 1 and 65535." >&2
-  exit 1
-fi
+LEO_SEARCH_PORT="${LEO_SEARCH_PORT:-8888}"
+for var in LEO_PORT LEO_SEARCH_PORT; do
+  if ! [[ "${!var}" =~ ^[0-9]+$ ]] || [ "${!var}" -lt 1 ] || [ "${!var}" -gt 65535 ]; then
+    echo "$var must be a port between 1 and 65535." >&2
+    exit 1
+  fi
+done
 URL="http://127.0.0.1:$LEO_PORT"
+source deploy/lib.sh
 
-listening() { curl -s --max-time 1 "http://127.0.0.1:$1" >/dev/null 2>&1; }
-
-if listening "$LEO_PORT"; then
+if port_busy "$LEO_PORT"; then
   echo "Port $LEO_PORT is already in use; L.E.O. may already be running at $URL." >&2
   exit 1
 fi
@@ -41,15 +42,32 @@ fi
 
 searxng=""
 browser=""
-if listening 8888; then
-  echo "Web search: using SearXNG already running on port 8888"
-elif [ -x "$SEARXNG_DIR/venv/bin/python" ]; then
-  echo "Web search: starting SearXNG on port 8888 (log: $SEARXNG_DIR/searxng.log)"
-  SEARXNG_SETTINGS_PATH="$PWD/deploy/searxng/settings.yml" SEARXNG_SECRET="${SEARXNG_SECRET:-$(openssl rand -hex 24)}" \
-    PYTHONPATH="$SEARXNG_DIR/src" "$SEARXNG_DIR/venv/bin/python" -m searx.webapp >"$SEARXNG_DIR/searxng.log" 2>&1 &
-  searxng=$!
+SEARXNG_RUNTIME="deploy/searxng/runtime"
+if [ "${LEO_SEARCH:-1}" = "0" ]; then
+  echo "Web search: off (LEO_SEARCH=0)"
+elif searxng_answers "$LEO_SEARCH_PORT"; then
+  echo "Web search: using SearXNG already running on port $LEO_SEARCH_PORT"
+  export LEO_DEFAULT_SEARCH_URL="http://127.0.0.1:$LEO_SEARCH_PORT"
+elif port_busy "$LEO_SEARCH_PORT"; then
+  echo "Web search: off (port $LEO_SEARCH_PORT is used by another program; set LEO_SEARCH_PORT)"
 else
-  echo "Web search: off (SearXNG not found in $SEARXNG_DIR; see README → Web research)"
+  # Existing checkouts get the bundled SearXNG on their first start after upgrading.
+  if [ -z "${SEARXNG_DIR:-}" ] && [ ! -x "$SEARXNG_RUNTIME/venv/bin/python" ]; then
+    deploy/searxng/install.sh
+  fi
+  if [ -z "${SEARXNG_DIR:-}" ]; then
+    if [ -x "$SEARXNG_RUNTIME/venv/bin/python" ]; then SEARXNG_DIR="$SEARXNG_RUNTIME"; else SEARXNG_DIR="$LEO_DATA_DIR/searxng"; fi
+  fi
+  if [ -x "$SEARXNG_DIR/venv/bin/python" ]; then
+    echo "Web search: starting SearXNG on port $LEO_SEARCH_PORT (log: $SEARXNG_DIR/searxng.log)"
+    SEARXNG_SETTINGS_PATH="$PWD/deploy/searxng/settings.yml" SEARXNG_SECRET="${SEARXNG_SECRET:-$(openssl rand -hex 24)}" \
+      SEARXNG_PORT="$LEO_SEARCH_PORT" SEARXNG_BIND_ADDRESS=127.0.0.1 \
+      PYTHONPATH="$SEARXNG_DIR/src" "$SEARXNG_DIR/venv/bin/python" -m searx.webapp >"$SEARXNG_DIR/searxng.log" 2>&1 &
+    searxng=$!
+    export LEO_DEFAULT_SEARCH_URL="http://127.0.0.1:$LEO_SEARCH_PORT"
+  else
+    echo "Web search: off (SearXNG is not installed; run deploy/searxng/install.sh)"
+  fi
 fi
 trap '[ -n "$searxng" ] && kill "$searxng" 2>/dev/null; [ -n "$browser" ] && kill "$browser" 2>/dev/null; true' EXIT
 
