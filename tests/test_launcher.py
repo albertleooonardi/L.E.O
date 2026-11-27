@@ -15,10 +15,13 @@ def run(fn, port):
     return subprocess.run(['bash', '-c', f'source "{LIB}" && {fn} {port}'], capture_output=True).returncode
 
 
-def serve(body, content_type):
-    """Start a throwaway HTTP server on a free port that answers every GET with body; return (server, port)."""
+def serve(body, content_type, path='/config'):
+    """Start a throwaway HTTP server on a free port that answers GET path with body (404 elsewhere); return (server, port)."""
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path.split('?')[0] != path:
+                self.send_error(404)
+                return
             data = body.encode()
             self.send_response(200)
             self.send_header('Content-Type', content_type)
@@ -49,13 +52,18 @@ def http_server():
         server.server_close()
 
 
-def test_searxng_answers_accepts_a_json_search(http_server):
-    port = http_server('{"results": []}', 'application/json')
+def test_searxng_answers_accepts_a_searxng_config(http_server):
+    port = http_server('{"engines": []}', 'application/json')
     assert run('searxng_answers', port) == 0
 
 
 def test_searxng_answers_rejects_a_non_searxng_server(http_server):
     port = http_server('<html>hello</html>', 'text/html')
+    assert run('searxng_answers', port) != 0
+
+
+def test_searxng_answers_rejects_json_without_engines(http_server):
+    port = http_server('{"results": []}', 'application/json')
     assert run('searxng_answers', port) != 0
 
 

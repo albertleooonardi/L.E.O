@@ -30,7 +30,9 @@ if [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" != "$SEARXNG_COMMIT" ]; then
   git -C "$SRC" init -q || fail "git init"
   git -C "$SRC" remote remove origin >/dev/null 2>&1
   git -C "$SRC" remote add origin "$SEARXNG_REPO" || fail "git remote"
-  git -C "$SRC" fetch -q --depth 1 origin "$SEARXNG_COMMIT" || fail "download from $SEARXNG_REPO"
+  # Give up when the transfer stays under 1 KB/s for 20 s, so a stalled network cannot hang app start.
+  git -C "$SRC" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch -q --depth 1 origin "$SEARXNG_COMMIT" \
+    || fail "download from $SEARXNG_REPO"
   git -C "$SRC" checkout -q --force FETCH_HEAD || fail "git checkout"
 fi
 rm -f "$DONE"

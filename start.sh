@@ -27,8 +27,10 @@ if port_busy "$LEO_PORT"; then
   exit 1
 fi
 
+ran_setup=""
 if [ ! -d .venv ] || [ ! -d frontend/node_modules ] || { [ "$LEO_LOCAL_ROUTER" != "0" ] && [ ! -f deploy/local-router/node_modules/9router/app/server.js ]; }; then
   ./setup.sh
+  ran_setup=1  # setup.sh already tried the SearXNG install.
 else
   uv sync --frozen
 fi
@@ -43,6 +45,8 @@ fi
 searxng=""
 browser=""
 SEARXNG_RUNTIME="deploy/searxng/runtime"
+searxng_installed() { [ -f "$SEARXNG_RUNTIME/venv/.leo-installed" ]; }  # Written only after a complete install.
+bundled=""
 if [ "${LEO_SEARCH:-1}" = "0" ]; then
   echo "Web search: off (LEO_SEARCH=0)"
 elif searxng_answers "$LEO_SEARCH_PORT"; then
@@ -51,12 +55,12 @@ elif searxng_answers "$LEO_SEARCH_PORT"; then
 elif port_busy "$LEO_SEARCH_PORT"; then
   echo "Web search: off (port $LEO_SEARCH_PORT is used by another program; set LEO_SEARCH_PORT)"
 else
-  # Existing checkouts get the bundled SearXNG on their first start after upgrading.
-  if [ -z "${SEARXNG_DIR:-}" ] && [ ! -x "$SEARXNG_RUNTIME/venv/bin/python" ]; then
-    deploy/searxng/install.sh
-  fi
   if [ -z "${SEARXNG_DIR:-}" ]; then
-    if [ -x "$SEARXNG_RUNTIME/venv/bin/python" ]; then SEARXNG_DIR="$SEARXNG_RUNTIME"; else SEARXNG_DIR="$LEO_DATA_DIR/searxng"; fi
+    # Install, or repair a half-finished install, unless setup.sh already tried during this start.
+    if ! searxng_installed && [ -z "$ran_setup" ]; then
+      deploy/searxng/install.sh
+    fi
+    if searxng_installed; then SEARXNG_DIR="$SEARXNG_RUNTIME"; bundled=1; else SEARXNG_DIR="$LEO_DATA_DIR/searxng"; fi
   fi
   if [ -x "$SEARXNG_DIR/venv/bin/python" ]; then
     echo "Web search: starting SearXNG on port $LEO_SEARCH_PORT (log: $SEARXNG_DIR/searxng.log)"
@@ -64,7 +68,8 @@ else
       SEARXNG_PORT="$LEO_SEARCH_PORT" SEARXNG_BIND_ADDRESS=127.0.0.1 \
       PYTHONPATH="$SEARXNG_DIR/src" "$SEARXNG_DIR/venv/bin/python" -m searx.webapp >"$SEARXNG_DIR/searxng.log" 2>&1 &
     searxng=$!
-    export LEO_DEFAULT_SEARCH_URL="http://127.0.0.1:$LEO_SEARCH_PORT"
+    # Only the bundled, completely installed SearXNG becomes the default; a custom one is started but not assumed.
+    if [ -n "$bundled" ]; then export LEO_DEFAULT_SEARCH_URL="http://127.0.0.1:$LEO_SEARCH_PORT"; fi
   else
     echo "Web search: off (SearXNG is not installed; run deploy/searxng/install.sh)"
   fi
