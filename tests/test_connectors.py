@@ -208,3 +208,145 @@ def test_tool_results_become_text():
     assert result_text({'content': [{'type': 'text', 'text': 'hi'}, {'type': 'image', 'mimeType': 'image/png'}]}) == 'hi\n[image (image/png) omitted]'
     assert result_text({'content': [], 'structuredContent': {'n': 1}}) == '{"n": 1}'
     assert result_text({'content': [{'type': 'text', 'text': 'x' * 30000}]}).endswith('[10000 characters omitted]')
+
+
+# ---------------- the built-in browser (Playwright MCP that start.sh runs on this computer) ----------------
+
+BROWSER_URL = 'http://127.0.0.1:8931/mcp'
+BROWSER_TOOLS = ['browser_navigate', 'browser_snapshot', 'browser_take_screenshot', 'browser_click', 'browser_type', 'browser_evaluate']
+
+
+class FakeBrowser:
+    """Playwright MCP on loopback: a session and a tool list."""
+
+    def __init__(self, tools=BROWSER_TOOLS):
+        self.tools, self.lists = tools, 0
+
+    def __call__(self, request):
+        assert request.url.host == '127.0.0.1', request.url
+        body = json.loads(request.content)
+        if 'id' not in body:
+            return httpx.Response(202)
+        if body['method'] == 'initialize':
+            result = {'protocolVersion': '2025-06-18', 'capabilities': {'tools': {}}}
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': result}, headers={'mcp-session-id': 'browser-1'})
+        if body['method'] == 'tools/list':
+            self.lists += 1
+            tools = [{'name': name, 'description': name, 'inputSchema': {'type': 'object', 'properties': {}}} for name in self.tools]
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'tools': tools}})
+        return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'content': [{'type': 'text', 'text': 'ok'}]}})
+
+
+def test_builtin_browser_appears_for_every_user(store):
+    store.config.browser_url = BROWSER_URL
+    server = FakeBrowser()
+    with connector_client(store, server) as client:
+        [browser] = client.get('/api/connectors').json()
+        assert len(client.get('/api/connectors').json()) == 1, 'listing twice does not add a second browser'
+    assert browser['name'] == 'Browser' and browser['builtin'] == 'browser' and browser['url'] == BROWSER_URL
+    assert browser['auth'] == 'none' and browser['enabled'] and browser['status'] == 'connected'
+    assert [t['name'] for t in browser['tools']] == BROWSER_TOOLS and server.lists == 1
+    other = store.create_user('colleague', Auth.hash_password('colleague-pass'))
+    with connector_client(store, server, Auth(store, store.config).create_session(other['id'])) as colleague:
+        [theirs] = colleague.get('/api/connectors').json()
+    assert theirs['builtin'] == 'browser' and theirs['id'] != browser['id']
+
+
+def test_builtin_browser_that_cannot_be_reached_is_listed_with_an_error(store):
+    store.config.browser_url = BROWSER_URL
+    with connector_client(store, lambda request: httpx.Response(503)) as client:
+        [browser] = client.get('/api/connectors').json()
+    assert browser['builtin'] == 'browser' and browser['status'] == 'error' and browser['error'] and browser['tools'] == []
+
+
+def test_builtin_browser_follows_a_new_url(store):
+    store.config.browser_url = BROWSER_URL
+    with connector_client(store, FakeBrowser()) as client:
+        [before] = client.get('/api/connectors').json()
+        store.config.browser_url = 'http://127.0.0.1:9100/mcp'
+        [after] = client.get('/api/connectors').json()
+    assert after['id'] == before['id'] and after['url'] == 'http://127.0.0.1:9100/mcp' and after['tools'] == before['tools']
+
+
+def test_builtin_browser_cannot_be_deleted_but_can_be_disabled(store):
+    store.config.browser_url = BROWSER_URL
+    with connector_client(store, FakeBrowser()) as client:
+        [browser] = client.get('/api/connectors').json()
+        refused = client.delete(f"/api/connectors/{browser['id']}")
+        assert refused.status_code == 400 and refused.json()['detail'] == 'The built-in browser can be switched off but not removed'
+        assert client.put(f"/api/connectors/{browser['id']}", json={'enabled': False}).status_code == 200
+        [listed] = client.get('/api/connectors').json()
+    assert listed['id'] == browser['id'] and listed['enabled'] is False, 'switched off stays off'
+
+
+def test_builtin_browser_hidden_without_browser_url(store):
+    from types import SimpleNamespace
+
+    from backend.chat_tools import active_connectors
+    from .test_cli_server import anonymous, sign_in_device
+
+    store.config.browser_url = BROWSER_URL
+    with connector_client(store, FakeBrowser()) as client:
+        [browser] = client.get('/api/connectors').json()
+        _, token = sign_in_device(client, store)
+    run = SimpleNamespace(store=store, user_id=store.user_id, state={'connectors': [browser['id']]})
+    assert [c['id'] for c in active_connectors(run)] == [browser['id']]
+    with anonymous(store) as cli:
+        assert [c['id'] for c in cli.get('/api/cli/sync', headers={'Authorization': f'Bearer {token}'}).json()['connectors']] == [browser['id']]
+
+    store.config.browser_url = ''
+    with connector_client(store, FakeBrowser()) as client:
+        assert client.get('/api/connectors').json() == []
+    assert active_connectors(run) == []
+    with anonymous(store) as cli:
+        headers = {'Authorization': f'Bearer {token}'}
+        assert cli.get('/api/cli/sync', headers=headers).json()['connectors'] == []
+        called = cli.post(f"/api/cli/connectors/{browser['id']}/call", headers=headers, json={'tool': 'browser_snapshot'})
+        assert called.status_code == 404
+
+
+async def test_private_url_allowed_only_for_the_configured_browser(store):
+    from backend.connectors import Connectors, ensure_builtin_browser
+    from backend.mcp_client import MCPError
+
+    store.config.browser_url = BROWSER_URL
+    assert not store.config.mcp_allow_private
+    hub = Connectors(store, httpx.MockTransport(FakeBrowser()))
+    builtin = ensure_builtin_browser(store, store.user_id)
+    await hub.check(builtin)
+    assert (await hub.call(builtin, 'browser_snapshot', {}))['text'] == 'ok'
+    assert (await hub.call(builtin, 'browser_snapshot', {}, scope='run:browser-test'))['text'] == 'ok'
+    from backend import connector_sessions
+    await connector_sessions.POOL.close_scope('run:browser-test')
+    # The same address on a connector the user made, even one called Browser, is refused like any private address.
+    impostor = store.create_connector(store.user_id, {'name': 'Browser', 'url': BROWSER_URL, 'auth': 'none', 'enabled': True})
+    with pytest.raises(MCPError):
+        await hub.check(impostor)
+    with pytest.raises(MCPError, match='Blocked'):
+        await hub.check({**impostor, 'url': 'https://127.0.0.1:8931/mcp'})
+    # The built-in itself only passes at the configured address.
+    with pytest.raises(MCPError, match='Blocked'):
+        await hub.check({**builtin, 'url': 'https://127.0.0.1:9999/mcp'})
+    store.config.browser_url = ''
+    with pytest.raises(MCPError):
+        await hub.check(builtin)
+    # Nobody can mark their own connector as built-in.
+    with connector_client(store, FakeBrowser()) as client:
+        made = client.post('/api/connectors', json={'name': 'Browser', 'url': MCP_URL, 'builtin': 'browser'})
+        assert made.status_code == 422
+        assert client.put(f"/api/connectors/{impostor['id']}", json={'builtin': 'browser'}).status_code == 422
+
+
+async def test_browser_tool_permissions_default_by_kind(store):
+    from backend.connectors import BROWSER_ALLOW, Connectors, default_permission, ensure_builtin_browser
+
+    assert {'browser_navigate', 'browser_snapshot', 'browser_take_screenshot'} <= BROWSER_ALLOW
+    assert not BROWSER_ALLOW & {'browser_click', 'browser_type', 'browser_evaluate', 'browser_run_code_unsafe', 'browser_file_upload'}
+    store.config.browser_url = BROWSER_URL
+    hub = Connectors(store, httpx.MockTransport(FakeBrowser()))
+    builtin = ensure_builtin_browser(store, store.user_id)
+    store.update_connector(builtin['id'], store.user_id, config={'permissions': {'browser_snapshot': 'deny'}})
+    refreshed = await hub.refresh_tools(store.get_connector(builtin['id'], store.user_id))
+    assert refreshed['permissions'] == {'browser_navigate': 'allow', 'browser_snapshot': 'deny', 'browser_take_screenshot': 'allow',
+                                        'browser_click': 'ask', 'browser_type': 'ask', 'browser_evaluate': 'ask'}
+    assert default_permission({'name': 'Browser', 'url': BROWSER_URL}, {'name': 'browser_snapshot'}) == 'ask', 'only the built-in'

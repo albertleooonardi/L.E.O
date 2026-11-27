@@ -8,7 +8,7 @@ worker, never calls a tool twice. Tools set to Ask pause the run until the user 
 import json
 
 from .agent import NeedsApproval, clip
-from .connectors import Connectors, slug, tool_specs
+from .connectors import Connectors, slug, tool_specs, visible
 from .context import prepare_context
 from .mcp_client import MCPError, NeedsAuth
 
@@ -21,9 +21,9 @@ LIMIT_NOTE = "You have used every tool call allowed for this answer. Answer now 
 
 
 def active_connectors(o):
-    """The run's connectors as they are now (permissions may change while it runs), enabled and with tools."""
+    """The run's connectors as they are now (permissions may change while it runs), enabled, visible, and with tools."""
     found = [o.store.get_connector(cid, o.user_id) for cid in o.state.get("connectors") or []]
-    return [c for c in found if c and c.get("enabled", True) and c.get("tools")]
+    return [c for c in found if c and visible(c, o.store.config) and c.get("enabled", True) and c.get("tools")]
 
 
 def catalog(connectors):

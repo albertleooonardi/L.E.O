@@ -316,6 +316,7 @@ async def test_pooled_calls_still_check_the_url(store, pool):
 
 async def test_waiting_run_keeps_its_browser_session(store, pool):
     """A page opened before an approval is still there after it; the session closes when the run ends."""
+    store.config.browser_url = URL  # The built-in browser is only there while the launcher runs one.
     add_provider(store, tools=True)
     tools = [{'name': 'navigate', 'description': 'Open a page', 'input_schema': SCHEMA, 'read_only': False},
              {'name': 'click', 'description': 'Click', 'input_schema': SCHEMA, 'read_only': False}]
@@ -352,6 +353,7 @@ def test_cli_call_passes_scope(client, store, pool, monkeypatch):
         return {'text': 'ok', 'is_error': False}
 
     monkeypatch.setattr(pool, 'call', call)
+    store.config.browser_url = URL
     tools = [{'name': 'navigate', 'description': 'Open a page', 'input_schema': SCHEMA, 'read_only': False}]
     connector = store.create_connector(store.user_id, {'name': 'Browser', 'url': URL, 'auth': 'none', 'enabled': True, 'status': 'connected',
                                                        'builtin': 'browser', 'tools': tools, 'permissions': {'navigate': 'ask'}})

@@ -753,7 +753,8 @@ async function loadSettings() {
 // Connectors: the user's remote MCP servers. Settings manages them; the composer picks which ones a chat may use.
 type ConnectorTool = { name: string; description: string; read_only: boolean };
 type Connector = { id: string; name: string; url: string; enabled: boolean; auth: 'none' | 'token' | 'oauth'; status: string; error: string | null;
-  tools: ConnectorTool[]; permissions: Record<string, 'ask' | 'allow' | 'deny'>; signed_in: boolean; needs_client: boolean };
+  tools: ConnectorTool[]; permissions: Record<string, 'ask' | 'allow' | 'deny'>; signed_in: boolean; needs_client: boolean;
+  builtin: string | null };
 let connectorList: Connector[] = [];
 let agentOn = false;
 const chatChoices = new Map<string, string[]>();  // Conversation id → connectors switched on for that chat.
@@ -797,7 +798,8 @@ function connectorCard(c: Connector) {
   const card = node('section', '', 'connector-card'); card.dataset.status = c.status;
   const head = node('div', '', 'connector-head');
   const title = node('div', '');
-  title.append(node('strong', c.name), node('small', c.url));
+  const name = node('strong', c.name); if (c.builtin) name.append(node('em', 'Built-in', 'connector-tag'));
+  title.append(name, node('small', c.url));
   const status = node('span', STATUS_TEXT[c.status] || c.status, 'connector-status');
   const toggle = node('label', '', 'connector-switch');
   const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: c.enabled, title: 'Use this connector in chats' });
@@ -828,7 +830,7 @@ function connectorCard(c: Connector) {
   button('Refresh tools', () => void refreshConnector(c));
   const readOnly = c.tools.filter(t => t.read_only && c.permissions[t.name] !== 'allow');
   if (readOnly.length) button(`Allow all read-only (${readOnly.length})`, () => void editConnector(c, { permissions: Object.fromEntries(readOnly.map(t => [t.name, 'allow'])) }));
-  button('Remove', () => void removeConnector(c), 'text-button danger');
+  if (!c.builtin) button('Remove', () => void removeConnector(c), 'text-button danger');  // The built-in browser can only be switched off.
   card.append(actions);
   if (c.tools.length) {
     const tools = document.createElement('details'); tools.className = 'connector-tools';

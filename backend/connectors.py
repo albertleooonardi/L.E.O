@@ -3,12 +3,50 @@
 Used by the API (Settings → Connectors) and by the worker, whose sub-agents call connector tools during a run.
 """
 import re
+import threading
 import time
 
 from . import connector_sessions, mcp_auth
 from .mcp_client import MCPClient, MCPError, NeedsAuth, check_url
 
 PERMISSIONS = ("ask", "allow", "deny")
+
+# The built-in agent browser: Playwright MCP that the launcher runs on loopback (Config.browser_url).
+BROWSER = "browser"
+# Its tools that start at Allow (names as @playwright/mcp 0.0.86 lists them): going to a page and looking at it.
+# Everything that acts on a page (click, type, fill forms, upload, run code) starts at Ask.
+BROWSER_ALLOW = frozenset({"browser_navigate", "browser_navigate_back", "browser_snapshot", "browser_take_screenshot",
+                           "browser_tabs", "browser_wait_for", "browser_console_messages", "browser_network_requests"})
+_ensuring = threading.Lock()
+
+
+def is_builtin_browser(connector):
+    return connector.get("builtin") == BROWSER
+
+
+def ensure_builtin_browser(store, user_id):
+    """The user's built-in Browser connector, created on first use and kept at the configured address; None when off."""
+    url = store.config.browser_url
+    if not url:
+        return None
+    with _ensuring:  # Two pages loading at once must not create two browsers.
+        found = next((c for c in store.list_connectors(user_id) if is_builtin_browser(c)), None)
+        if not found:
+            return store.create_connector(user_id, {"name": "Browser", "url": url, "auth": "none", "enabled": True, "builtin": BROWSER,
+                                                    "status": "new", "error": None, "tools": [], "permissions": {}})
+        if found["url"] != url:
+            return store.update_connector(found["id"], user_id, config={"url": url})
+        return found
+
+
+def visible(connector, config):
+    """Whether the user sees and can use this connector: the built-in browser only while the launcher runs one."""
+    return not is_builtin_browser(connector) or bool(config.browser_url)
+
+
+def default_permission(connector, tool):
+    """Where a newly listed tool starts: the built-in browser's look-only tools at Allow, everything else at Ask."""
+    return "allow" if is_builtin_browser(connector) and tool["name"] in BROWSER_ALLOW else "ask"
 
 
 def slug(name):
@@ -20,7 +58,7 @@ def public(connector):
     """What the browser may see: everything but the secret."""
     secret = connector.get("secret") or {}
     oauth = secret.get("oauth") or {}
-    return {**{key: connector.get(key) for key in ("id", "name", "url", "enabled", "auth", "status", "error", "created_at")},
+    return {**{key: connector.get(key) for key in ("id", "name", "url", "enabled", "auth", "status", "error", "created_at", "builtin")},
             "tools": connector.get("tools") or [], "permissions": connector.get("permissions") or {},
             "signed_in": bool(secret.get("token") or oauth.get("tokens")), "needs_client": bool(connector.get("needs_client"))}
 
@@ -79,7 +117,11 @@ class Connectors:
         return tokens["access_token"]
 
     async def check(self, connector):
-        """Refuse a connector whose address is not allowed. Every call goes through here, pooled or not."""
+        """Refuse a connector whose address is not allowed. Every call goes through here, pooled or not.
+        The one exception is the built-in browser at exactly the address the launcher configured, which is loopback."""
+        browser_url = self.store.config.browser_url
+        if browser_url and is_builtin_browser(connector) and connector["url"] == browser_url:
+            return
         await check_url(connector["url"], self.allow_private)
 
     async def signed(self, connector, attempt):
@@ -106,7 +148,7 @@ class Connectors:
         return await self.signed(connector, attempt)
 
     async def refresh_tools(self, connector):
-        """Re-read the tool list. Tools that disappeared lose their permission; new ones start at Ask."""
+        """Re-read the tool list. Tools that disappeared lose their permission; new ones start at `default_permission`."""
         try:
             tools = await self.session(connector, lambda client: client.list_tools())
         except NeedsAuth:
@@ -115,13 +157,13 @@ class Connectors:
             self.mark(connector, "error", str(exc))
             raise
         old = connector.get("permissions") or {}
-        permissions = {tool["name"]: old.get(tool["name"], "ask") for tool in tools}
+        permissions = {tool["name"]: old.get(tool["name"]) or default_permission(connector, tool) for tool in tools}
         return self.store.update_connector(connector["id"], connector["user_id"],
                                            config={"tools": tools, "permissions": permissions, "status": "connected", "error": None})
 
     async def call(self, connector, tool, arguments, scope: str | None = None):
         """Call a tool. With a scope, a stateful connector (the agent browser) reuses that scope's open session."""
-        if not scope or connector.get("builtin") != "browser":
+        if not scope or not is_builtin_browser(connector):
             return await self.session(connector, lambda client: client.call_tool(tool, arguments))
         await self.check(connector)
         return await self.signed(connector, lambda token: connector_sessions.POOL.call(connector, scope, tool, arguments, token, self.transport))

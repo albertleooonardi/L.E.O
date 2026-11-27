@@ -574,6 +574,7 @@ h1 { font-size: clamp(26px, 2.5vw, 32px); font-weight: 400; letter-spacing: -.65
 .connector-head { display: flex; align-items: center; gap: 12px; }
 .connector-head > div { display: grid; min-width: 0; margin-right: auto; }
 .connector-head strong { font-size: 13px; font-weight: 500; }
+.connector-tag { margin-left: 8px; font-style: normal; font-size: 10.5px; font-weight: 400; color: var(--muted); border: 1px solid var(--border); border-radius: 99px; padding: 0 6px; }
 .connector-head small { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .connector-status { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 99px; padding: 2px 8px; white-space: nowrap; }
 .connector-card[data-status='connected'] .connector-status { color: #6fb37d; border-color: color-mix(in srgb, #6fb37d 45%, var(--border)); }
