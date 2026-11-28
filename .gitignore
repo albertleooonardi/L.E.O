@@ -10,6 +10,8 @@ frontend/dist/
 frontend/.astro/
 deploy/local-router/node_modules/
 deploy/searxng/runtime/
+deploy/browser/node_modules/
+deploy/browser/runtime/
 .DS_Store
 
 # Local tooling and run artifacts

@@ -6,14 +6,18 @@
 #
 # Installs dependencies on first run, rebuilds the UI when its source changed, starts web search
 # (SearXNG from deploy/searxng/runtime, or reuses one already answering on LEO_SEARCH_PORT, default 8888;
-# LEO_SEARCH=0 turns it off), then runs the API and worker on http://127.0.0.1:8000 and opens it in the browser.
+# LEO_SEARCH=0 turns it off), starts the agent browser (Playwright MCP on LEO_BROWSER_PORT, default 8931, behind the
+# egress proxy on LEO_BROWSER_PROXY_PORT, default 8932, which lets it open public addresses only; LEO_BROWSER=0 turns
+# it off), then runs the API and worker on http://127.0.0.1:8000 and opens it in the browser.
 set -euo pipefail
 cd "$(dirname "$0")"
 export LEO_DATA_DIR="${1:-${LEO_DATA_DIR:-.leo}}"
 export LEO_LOCAL_ROUTER="${LEO_LOCAL_ROUTER:-1}"
 export LEO_PORT="${LEO_PORT:-8000}"
 LEO_SEARCH_PORT="${LEO_SEARCH_PORT:-8888}"
-for var in LEO_PORT LEO_SEARCH_PORT; do
+LEO_BROWSER_PORT="${LEO_BROWSER_PORT:-8931}"
+LEO_BROWSER_PROXY_PORT="${LEO_BROWSER_PROXY_PORT:-8932}"
+for var in LEO_PORT LEO_SEARCH_PORT LEO_BROWSER_PORT LEO_BROWSER_PROXY_PORT; do
   if ! [[ "${!var}" =~ ^[0-9]+$ ]] || [ "${!var}" -lt 1 ] || [ "${!var}" -gt 65535 ]; then
     echo "$var must be a port between 1 and 65535." >&2
     exit 1
@@ -44,6 +48,16 @@ fi
 
 searxng=""
 browser=""
+agent_browser=""
+egress_proxy=""
+stop_children() {
+  local pid
+  for pid in "$searxng" "$browser" "$agent_browser" "$egress_proxy"; do
+    # Each kill on its own: under set -e a failed kill (that process already gone) must not skip the rest.
+    if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+  done
+}
+trap stop_children EXIT
 SEARXNG_RUNTIME="deploy/searxng/runtime"
 searxng_installed() { [ -f "$SEARXNG_RUNTIME/venv/.leo-installed" ]; }  # Written only after a complete install.
 bundled=""
@@ -74,7 +88,50 @@ else
     echo "Web search: off (SearXNG is not installed; run deploy/searxng/install.sh)"
   fi
 fi
-trap '[ -n "$searxng" ] && kill "$searxng" 2>/dev/null; [ -n "$browser" ] && kill "$browser" 2>/dev/null; true' EXIT
+
+# The agent browser. LEO_BROWSER_URL is set only once it answers, at exactly that address: the app shows the built-in
+# Browser connector, and lets it reach loopback, only for that URL.
+unset LEO_BROWSER_URL
+if [ "${LEO_BROWSER:-1}" = "0" ]; then
+  echo "Agent browser: off (LEO_BROWSER=0)"
+elif [ "$LEO_BROWSER_PORT" = "$LEO_BROWSER_PROXY_PORT" ] || [ "$LEO_BROWSER_PORT" = "$LEO_PORT" ] \
+  || [ "$LEO_BROWSER_PROXY_PORT" = "$LEO_PORT" ]; then
+  echo "Agent browser: off (LEO_BROWSER_PORT, LEO_BROWSER_PROXY_PORT and LEO_PORT must all differ)"
+else
+  if ! browser_installed deploy/browser && [ -z "$ran_setup" ]; then
+    deploy/browser/install.sh
+  fi
+  if ! browser_installed deploy/browser; then
+    echo "Agent browser: off (it is not installed; run deploy/browser/install.sh)"
+  elif port_busy "$LEO_BROWSER_PORT"; then
+    echo "Agent browser: off (port $LEO_BROWSER_PORT is in use; set LEO_BROWSER_PORT / LEO_BROWSER_PROXY_PORT)"
+  elif port_busy "$LEO_BROWSER_PROXY_PORT"; then
+    echo "Agent browser: off (port $LEO_BROWSER_PROXY_PORT is in use; set LEO_BROWSER_PORT / LEO_BROWSER_PROXY_PORT)"
+  else
+    (umask 077 && mkdir -p "$LEO_DATA_DIR")  # As private as the app makes it.
+    BROWSER_LOG="$LEO_DATA_DIR/browser.log"
+    echo "Agent browser: starting on port $LEO_BROWSER_PORT (log: $BROWSER_LOG)"
+    LEO_EGRESS_ALLOW='*' LEO_EGRESS_HOST=127.0.0.1 LEO_EGRESS_PORT="$LEO_BROWSER_PROXY_PORT" \
+      uv run --frozen python -m backend.egress >"$LEO_DATA_DIR/browser-proxy.log" 2>&1 &
+    egress_proxy=$!
+    deploy/browser/run.sh "$LEO_BROWSER_PORT" "$LEO_BROWSER_PROXY_PORT" >"$BROWSER_LOG" 2>&1 &
+    agent_browser=$!
+    deadline=$((SECONDS + 20))
+    while [ "$SECONDS" -lt "$deadline" ] && kill -0 "$agent_browser" 2>/dev/null && kill -0 "$egress_proxy" 2>/dev/null; do
+      if port_busy "$LEO_BROWSER_PROXY_PORT" && browser_answers "$LEO_BROWSER_PORT"; then
+        export LEO_BROWSER_URL="http://127.0.0.1:$LEO_BROWSER_PORT/mcp"
+        break
+      fi
+      sleep 0.5
+    done
+    if [ -z "${LEO_BROWSER_URL:-}" ]; then
+      echo "Agent browser: off (it did not start; see $BROWSER_LOG)"
+      kill "$agent_browser" "$egress_proxy" 2>/dev/null || true
+      agent_browser=""
+      egress_proxy=""
+    fi
+  fi
+fi
 
 # Open the browser once the API answers.
 ( for _ in $(seq 120); do

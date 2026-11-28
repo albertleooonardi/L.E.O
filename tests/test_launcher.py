@@ -1,4 +1,5 @@
 """Check the personal launcher's shell helpers against real local listeners."""
+import json
 import socket
 import subprocess
 import threading
@@ -80,5 +81,63 @@ def test_port_busy_detects_a_non_http_listener():
 
 
 def test_launcher_scripts_parse():
-    for script in ('setup.sh', 'start.sh', 'deploy/lib.sh', 'deploy/searxng/install.sh'):
+    for script in ('setup.sh', 'start.sh', 'deploy/lib.sh', 'deploy/searxng/install.sh', 'deploy/browser/install.sh',
+                   'deploy/browser/run.sh'):
         assert subprocess.run(['bash', '-n', script], cwd=ROOT).returncode == 0, script
+
+
+class FakeMCP(BaseHTTPRequestHandler):
+    """Answers POST /mcp initialize like Playwright MCP (with a session id) and records the DELETE that ends it."""
+    deleted = []
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if self.path != '/mcp' or body.get('method') != 'initialize':
+            self.send_error(404)
+            return
+        data = json.dumps({'jsonrpc': '2.0', 'id': body['id'], 'result': {'protocolVersion': '2025-06-18', 'capabilities': {},
+                                                                         'serverInfo': {'name': 'Playwright', 'version': '0.0.86'}}}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Mcp-Session-Id', 'session-1')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_DELETE(self):
+        FakeMCP.deleted.append(self.headers.get('Mcp-Session-Id'))
+        self.send_response(200)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def test_browser_answers_accepts_an_mcp_server_and_ends_its_session():
+    server = HTTPServer(('127.0.0.1', 0), FakeMCP)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    FakeMCP.deleted.clear()
+    try:
+        assert run('browser_answers', server.server_address[1]) == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert FakeMCP.deleted == ['session-1']
+
+
+def test_browser_answers_rejects_another_server(http_server):
+    port = http_server('<html>hello</html>', 'text/html')
+    assert run('browser_answers', port) != 0
+
+
+def test_browser_answers_rejects_nothing_listening():
+    sock = socket.socket()
+    sock.bind(('127.0.0.1', 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    assert run('browser_answers', port) != 0
+
+
+def test_browser_installed_needs_playwright_mcp(tmp_path):
+    assert subprocess.run(['bash', '-c', f'source "{LIB}" && browser_installed "{tmp_path}"']).returncode != 0
