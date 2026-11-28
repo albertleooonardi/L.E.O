@@ -755,7 +755,9 @@ type ConnectorTool = { name: string; description: string; read_only: boolean };
 type Connector = { id: string; name: string; url: string; enabled: boolean; auth: 'none' | 'token' | 'oauth'; status: string; error: string | null;
   tools: ConnectorTool[]; permissions: Record<string, 'ask' | 'allow' | 'deny'>; signed_in: boolean; needs_client: boolean;
   builtin: string | null };
+type Suggestion = { id: string; name: string; url: string; auth: 'none' | 'oauth'; description: string; verified: boolean; added: boolean };
 let connectorList: Connector[] = [];
+let suggestions: Suggestion[] = [];
 let agentOn = false;
 const chatChoices = new Map<string, string[]>();  // Conversation id → connectors switched on for that chat.
 const usable = () => connectorList.filter(c => c.enabled && c.tools.length);
@@ -765,8 +767,9 @@ function chatConnectors() {
 }
 function rememberConnectors(conversationId: string) { chatChoices.set(conversationId, chatConnectors()); chatChoices.delete('new'); }
 async function loadConnectors() {
-  try { connectorList = await api<Connector[]>('/connectors'); } catch { connectorList = []; }
-  renderConnectors(); renderConnectorMenu();
+  const [mine, offered] = await Promise.all([api<Connector[]>('/connectors').catch(() => []), api<Suggestion[]>('/connectors/catalog').catch(() => [])]);
+  connectorList = mine; suggestions = offered;
+  renderConnectors(); renderSuggestions(); renderConnectorMenu();
 }
 function renderConnectorMenu() {
   const on = new Set(chatConnectors());
@@ -793,6 +796,31 @@ el('manage-connectors').addEventListener('click', () => { setConnectorMenu(false
 const STATUS_TEXT: Record<string, string> = { connected: 'Connected', sign_in: 'Sign in needed', error: 'Error', new: 'Not checked yet' };
 function renderConnectors() {
   el('connector-list').replaceChildren(...(connectorList.length ? connectorList.map(connectorCard) : [node('p', 'No connectors yet. Add an MCP server by its URL, such as Linear, Notion, or your own.', 'account-empty')]));
+}
+function renderSuggestions() {
+  el('connector-suggested').hidden = !suggestions.length;
+  el('connector-suggested-list').replaceChildren(...suggestions.map(s => {
+    const card = node('section', '', 'connector-card');
+    const head = node('div', '', 'connector-head');
+    const title = node('div', '');
+    title.append(node('strong', s.name), node('small', s.description));
+    head.append(title);
+    if (!s.verified) head.append(node('span', 'not tested yet', 'connector-status'));
+    const add = Object.assign(document.createElement('button'), { type: 'button', className: 'secondary-button', textContent: s.added ? 'Added' : 'Add', disabled: s.added });
+    add.addEventListener('click', () => void addSuggestion(s, add));
+    head.append(add); card.append(head);
+    return card;
+  }));
+}
+async function addSuggestion(s: Suggestion, button: HTMLButtonElement) {
+  button.disabled = true; button.textContent = s.auth === 'oauth' ? 'Adding…' : 'Connecting…';
+  try {
+    const made = await send<Connector>('/connectors', 'POST', { name: s.name, url: s.url, auth: s.auth });
+    if (s.auth === 'oauth') { location.href = `/api/connectors/${encodeURIComponent(made.id)}/oauth/start`; return; }
+    const checked = await send<Connector>(`/connectors/${made.id}/refresh`, 'POST');
+    toast(`${checked.name} connected: ${checked.tools.length} tools`);
+  } catch (e) { toast(errorText(e)); }
+  await loadConnectors();
 }
 function connectorCard(c: Connector) {
   const card = node('section', '', 'connector-card'); card.dataset.status = c.status;

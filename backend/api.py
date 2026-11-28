@@ -24,6 +24,7 @@ from .auth import SYSTEM_USER, Auth, CurrentUser
 from .catalog import PRESETS
 from .config import Config
 from . import mcp_auth
+from .connector_catalog import CATALOG as CONNECTOR_CATALOG
 from .connectors import Connectors, ensure_builtin_browser, is_builtin_browser, public as public_connector, usable_tools, visible
 from .mcp_client import MCPClient, MCPError, NeedsAuth, check_url
 from .oauth import OAuth, OAuthError, email_allowed, pkce_pair
@@ -1086,6 +1087,12 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
     @app.get("/api/connectors")
     async def list_connectors(user: CurrentUser = Depends(current_user)):
         return [public_connector(c) for c in await user_connectors(account(user)["id"])]
+
+    @app.get("/api/connectors/catalog")  # Before any GET /api/connectors/{connector_id}.
+    def connector_catalog(user: CurrentUser = Depends(current_user)):
+        """Suggested connectors, each marked `added` when the user already has a connector at that exact address."""
+        have = {c.get("url") for c in store.list_connectors(account(user)["id"])}
+        return [{**entry, "added": entry["url"] in have} for entry in CONNECTOR_CATALOG]
 
     @app.post("/api/connectors", status_code=201)
     async def add_connector(body: ConnectorInput, user: CurrentUser = Depends(current_user)):

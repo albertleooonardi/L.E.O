@@ -381,6 +381,11 @@ import '../styles/global.css';
           </form>
           <section class="settings-panel" role="tabpanel" id="panel-connectors" aria-labelledby="tab-connectors" hidden>
             <div class="panel-intro"><div><h3>Connectors</h3><p>Your remote MCP servers. Models can use their tools in your chats, and ask you first unless you allow a tool.</p></div><button class="primary-button" id="add-connector"><Icon name="plus" size={14} />Add connector</button></div>
+            <div id="connector-suggested" hidden>
+              <h4 class="settings-subheading">Suggested</h4>
+              <p class="field-hint">Well-known MCP servers. The ones marked "not tested yet" need you to sign in to the service.</p>
+              <div id="connector-suggested-list" class="connector-list"></div>
+            </div>
             <form id="connector-form" class="provider-form" hidden>
               <div class="field-grid">
                 <label>Name<input id="connector-name" maxlength="60" required placeholder="Linear" /></label>
