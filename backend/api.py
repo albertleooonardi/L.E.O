@@ -24,7 +24,7 @@ from .auth import SYSTEM_USER, Auth, CurrentUser
 from .catalog import PRESETS
 from .config import Config
 from . import mcp_auth
-from .connectors import Connectors, ensure_builtin_browser, is_builtin_browser, public as public_connector, visible
+from .connectors import Connectors, ensure_builtin_browser, is_builtin_browser, public as public_connector, usable_tools, visible
 from .mcp_client import MCPClient, MCPError, NeedsAuth, check_url
 from .oauth import OAuth, OAuthError, email_allowed, pkce_pair
 from .ninerouter import ACCOUNTS, KEY_PROVIDERS, MODEL_PROVIDERS, RISK_NOTICE, NineRouter, RouterError, RouterUnavailable, SignIns, serve_callback
@@ -1012,7 +1012,7 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         found = store.get_connector(connector_id, request.state.user.id)
         if not found or not found.get("enabled", True) or not visible(found, config):
             raise HTTPException(404, "This connector is not in L.E.O Chat any more; run leocode sync")
-        if not any(tool["name"] == body.tool for tool in found.get("tools") or []) or (found.get("permissions") or {}).get(body.tool) == "deny":
+        if not any(tool["name"] == body.tool for tool in usable_tools(found)) or (found.get("permissions") or {}).get(body.tool) == "deny":
             raise HTTPException(403, "This tool is not allowed in L.E.O Chat's connector settings")
         try:
             scope = f"cli:{request.state.user.id}:{body.scope}" if body.scope else None
@@ -1112,7 +1112,7 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         found = own_connector(connector_id, user)
         values = {key: value for key, value in (("name", body.name and body.name.strip()), ("enabled", body.enabled)) if value is not None}
         if body.permissions is not None:
-            known = {tool["name"] for tool in found.get("tools") or []}
+            known = {tool["name"] for tool in usable_tools(found)}
             if set(body.permissions) - known:
                 raise HTTPException(400, "Unknown tool: " + ", ".join(sorted(set(body.permissions) - known))[:200])
             values["permissions"] = {**(found.get("permissions") or {}), **body.permissions}

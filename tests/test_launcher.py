@@ -119,7 +119,7 @@ def test_browser_answers_accepts_an_mcp_server_and_ends_its_session():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     FakeMCP.deleted.clear()
     try:
-        assert run('browser_answers', server.server_address[1]) == 0
+        assert run('browser_answers', f'http://127.0.0.1:{server.server_address[1]}/mcp') == 0
     finally:
         server.shutdown()
         server.server_close()
@@ -128,7 +128,7 @@ def test_browser_answers_accepts_an_mcp_server_and_ends_its_session():
 
 def test_browser_answers_rejects_another_server(http_server):
     port = http_server('<html>hello</html>', 'text/html')
-    assert run('browser_answers', port) != 0
+    assert run('browser_answers', f'http://127.0.0.1:{port}/mcp') != 0
 
 
 def test_browser_answers_rejects_nothing_listening():
@@ -136,7 +136,7 @@ def test_browser_answers_rejects_nothing_listening():
     sock.bind(('127.0.0.1', 0))
     port = sock.getsockname()[1]
     sock.close()
-    assert run('browser_answers', port) != 0
+    assert run('browser_answers', f'http://127.0.0.1:{port}/mcp') != 0
 
 
 def test_browser_installed_needs_playwright_mcp(tmp_path):

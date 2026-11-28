@@ -8,7 +8,7 @@ worker, never calls a tool twice. Tools set to Ask pause the run until the user 
 import json
 
 from .agent import NeedsApproval, clip
-from .connectors import Connectors, slug, tool_specs, visible
+from .connectors import Connectors, slug, tool_specs, usable_tools, visible
 from .context import prepare_context
 from .mcp_client import MCPError, NeedsAuth
 
@@ -28,7 +28,7 @@ def active_connectors(o):
 
 def catalog(connectors):
     """For the planner: each connector's id with a short summary of its tools."""
-    return "; ".join(f"{slug(c['name'])} ({c['name']}: {', '.join(t['name'] for t in c['tools'][:12])})" for c in connectors)
+    return "; ".join(f"{slug(c['name'])} ({c['name']}: {', '.join(t['name'] for t in usable_tools(c)[:12])})" for c in connectors)
 
 
 def assigned(connectors, ids):

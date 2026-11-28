@@ -350,3 +350,53 @@ async def test_browser_tool_permissions_default_by_kind(store):
     assert refreshed['permissions'] == {'browser_navigate': 'allow', 'browser_snapshot': 'deny', 'browser_take_screenshot': 'allow',
                                         'browser_click': 'ask', 'browser_type': 'ask', 'browser_evaluate': 'ask'}
     assert default_permission({'name': 'Browser', 'url': BROWSER_URL}, {'name': 'browser_snapshot'}) == 'ask', 'only the built-in'
+
+
+async def test_blocked_browser_tools_are_never_listed_or_callable(store):
+    """Running code in the browser server and handing local files to a page stay off the built-in browser, even if a
+    stored tool list or a saved "allow" says otherwise (defence in depth behind deploy/browser/server.js)."""
+    from backend import connector_sessions
+    from backend.connectors import BROWSER_BLOCK, Connectors, ensure_builtin_browser, tool_specs
+    from backend.mcp_client import MCPError
+    from .test_cli_server import anonymous, sign_in_device
+
+    assert BROWSER_BLOCK == {'browser_run_code_unsafe', 'browser_file_upload', 'browser_drop'}
+    store.config.browser_url = BROWSER_URL
+    server = FakeBrowser(BROWSER_TOOLS + sorted(BROWSER_BLOCK))
+    with connector_client(store, server) as client:
+        [listed] = client.get('/api/connectors').json()
+        _, token = sign_in_device(client, store)
+        assert not {t['name'] for t in listed['tools']} & BROWSER_BLOCK and not set(listed['permissions']) & BROWSER_BLOCK
+        refused = client.put(f"/api/connectors/{listed['id']}", json={'permissions': {'browser_run_code_unsafe': 'allow'}})
+        assert refused.status_code == 400
+    stored = store.get_connector(listed['id'], store.user_id)
+    assert not {t['name'] for t in stored['tools']} & BROWSER_BLOCK
+
+    # A connector saved before the block (or edited in the database) with the tools listed and allowed.
+    tools = stored['tools'] + [{'name': name, 'description': name, 'input_schema': {'type': 'object'}, 'read_only': False,
+                                'destructive': True} for name in sorted(BROWSER_BLOCK)]
+    permissions = {**stored['permissions'], **{name: 'allow' for name in BROWSER_BLOCK}}
+    store.update_connector(stored['id'], store.user_id, config={'tools': tools, 'permissions': permissions})
+    forced = store.get_connector(stored['id'], store.user_id)
+    specs, index, _ = tool_specs([forced])
+    assert not {tool for _, tool in index.values()} & BROWSER_BLOCK
+    with connector_client(store, server) as client:
+        [listed] = client.get('/api/connectors').json()
+    assert not {t['name'] for t in listed['tools']} & BROWSER_BLOCK and not set(listed['permissions']) & BROWSER_BLOCK
+
+    hub = Connectors(store, httpx.MockTransport(server))
+    for name in BROWSER_BLOCK:
+        with pytest.raises(MCPError, match='not available'):
+            await hub.call(forced, name, {})
+        with pytest.raises(MCPError, match='not available'):
+            await hub.call(forced, name, {}, scope='run:blocked-test')
+    await connector_sessions.POOL.close_scope('run:blocked-test')
+    assert (await hub.call(forced, 'browser_snapshot', {}))['text'] == 'ok'
+
+    with anonymous(store) as cli:
+        headers = {'Authorization': f'Bearer {token}'}
+        synced = cli.get('/api/cli/sync', headers=headers).json()['connectors']
+        assert not {t['name'] for c in synced for t in c['tools']} & BROWSER_BLOCK
+        for name in BROWSER_BLOCK:
+            called = cli.post(f"/api/cli/connectors/{forced['id']}/call", headers=headers, json={'tool': name, 'scope': 's'})
+            assert called.status_code == 403

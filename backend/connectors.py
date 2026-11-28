@@ -14,9 +14,13 @@ PERMISSIONS = ("ask", "allow", "deny")
 # The built-in agent browser: Playwright MCP that the launcher runs on loopback (Config.browser_url).
 BROWSER = "browser"
 # Its tools that start at Allow (names as @playwright/mcp 0.0.86 lists them): going to a page and looking at it.
-# Everything that acts on a page (click, type, fill forms, upload, run code) starts at Ask.
+# Everything that acts on a page (click, type, fill forms) starts at Ask; BROWSER_BLOCK tools are never offered.
 BROWSER_ALLOW = frozenset({"browser_navigate", "browser_navigate_back", "browser_snapshot", "browser_take_screenshot",
                            "browser_tabs", "browser_wait_for", "browser_console_messages", "browser_network_requests"})
+# Its tools that are never offered, whatever a stored tool list or permission says: running code in the browser server
+# (host code execution and network access around the egress proxy) and handing local files to a page.
+# deploy/browser/server.js already hides and refuses them; this is the app's own check.
+BROWSER_BLOCK = frozenset({"browser_run_code_unsafe", "browser_file_upload", "browser_drop"})
 _ensuring = threading.Lock()
 
 
@@ -39,6 +43,19 @@ def ensure_builtin_browser(store, user_id):
         return found
 
 
+def blocked(connector, tool_name):
+    return is_builtin_browser(connector) and tool_name in BROWSER_BLOCK
+
+
+def usable_tools(connector):
+    """The connector's tools that may be shown and called: all of them, except BROWSER_BLOCK on the built-in browser."""
+    return [tool for tool in connector.get("tools") or [] if not blocked(connector, tool["name"])]
+
+
+def usable_permissions(connector):
+    return {name: value for name, value in (connector.get("permissions") or {}).items() if not blocked(connector, name)}
+
+
 def visible(connector, config):
     """Whether the user sees and can use this connector: the built-in browser only while the launcher runs one."""
     return not is_builtin_browser(connector) or bool(config.browser_url)
@@ -59,7 +76,7 @@ def public(connector):
     secret = connector.get("secret") or {}
     oauth = secret.get("oauth") or {}
     return {**{key: connector.get(key) for key in ("id", "name", "url", "enabled", "auth", "status", "error", "created_at", "builtin")},
-            "tools": connector.get("tools") or [], "permissions": connector.get("permissions") or {},
+            "tools": usable_tools(connector), "permissions": usable_permissions(connector),
             "signed_in": bool(secret.get("token") or oauth.get("tokens")), "needs_client": bool(connector.get("needs_client"))}
 
 
@@ -69,7 +86,7 @@ def tool_specs(active):
     specs, index, skipped = [], {}, []
     for connector in active:
         prefix, permissions = slug(connector.get("name")), connector.get("permissions") or {}
-        for tool in connector.get("tools") or []:
+        for tool in usable_tools(connector):
             if permissions.get(tool["name"], "ask") == "deny":
                 continue
             schema = tool.get("input_schema")
@@ -156,6 +173,7 @@ class Connectors:
         except MCPError as exc:
             self.mark(connector, "error", str(exc))
             raise
+        tools = [tool for tool in tools if not blocked(connector, tool["name"])]
         old = connector.get("permissions") or {}
         permissions = {tool["name"]: old.get(tool["name"]) or default_permission(connector, tool) for tool in tools}
         return self.store.update_connector(connector["id"], connector["user_id"],
@@ -163,6 +181,8 @@ class Connectors:
 
     async def call(self, connector, tool, arguments, scope: str | None = None):
         """Call a tool. With a scope, a stateful connector (the agent browser) reuses that scope's open session."""
+        if blocked(connector, tool):
+            raise MCPError(f"{tool} is not available in L.E.O.'s agent browser")
         if not scope or not is_builtin_browser(connector):
             return await self.session(connector, lambda client: client.call_tool(tool, arguments))
         await self.check(connector)

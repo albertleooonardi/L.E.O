@@ -8,7 +8,7 @@
 # (SearXNG from deploy/searxng/runtime, or reuses one already answering on LEO_SEARCH_PORT, default 8888;
 # LEO_SEARCH=0 turns it off), starts the agent browser (Playwright MCP on LEO_BROWSER_PORT, default 8931, behind the
 # egress proxy on LEO_BROWSER_PROXY_PORT, default 8932, which lets it open public addresses only; LEO_BROWSER=0 turns
-# it off), then runs the API and worker on http://127.0.0.1:8000 and opens it in the browser.
+# it off; its headless Chromium comes from deploy/browser/runtime, never the user's own Chrome), then runs the API and worker on http://127.0.0.1:8000 and opens it in the browser.
 set -euo pipefail
 cd "$(dirname "$0")"
 export LEO_DATA_DIR="${1:-${LEO_DATA_DIR:-.leo}}"
@@ -90,7 +90,8 @@ else
 fi
 
 # The agent browser. LEO_BROWSER_URL is set only once it answers, at exactly that address: the app shows the built-in
-# Browser connector, and lets it reach loopback, only for that URL.
+# Browser connector, and lets it reach loopback, only for that URL. Its files for this launch (snapshots, the folder its
+# tools may read and write) are in $LEO_DATA_DIR/browser, emptied at each start.
 unset LEO_BROWSER_URL
 if [ "${LEO_BROWSER:-1}" = "0" ]; then
   echo "Agent browser: off (LEO_BROWSER=0)"
@@ -114,12 +115,17 @@ else
     LEO_EGRESS_ALLOW='*' LEO_EGRESS_HOST=127.0.0.1 LEO_EGRESS_PORT="$LEO_BROWSER_PROXY_PORT" \
       uv run --frozen python -m backend.egress >"$LEO_DATA_DIR/browser-proxy.log" 2>&1 &
     egress_proxy=$!
-    deploy/browser/run.sh "$LEO_BROWSER_PORT" "$LEO_BROWSER_PROXY_PORT" >"$BROWSER_LOG" 2>&1 &
+    # A new secret each launch, in the endpoint's address: only L.E.O. can use the browser. It travels in environment
+    # variables, never on a command line (which every user of this computer can read) or in a log.
+    browser_secret="$(openssl rand -hex 32)"
+    browser_url="http://127.0.0.1:$LEO_BROWSER_PORT/$browser_secret/mcp"
+    LEO_BROWSER_SECRET="$browser_secret" deploy/browser/run.sh "$LEO_BROWSER_PORT" "$LEO_BROWSER_PROXY_PORT" \
+      "$LEO_DATA_DIR/browser" >"$BROWSER_LOG" 2>&1 &
     agent_browser=$!
     deadline=$((SECONDS + 20))
     while [ "$SECONDS" -lt "$deadline" ] && kill -0 "$agent_browser" 2>/dev/null && kill -0 "$egress_proxy" 2>/dev/null; do
-      if port_busy "$LEO_BROWSER_PROXY_PORT" && browser_answers "$LEO_BROWSER_PORT"; then
-        export LEO_BROWSER_URL="http://127.0.0.1:$LEO_BROWSER_PORT/mcp"
+      if port_busy "$LEO_BROWSER_PROXY_PORT" && browser_answers "$browser_url"; then
+        export LEO_BROWSER_URL="$browser_url"
         break
       fi
       sleep 0.5

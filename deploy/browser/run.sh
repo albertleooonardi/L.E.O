@@ -1,35 +1,36 @@
 #!/usr/bin/env bash
-# Run the agent browser: Playwright MCP on http://127.0.0.1:PORT/mcp, its browser sending every request through the
-# egress proxy on 127.0.0.1:PROXY_PORT (start.sh runs it in "*" mode: public addresses only).
+# Run the agent browser: an MCP endpoint at http://127.0.0.1:PORT/<LEO_BROWSER_SECRET>/mcp (server.js, Playwright MCP
+# behind a front), its browser sending every request through the egress proxy on 127.0.0.1:PROXY_PORT (start.sh runs
+# it in "*" mode: public addresses only). STATE_DIR (start.sh: $LEO_DATA_DIR/browser) holds this launch's files.
 #
-#   deploy/browser/run.sh PORT PROXY_PORT
+#   LEO_BROWSER_SECRET=<32+ random characters> deploy/browser/run.sh PORT PROXY_PORT STATE_DIR
 #
-# What keeps the browser off this computer and the private network:
-# - --proxy-server: every request goes through the egress proxy, which refuses non-public addresses.
-# - --proxy-bypass "<-loopback>": Chromium otherwise connects to localhost and 127.0.0.1 directly, skipping the proxy.
-# - config.json: WebRTC may only use proxied connections; its UDP would otherwise go straight out. Chrome 157 reads
-#   --webrtc-ip-handling-policy, older builds --force-webrtc-ip-handling-policy, so both are set.
-# - PLAYWRIGHT_MCP_* settings from the environment are dropped, so none can override these (for example by pointing
-#   the server at another browser).
-# - The workspace (files the tools may read or write) is an empty folder, runtime/workspace, not this checkout.
+# What keeps the browser off this computer and the private network, and its endpoint to L.E.O. alone:
+# - The browser is Playwright's pinned headless Chromium from deploy/browser/runtime, never the user's Chrome, whose
+#   enterprise policies can override the proxy. Its proxy keeps "<-loopback>": Chromium otherwise opens localhost and
+#   127.0.0.1 directly. WebRTC may only use proxied connections (its UDP would go straight out) and QUIC is off.
+# - The endpoint answers only at the secret path, never to a web page, and does not offer running code in the server
+#   or handing local files to a page (server.js).
+# - Each launch starts with an empty, private STATE_DIR/workspace (the folder tools may read and write) and
+#   STATE_DIR/output (snapshots and screenshots), so nothing from earlier chats stays readable.
+# - PLAYWRIGHT_* / PW_* settings from the environment are dropped, so none can change how the browser runs.
 set -euo pipefail
-cd "$(dirname "$0")"
-source ../lib.sh
 
-if [ $# -ne 2 ] || ! [[ "$1" =~ ^[0-9]+$ && "$2" =~ ^[0-9]+$ ]]; then
-  echo "Usage: deploy/browser/run.sh PORT PROXY_PORT" >&2
+if [ $# -ne 3 ] || ! [[ "$1" =~ ^[0-9]+$ && "$2" =~ ^[0-9]+$ ]] || [ -z "$3" ]; then
+  echo "Usage: LEO_BROWSER_SECRET=<secret> deploy/browser/run.sh PORT PROXY_PORT STATE_DIR" >&2
   exit 2
 fi
+umask 077
+mkdir -p "$3"  # Relative to the caller's folder, before moving to this script's.
+chmod 700 "$3"
+state="$(cd "$3" && pwd)"
+cd "$(dirname "$0")"
 here="$PWD"
-args=(--config "$here/config.json")
-if ! chrome_installed; then
-  chromium="$(browser_chromium "$here")" || { echo "Agent browser: Playwright is not installed; run deploy/browser/install.sh" >&2; exit 1; }
-  args+=(--executable-path "$chromium")
-fi
 for var in $(compgen -e); do
-  case "$var" in PLAYWRIGHT_MCP_*|PLAYWRIGHT_DISABLE_FORCED_CHROMIUM_PROXIED_LOOPBACK) unset "$var" ;; esac
+  case "$var" in PLAYWRIGHT_*|PW_*) unset "$var" ;; esac
 done
-mkdir -p runtime/workspace
-cd runtime/workspace
-exec node "$here/node_modules/@playwright/mcp/cli.js" --headless --isolated --host 127.0.0.1 --port "$1" \
-  --proxy-server "http://127.0.0.1:$2" --proxy-bypass "<-loopback>" "${args[@]}"
+export PLAYWRIGHT_BROWSERS_PATH="$here/runtime"
+rm -rf "$state/workspace" "$state/output"
+mkdir "$state/workspace" "$state/output"
+cd "$state/workspace"
+exec node "$here/server.js" "$1" "$2" "$state/output"
