@@ -11,6 +11,9 @@ Installing L.E.O. does not change the terms of model accounts, API services, or 
   than copied into L.E.O.'s source. Its transitive dependencies retain their notices.
 - **SearXNG** — [source](https://github.com/searxng/searxng), AGPL-3.0. `setup.sh` downloads a pinned commit into
   `deploy/searxng/runtime/` and runs it as a separate program; its source is not part of this repository.
+- **Playwright MCP** and **Playwright** — [source](https://github.com/microsoft/playwright-mcp), Apache-2.0. Personal
+  installs download the version pinned by `deploy/browser/package-lock.json` into `deploy/browser/node_modules/`, and
+  Playwright's headless Chromium shell (Chromium's own licenses) into `deploy/browser/runtime/`.
 - PostgreSQL and container base images are separately distributed software with their own licenses.
 - Screenshots may show provider names and trademarks belonging to their respective owners. Wikimedia photographs
   shown in generated pages retain their original attribution and licenses.

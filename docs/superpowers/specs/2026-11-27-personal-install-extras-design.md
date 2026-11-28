@@ -1,6 +1,6 @@
 # Personal install extras: built-in web search, agent browser, and suggested connectors
 
-Status: ready for approval · 27 November 2026
+Status: built · 27 November 2026 ("As built" notes record where the build differs from the plan)
 
 ## Intent
 
@@ -92,15 +92,33 @@ SearXNG install plus typing its address into Settings, and connectors need a URL
 ### 2. Agent browser
 
 - New `deploy/browser/package.json` + lockfile pinning `@playwright/mcp` (0.0.86 at time of writing). `setup.sh`
-  runs `npm ci --ignore-scripts` there unless `LEO_BROWSER=0`. If Google Chrome is installed it is used; otherwise
-  setup downloads Playwright's Chromium (headless shell where possible) into `deploy/browser/runtime/` via
-  `PLAYWRIGHT_BROWSERS_PATH`. A failed download prints a warning and skips the browser.
+  runs `npm ci --ignore-scripts` there unless `LEO_BROWSER=0`, then always downloads Playwright's pinned headless
+  Chromium shell (`playwright install chromium --only-shell`, about 101 MiB) into `deploy/browser/runtime/` via
+  `PLAYWRIGHT_BROWSERS_PATH`. The user's own Google Chrome is never used: managed-Chrome policies can override
+  `--proxy-server`, and Chrome's auto-updates had already broken a flag during the build. A failed download prints a
+  warning and skips the browser.
 - `backend/egress.py` gains a mode that allows any host while keeping the public-address check (for example
   `LEO_EGRESS_ALLOW=*`), bound to 127.0.0.1 on its own port.
-- `start.sh` starts the egress proxy and Playwright MCP (`--headless --isolated --host 127.0.0.1 --port <port>
-  --proxy-server http://127.0.0.1:<egress port>`, with loopback forced through the proxy), stops both on exit, and
-  exports `LEO_BROWSER_URL=http://127.0.0.1:<port>/mcp`. `--isolated` is required: without it Playwright keeps one
-  on-disk profile that every session shares.
+- `start.sh` starts the egress proxy (`LEO_EGRESS_ALLOW='*'`, `LEO_EGRESS_HOST=127.0.0.1`, port
+  `LEO_BROWSER_PROXY_PORT`, default 8932) and the browser (port `LEO_BROWSER_PORT`, default 8931), stops both on exit,
+  and exports `LEO_BROWSER_URL` only once the endpoint answers. Every session gets its own browser context, so no
+  on-disk profile is shared.
+- *As built:* Playwright MCP runs behind a small Node front, `deploy/browser/server.js`, which uses `@playwright/mcp`'s
+  `createConnection` instead of its own HTTP server. The endpoint is `http://127.0.0.1:<port>/<secret>/mcp`, with a
+  64-hex-character secret that `start.sh` generates each launch and passes only through environment variables. Other
+  paths get 404; requests with an `Origin` header or a non-loopback `Host` are refused. Chromium sends all traffic,
+  loopback included (`<-loopback>`), through the proxy, with QUIC off and WebRTC limited to proxied connections.
+  Browser files live in `$LEO_DATA_DIR/browser` (0700, emptied each launch); `PLAYWRIGHT_*`/`PW_*` variables are
+  dropped from its environment.
+- *As built:* `browser_run_code_unsafe` (runs code in the Node process, outside the proxy), `browser_file_upload` and
+  `browser_drop` (hand local files to a page) are blocked twice: `server.js` leaves them out of `tools/list` and
+  refuses them in `tools/call`, and the app's `BROWSER_BLOCK` (`backend/connectors.py`) removes them from the built-in
+  connector's tool list, the model's tool specs, CLI sync, and the CLI relay, whatever a stored permission says.
+- *As built:* the egress proxy's `"*"` mode connects only to addresses it checked (no second DNS lookup). It also
+  refuses every address bound to this computer, a connection whose two ends share an address, and an IPv6 peer in the
+  same /64 as the local address, and it carries one request per plain-HTTP client connection. Known gaps: a LAN device
+  reached through the router's public IP (NAT hairpin), routed home subnets on another /64, the machine's own public
+  IPv4 on 1:1-NAT clouds (AWS Elastic IP, GCP external IP), and Azure's 168.63.129.16.
 - **Must be proven by a test:** with the browser running, asking it to open `http://127.0.0.1:<L.E.O. port>`,
   a router port, `http://localhost`, a private-network address, a `file://` URL, and a public page that redirects to
   127.0.0.1 all fail, while a normal public page loads.
@@ -113,7 +131,9 @@ SearXNG install plus typing its address into Settings, and connectors need a URL
   Different runs, sessions, and users never share a browser context.
 - Permissions: tools that only look (navigate, snapshot, screenshot, tabs, back, wait, console) start at **allow**;
   tools that change pages or the machine (click, type, fill form, select, drag, upload file, run JavaScript,
-  handle dialogs) start at **ask**. Users can change either in Settings → Connectors as today.
+  handle dialogs) start at **ask**. Users can change either in Settings → Connectors as today. *As built:* upload
+  file and running code in the server are blocked (see above), not **ask**; running JavaScript in the page
+  (`browser_evaluate`) stays at **ask**.
 
 ### 3. Suggested connectors
 

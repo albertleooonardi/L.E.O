@@ -3,7 +3,8 @@
 [← README](../README.md) · [Configuration reference](configuration.md)
 
 Personal installs use `./start.sh`, SQLite, and local 9Router processes. For a shared or remote installation,
-Docker Compose runs the app, background worker, PostgreSQL, model routers, search, and optional sandbox services.
+Docker Compose runs the app, background worker, PostgreSQL, model routers, search, and optional sandbox services, but
+not the personal install's agent browser.
 No hosted L.E.O. account or external managed database is required.
 
 ## Start the Docker version
@@ -85,6 +86,10 @@ docker compose logs --tail=100 api worker sandboxd
 Back up before updating: schema migrations are not available yet. The personal launcher and Compose should not both
 use port 8000 on the same host. Search from Compose uses `http://searxng:8080`; host Ollama is available through
 `http://host.docker.internal:11434/v1` where Docker provides that host mapping.
+
+The agent browser (the built-in **Browser** connector) is part of the personal install only; Compose does not run it,
+so server users do not see it. **Settings → Connectors → Suggested** works on a server too: every suggested service is
+a public HTTPS address.
 
 Server-side code execution remains optional (`LEO_SERVER_AGENT=1`) and uses Docker sandboxes. Local coding is handled
 by L.E.O.C.O.D.E, which runs with the CLI user's own permissions and approval controls.

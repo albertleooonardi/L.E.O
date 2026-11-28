@@ -160,6 +160,7 @@ to filter by model, provider, or skill. To remove a model or turn it off, use th
 **MCP servers.** `/mcp` lists two kinds:
 - **From L.E.O Chat:** the connectors under Settings → Connectors on the website. Sync brings their names, state, and
   tools down; their sign-ins and tokens stay on the server, which makes each call for leocode. Tools denied there stay off.
+  On a personal install this includes the built-in **Browser**; each leocode process gets its own browser session.
 - **Set up for the CLI:** servers in `~/.config/leo-cli/mcp.json` (yours everywhere), `.leo-cli/mcp.json`, or
   `.mcp.json` (this project; it wins on a name clash). Local servers start in the project folder when the first task
   begins and run until leocode closes; `/mcp` checks each one and lists its tools.

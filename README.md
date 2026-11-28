@@ -54,6 +54,18 @@ The first launch runs `./setup.sh`: it installs the Python environment, builds t
 Open **[127.0.0.1:8000](http://127.0.0.1:8000)**, create your account, and connect a model under **Settings → Models**.
 Your password and login belong to this local installation. Google/GitHub login is optional and needs your own OAuth setup.
 
+Setup also downloads two optional extras, and `./start.sh` runs them next to the app:
+
+| Extra | What you get | Turn it off |
+| --- | --- | --- |
+| **Web search** | A pinned [SearXNG](https://github.com/searxng/searxng) (AGPL-3.0, downloaded, not part of this repository) on `127.0.0.1:8888`. Chat uses it until you enter your own search address. | `LEO_SEARCH=0` · port: `LEO_SEARCH_PORT` |
+| **Agent browser** | A headless Chromium (Playwright MCP, about 100 MB) the agent can use from Chat and `leocode`. It appears as the built-in **Browser** connector and opens only public addresses: it refuses this computer and private networks ([details and known gaps](docs/configuration.md#personal-installation)). | `LEO_BROWSER=0` · ports: `LEO_BROWSER_PORT`, `LEO_BROWSER_PROXY_PORT` |
+
+**Settings → Connectors** also suggests remote MCP servers to add in one click. Context7, DeepWiki, Microsoft Learn,
+Cloudflare Docs, and Hugging Face need no account. Notion, Linear, Sentry, Atlassian, Vercel, Supabase, Stripe, Canva,
+and Figma need a sign-in and are marked **not tested yet** until someone has verified them with a real account.
+If a download fails, setup prints a warning and the app still starts without that extra.
+
 Keep the app terminal open. In another terminal:
 
 ```bash
@@ -80,7 +92,8 @@ Data stays on the machine running L.E.O.; prompts still go to the model provider
 Use a local model endpoint for local inference. Internet access is needed for initial dependency downloads and hosted providers.
 
 After updating with `git pull`, run `./setup.sh` again, then `./start.sh`.
-Web search is optional; see [SearXNG setup](docs/configuration.md#configuration-reference).
+To use your own SearXNG instead, enter its address under **Settings → Web search**; see
+[web research](docs/configuration.md#configuration-reference) and [personal installation](docs/configuration.md#personal-installation).
 
 ### Docker Compose — host on your server
 
@@ -103,8 +116,9 @@ docker compose logs --tail=100 api worker sandboxd
 docker compose down                  # stop the stack
 ```
 
-Compose provides the API, background worker, PostgreSQL, SearXNG, and sandbox service. Each user's 9Router is
-created on demand. Persistent data uses Docker volumes; see [configuration and backups](docs/configuration.md).
+Compose provides the API, background worker, PostgreSQL, SearXNG, and sandbox service; the agent browser is
+personal-install only, while suggested connectors work here too. Each user's 9Router is created on demand.
+Persistent data uses Docker volumes; see [configuration and backups](docs/configuration.md).
 The default ports bind to loopback. For a public domain, configure the exact host/origin, `LEO_API_TOKEN`,
 `LEO_PUBLIC_URL`, and an HTTPS reverse proxy using the [server hosting guide](docs/self-hosting.md).
 Accounts and databases stay on your server; the local and Docker setups use separate stores by default.
@@ -246,6 +260,7 @@ efficiency against a single strong model remains unproven.
 
 [Full QA report](docs/qa/algorithm-verification-2026-11-11.md) ·
 [Personal-install verification](docs/qa/personal-install-2026-11-11.md) ·
+[Search, browser, and connectors check](docs/qa/personal-install-extras-2026-11-27.md) ·
 [Machine-readable evidence](docs/qa/algorithm-verification-2026-11-11.json) ·
 [Historical benchmarks](docs/benchmarks.md)
 

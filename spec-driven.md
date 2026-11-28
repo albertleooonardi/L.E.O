@@ -57,7 +57,7 @@ For each generator call the head ranks eligible connections: strong enough for t
 
 HEAD plans research only when a request needs fresh or outside information: explicit intent such as "search for", "latest", "news", "price of", "how much does", "sources", "cite", "according to", "weather", or a URL in the request. Plain questions are answered from model knowledge because reading pages is the most expensive part of a run. A per-message Search switch forces or skips research; Settings can turn automatic research off.
 
-Search uses an owner-configured SearXNG instance (JSON API). L.E.O. runs the tools itself, so any model can use the results without tool-calling support:
+Search uses a SearXNG instance (JSON API): on personal installs the built-in one `./start.sh` runs, unless the owner enters another address. L.E.O. runs the tools itself, so any model can use the results without tool-calling support:
 
 - **Simple research:** search with the request text, read the top pages (default 3, 1–5), and pass them to one generator call that cites them as [n]. The search step costs no model tokens.
 - **Deep runs:** the planner may mark a task `"tool": "web_search"` with up to three queries, or `"read_urls"`. Only that task receives the page text and is asked to extract facts with citations; later tasks get its short result. If search was needed but not planned, the sources go to the final step only.
