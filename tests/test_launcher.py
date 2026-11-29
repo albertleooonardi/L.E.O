@@ -83,7 +83,7 @@ def test_port_busy_detects_a_non_http_listener():
 
 
 def test_launcher_scripts_parse():
-    for script in ('setup.sh', 'start.sh', 'deploy/lib.sh', 'deploy/searxng/install.sh', 'deploy/browser/install.sh',
+    for script in ('install.sh', 'setup.sh', 'start.sh', 'deploy/lib.sh', 'deploy/searxng/install.sh', 'deploy/browser/install.sh',
                    'deploy/browser/run.sh'):
         assert subprocess.run(['bash', '-n', script], cwd=ROOT).returncode == 0, script
 
@@ -203,3 +203,74 @@ def test_start_sh_keeps_the_docker_only_browser_options_out():
                            capture_output=True, text=True, check=True,
                            env={**os.environ, 'LEO_BROWSER_BIND': '0.0.0.0', 'LEO_BROWSER_ALLOWED_HOSTS': 'evil:8931'}).stdout
     assert shown.split() == ['unset', 'unset']
+
+
+INSTALL = ROOT / 'install.sh'
+
+
+def detect(tmp_path, kernel, machine, env=None):
+    """Run install.sh --detect with a fake uname reporting KERNEL and MACHINE; return (exit code, stdout, stderr)."""
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir(exist_ok=True)
+    uname = bin_dir / 'uname'
+    uname.write_text(f'#!/bin/sh\ncase "$1" in -s) echo {kernel} ;; -m) echo {machine} ;; *) echo {kernel} ;; esac\n')
+    uname.chmod(0o755)
+    out = subprocess.run(['bash', str(INSTALL), '--detect'], capture_output=True, text=True,
+                         env={'PATH': f'{bin_dir}:/usr/bin:/bin', 'HOME': str(tmp_path), **(env or {})})
+    return out.returncode, out.stdout, out.stderr
+
+
+@pytest.mark.parametrize('kernel, machine, expected', [
+    ('Darwin', 'arm64', 'macos arm64'),
+    ('Darwin', 'x86_64', 'macos'),  # x64, or arm64 when this Mac runs the test under Rosetta
+    ('Linux', 'x86_64', 'linux x64'),
+    ('Linux', 'aarch64', 'linux arm64'),
+    ('MINGW64_NT-10.0-26100', 'x86_64', 'windows x64'),
+    ('MSYS_NT-10.0', 'x86_64', 'windows x64'),
+    ('CYGWIN_NT-10.0', 'x86_64', 'windows x64'),
+])
+def test_install_detects_the_system(tmp_path, kernel, machine, expected):
+    code, out, err = detect(tmp_path, kernel, machine)
+    assert code == 0 and out.startswith(expected), (out, err)
+
+
+def test_install_detects_wsl(tmp_path):
+    code, out, _ = detect(tmp_path, 'Linux', 'x86_64', {'WSL_DISTRO_NAME': 'Ubuntu'})
+    assert code == 0 and out.startswith('wsl x64') and 'Windows, WSL2' in out
+
+
+def test_install_sends_git_bash_to_powershell(tmp_path):
+    """Git Bash or MSYS on Windows cannot run L.E.O.: the installer points to install.ps1 (WSL2) and installs nothing."""
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    (bin_dir / 'uname').write_text('#!/bin/sh\ncase "$1" in -m) echo x86_64 ;; *) echo MINGW64_NT-10.0 ;; esac\n')
+    (bin_dir / 'uname').chmod(0o755)
+    out = subprocess.run(['bash', str(INSTALL), '--no-start'], capture_output=True, text=True,
+                         env={'PATH': f'{bin_dir}:/usr/bin:/bin', 'HOME': str(tmp_path)})
+    assert out.returncode != 0 and 'install.ps1 | iex' in out.stderr
+    assert not (tmp_path / 'L.E.O').exists()
+
+
+def test_install_rejects_unknown_options():
+    out = subprocess.run(['bash', str(INSTALL), '--bogus'], capture_output=True, text=True)
+    assert out.returncode != 0 and 'unknown option --bogus' in out.stderr
+
+
+def test_install_runs_main_only_on_its_last_line():
+    """Piped from curl, a download cut short must run nothing: the only top-level command is the final main call."""
+    lines = [line for line in INSTALL.read_text().splitlines() if line.strip()]
+    assert lines[-1] == 'main "$@"'
+
+
+def test_use_local_tools_puts_downloaded_tools_first(tmp_path):
+    (tmp_path / '.tools/bin').mkdir(parents=True)
+    (tmp_path / '.tools/node/bin').mkdir(parents=True)
+    out = subprocess.run(['bash', '-c', f'set -euo pipefail; source "{LIB}"; PATH=/usr/bin; use_local_tools "{tmp_path}"; echo "$PATH"'],
+                         capture_output=True, text=True)
+    assert out.returncode == 0 and out.stdout.strip() == f'{tmp_path}/.tools/bin:{tmp_path}/.tools/node/bin:/usr/bin', out
+
+
+def test_use_local_tools_without_tools_keeps_path(tmp_path):
+    out = subprocess.run(['bash', '-c', f'set -euo pipefail; source "{LIB}"; PATH=/usr/bin; use_local_tools "{tmp_path}"; echo "$PATH"'],
+                         capture_output=True, text=True)
+    assert out.returncode == 0 and out.stdout.strip() == '/usr/bin', out

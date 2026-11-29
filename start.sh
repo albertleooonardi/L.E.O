@@ -25,6 +25,7 @@ for var in LEO_PORT LEO_SEARCH_PORT LEO_BROWSER_PORT LEO_BROWSER_PROXY_PORT; do
 done
 URL="http://127.0.0.1:$LEO_PORT"
 source deploy/lib.sh
+use_local_tools "$PWD"  # uv and Node.js from ./install.sh, when it downloaded them.
 
 if port_busy "$LEO_PORT"; then
   echo "Port $LEO_PORT is already in use; L.E.O. may already be running at $URL." >&2
@@ -152,6 +153,8 @@ fi
     if curl -sf "$URL/api/health" >/dev/null; then
       if [ "${LEO_OPEN_BROWSER:-1}" != "0" ]; then
         if command -v open >/dev/null; then open "$URL";
+        elif command -v wslview >/dev/null; then wslview "$URL" >/dev/null 2>&1;
+        elif command -v explorer.exe >/dev/null; then explorer.exe "$URL" >/dev/null 2>&1 || true;  # WSL: the Windows browser.
         elif command -v xdg-open >/dev/null; then xdg-open "$URL" >/dev/null 2>&1; fi
       fi
       exit

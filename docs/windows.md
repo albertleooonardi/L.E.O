@@ -16,6 +16,26 @@ you from nothing installed to a working L.E.O.
 - About 3 GB of free disk space (the app, search, and the agent browser).
 - An internet connection for the first setup, and for the AI models you connect.
 
+## Quick install: one command
+
+Open **PowerShell** (a normal window, not as administrator) and run:
+
+```powershell
+irm https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/install.ps1 | iex
+```
+
+It checks your Windows version and whether WSL2 has a Linux yet:
+
+- **No Linux yet:** it installs WSL2 with Ubuntu (Windows asks for administrator permission). Restart if Windows
+  asks, open **Ubuntu** from the Start menu once to choose a Linux username and password, then run the same command
+  again.
+- **Linux is there:** it runs L.E.O.'s installer inside it. That installer adds git, uv and Node.js 24 if they are
+  missing, installs L.E.O. in `~/L.E.O`, offers to install the agent browser's system libraries (it asks for your
+  Ubuntu password), and offers to start L.E.O. Then open **http://localhost:8000** in your Windows browser.
+
+To use a distribution other than your default one, run `$env:LEO_DISTRO = 'Debian'` first. If the quick install
+stops, the steps below do the same by hand, one at a time; then continue with [First use](#4-first-use).
+
 ## 1. Install WSL2 and Ubuntu
 
 Open **PowerShell as administrator** (Start menu → type "PowerShell" → *Run as administrator*) and run:

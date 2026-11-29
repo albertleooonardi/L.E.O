@@ -97,22 +97,50 @@ More in the [screenshot gallery](docs/gallery.md).
 
 | You are on | Use | Guide |
 | --- | --- | --- |
-| macOS or Linux, for yourself | `./start.sh` | [Personal use](#personal-use--clone-and-run) below |
-| Windows, for yourself | `./start.sh` inside WSL2 (Ubuntu) | **[Windows guide](docs/windows.md)**: step by step from a fresh PC |
+| macOS or Linux, for yourself | one `curl` command | [Personal use](#personal-use--one-command) below |
+| Windows, for yourself | one PowerShell command (sets up WSL2) | [Personal use](#personal-use--one-command) below · [Windows guide](docs/windows.md) |
 | A server, for several people | Docker Compose | [Docker Compose](#docker-compose--host-on-your-server) below |
 
-### Personal use — clone and run
+### Personal use — one command
 
-Install [Node.js 24 LTS](https://nodejs.org/) and [uv](https://docs.astral.sh/uv/getting-started/installation/).
-On Windows, follow the [Windows guide](docs/windows.md) to run this setup in WSL2. On macOS and Linux, use your usual
-terminal. On Linux and WSL2, install the agent browser's system libraries once after setup (the command is in the
-[Windows guide](docs/windows.md#3-get-leo-and-run-it)); without them the built-in **Browser** connector's tools fail.
+**macOS, Linux, or WSL2** — in a terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/install.sh | bash
+```
+
+**Windows** — in PowerShell (a normal window, not as administrator):
+
+```powershell
+irm https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/install.ps1 | iex
+```
+
+The installer detects your system (macOS on Apple silicon or Intel, Linux on x64 or arm64, Windows) and installs
+only what is missing, all on your computer: it clones L.E.O. into `~/L.E.O`, adds
+[uv](https://docs.astral.sh/uv/) and [Node.js 24](https://nodejs.org/) into `~/L.E.O/.tools` when you have no
+suitable version (it leaves your own Node.js and uv alone), runs `./setup.sh`, and offers to start L.E.O. On Linux and
+WSL2 it also offers to install the agent browser's system libraries (this needs `sudo`). On Windows it first installs
+WSL2 with Ubuntu if needed; after the restart and choosing a Linux username, run the same command again. Already
+cloned? Run `./install.sh` from the checkout. Run it again at any time; it skips what is done. Options:
+`./install.sh --help`.
+
+After that, `./start.sh` in `~/L.E.O` starts L.E.O.
+
+<details>
+<summary>Or install by hand</summary>
+
+Install [Node.js 24 LTS](https://nodejs.org/) and [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
 
 ```bash
 git clone https://github.com/albertleooonardi/L.E.O.git
 cd L.E.O
 ./start.sh
 ```
+
+On Linux and WSL2, install the agent browser's system libraries once after setup (the command is in the
+[Windows guide](docs/windows.md#3-get-leo-and-run-it)); without them the built-in **Browser** connector's tools fail.
+
+</details>
 
 The first launch runs `./setup.sh`: it installs the Python environment, builds the app, installs a pinned local
 9Router runtime, and installs the `leocode` command. No Docker or separate database service is required.
@@ -154,7 +182,7 @@ If port 8000 is busy, use `LEO_PORT=8001 ./start.sh` and `leocode --server http:
 Data stays on the machine running L.E.O.; prompts still go to the model providers and external tools you choose.
 Use a local model endpoint for local inference. Internet access is needed for initial dependency downloads and hosted providers.
 
-After updating with `git pull`, run `./setup.sh` again, then `./start.sh`.
+To update, run the install command again (or `git pull`, then `./setup.sh`), then `./start.sh`.
 
 ### Docker Compose — host on your server
 

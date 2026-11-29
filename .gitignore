@@ -12,6 +12,7 @@ deploy/local-router/node_modules/
 deploy/searxng/runtime/
 deploy/browser/node_modules/
 deploy/browser/runtime/
+.tools/
 .DS_Store
 
 # Local tooling and run artifacts

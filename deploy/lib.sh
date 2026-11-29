@@ -1,5 +1,15 @@
 # Small helpers shared by setup.sh and start.sh. Source this file; it defines functions only.
 
+# use_local_tools ROOT: put the uv and Node.js that install.sh downloaded into ROOT/.tools first on PATH. It downloads
+# them only when the computer has no suitable copy, so where they exist they are the ones L.E.O. needs.
+use_local_tools() {
+  local dir
+  for dir in "$1/.tools/node/bin" "$1/.tools/bin"; do
+    if [ -d "$dir" ]; then PATH="$dir:$PATH"; fi
+  done
+  export PATH
+}
+
 # searxng_answers PORT: succeed only if SearXNG's /config answers on 127.0.0.1:PORT within 2 s. It reads the
 # config rather than searching, because a live search waits on remote engines and can outlast the timeout.
 searxng_answers() {

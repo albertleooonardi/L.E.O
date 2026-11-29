@@ -2,15 +2,18 @@
 # Install a checkout for personal use. No sudo, Docker, cloud account, or database service required.
 set -euo pipefail
 cd "$(dirname "$0")"
+source deploy/lib.sh
+use_local_tools "$PWD"
 
 for tool in uv node npm; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "Missing $tool. Install Node.js 24 LTS (includes npm) and uv, then run ./setup.sh again." >&2
-    echo "Node: https://nodejs.org/  uv: https://docs.astral.sh/uv/getting-started/installation/" >&2
+    echo "Missing $tool. Run ./install.sh: it detects your system and installs uv and Node.js 24 for L.E.O." >&2
+    echo "Or install them yourself: https://nodejs.org/  https://docs.astral.sh/uv/getting-started/installation/" >&2
     exit 1
   fi
 done
-node -e 'const [a,b,c]=process.versions.node.split(".").map(Number); if(a<22 || a===22 && (b<23 || b===23 && c<4)){console.error("L.E.O. requires Node.js 22.23.4 or newer; Node 24 LTS is recommended.");process.exit(1)}'
+# Keep in step with NODE_MIN in install.sh.
+node -e 'const [a,b,c]=process.versions.node.split(".").map(Number); if(a<22 || a===22 && (b<23 || b===23 && c<4)){console.error("L.E.O. requires Node.js 22.23.4 or newer. Run ./install.sh to add Node.js 24 for L.E.O. only.");process.exit(1)}'
 
 echo "Installing L.E.O. and the CLI…"
 uv sync --frozen

@@ -2,5 +2,7 @@
 # Run this checkout's CLI from any project, even when uv's tool bin directory is not on PATH.
 set -euo pipefail
 LEO_CHECKOUT="$(cd "$(dirname "$0")" && pwd)"
+# uv from ./install.sh, when it downloaded one: last on PATH, so your own tools still come first.
+PATH="$PATH:$LEO_CHECKOUT/.tools/bin"
 # Preserve the caller's working directory; --project locates the Python environment only.
 exec uv run --frozen --project "$LEO_CHECKOUT" leocode "$@"
