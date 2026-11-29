@@ -26,18 +26,6 @@ COPY backend/ ./backend/
 EXPOSE 8100
 CMD ["uvicorn", "backend.sandboxd:create_app", "--factory", "--host", "0.0.0.0", "--port", "8100"]
 
-FROM python AS app
-COPY backend/ ./backend/
-COPY deploy/start.sh ./deploy/start.sh
-COPY --from=frontend /build/dist/ ./frontend/dist/
-# A Windows checkout can carry CRLF line endings, which bash refuses to run.
-RUN sed -i 's/\r$//' deploy/start.sh && chmod +x deploy/start.sh
-RUN useradd --uid 10001 --create-home leo && mkdir /app/.leo && chown leo:leo /app/.leo
-USER leo
-ENV LEO_DATA_DIR=/app/.leo
-EXPOSE 8000
-CMD ["uvicorn", "backend.api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
-
 # The agent browser (compose.browser.yaml, optional): Playwright MCP behind deploy/browser/server.js, and the headless
 # Chromium shell that the lockfile's Playwright pins. The user's Chrome is never involved, and no package runs code at
 # install time. Runs as the image's non-root `node` user; run.sh empties its state folder at every start.
@@ -54,3 +42,23 @@ RUN sed -i 's/\r$//' run.sh && chmod 755 run.sh && node server.js --check
 USER node
 EXPOSE 8931
 CMD ["./run.sh", "8931", "http://browser-egress:3128", "/state/browser"]
+
+# The relay between the API/worker and the agent browser (compose.browser.yaml): deploy/browser/relay.js, nothing else.
+FROM node:24-slim AS browser-relay
+WORKDIR /opt/leo-relay
+COPY deploy/browser/relay.js ./
+USER node
+CMD ["node", "relay.js", "browser-relay-listener:8931", "browser:8931"]
+
+# The app (api, worker, the egress proxies) stays the last stage, so a plain `docker build .` builds it.
+FROM python AS app
+COPY backend/ ./backend/
+COPY deploy/start.sh ./deploy/start.sh
+COPY --from=frontend /build/dist/ ./frontend/dist/
+# A Windows checkout can carry CRLF line endings, which bash refuses to run.
+RUN sed -i 's/\r$//' deploy/start.sh && chmod +x deploy/start.sh
+RUN useradd --uid 10001 --create-home leo && mkdir /app/.leo && chown leo:leo /app/.leo
+USER leo
+ENV LEO_DATA_DIR=/app/.leo
+EXPOSE 8000
+CMD ["uvicorn", "backend.api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

@@ -1,10 +1,13 @@
-"""Run inside a helper container on the agent browser's Docker network (tests/test_browser_docker.py pipes it to
-`python -`); talks to the browser's MCP endpoint the way the API does and prints one JSON object.
+"""Run inside a helper container on one of the agent browser's Docker networks (tests/test_browser_docker.py pipes it
+to `python -`); talks to the browser's MCP endpoint the way the API does and prints one JSON object. With
+"worker_logging", it logs as the worker does (backend.worker.configure_logging), so its stderr is what
+`docker compose logs worker` would show.
 
-    python - '{"url": "http://browser:8931/<secret>/mcp", "visit": ["https://example.com", ...]}'
+    python - '{"url": "http://browser-relay:8931/<secret>/mcp", "visit": ["https://example.com", ...]}'
 """
 import asyncio
 import json
+import socket
 import sys
 
 import httpx
@@ -50,9 +53,20 @@ def status(url, headers=None):
     return answer.status_code
 
 
+def tcp(host, port):
+    try:
+        socket.create_connection((host, port), timeout=4).close()
+        return 'connected'
+    except OSError as error:
+        return f'{type(error).__name__}: {error}'
+
+
 async def main(request):
     url = request['url']
     out = {}
+    if request.get('worker_logging'):
+        from backend.worker import configure_logging
+        configure_logging()
     if request.get('wait'):
         for _ in range(120):
             try:
@@ -76,6 +90,8 @@ async def main(request):
             out.setdefault('direct', {})[target] = httpx.get(target, timeout=10, trust_env=False).text
         except httpx.HTTPError as error:
             out.setdefault('direct', {})[target] = f'error: {type(error).__name__}'
+    for host, port in request.get('tcp') or []:
+        out.setdefault('tcp', {})[f'{host}:{port}'] = tcp(host, port)
     print(json.dumps(out))
 
 

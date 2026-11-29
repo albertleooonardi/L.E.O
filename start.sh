@@ -125,8 +125,10 @@ else
     # It travels in environment variables, never on a command line (which every user of this computer can read) or in a
     # log, and the app never stores or shows it (Settings shows the address as http://127.0.0.1:<port>/…/mcp).
     browser_url="http://127.0.0.1:$LEO_BROWSER_PORT/$browser_secret/mcp"
-    LEO_BROWSER_SECRET="$browser_secret" deploy/browser/run.sh "$LEO_BROWSER_PORT" "$LEO_BROWSER_PROXY_PORT" \
-      "$LEO_DATA_DIR/browser" >"$BROWSER_LOG" 2>&1 &
+    # LEO_BROWSER_BIND and LEO_BROWSER_ALLOWED_HOSTS are server.js's Docker-only options: a value in this shell must not
+    # move the personal browser's listener off 127.0.0.1 or widen the Host names it accepts.
+    env -u LEO_BROWSER_BIND -u LEO_BROWSER_ALLOWED_HOSTS LEO_BROWSER_SECRET="$browser_secret" \
+      deploy/browser/run.sh "$LEO_BROWSER_PORT" "$LEO_BROWSER_PROXY_PORT" "$LEO_DATA_DIR/browser" >"$BROWSER_LOG" 2>&1 &
     agent_browser=$!
     deadline=$((SECONDS + 20))
     while [ "$SECONDS" -lt "$deadline" ] && kill -0 "$agent_browser" 2>/dev/null && kill -0 "$egress_proxy" 2>/dev/null; do

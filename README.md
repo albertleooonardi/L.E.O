@@ -182,14 +182,17 @@ setup: Chat uses the bundled SearXNG until you enter another address. Suggested 
 Each user's 9Router is created on demand.
 
 **Agent browser on a server (optional).** It runs in its own container with no direct internet access; its only way
-out is a proxy that opens public addresses only. Turn it on in `.env`:
+out is a proxy that opens public addresses only, and it shares no network with the API or worker, which reach it
+through a relay. Turn it on in `.env`:
 
 ```dotenv
 COMPOSE_FILE=compose.yaml:compose.browser.yaml
-LEO_BROWSER_SECRET=   # paste the output of: openssl rand -hex 32
+# The output of: openssl rand -hex 32 (32 to 128 letters, digits, "-" or "_")
+LEO_BROWSER_SECRET=
 ```
 
-Then run `docker compose up --build -d` again. Every user's agent browses from the server's IP address, and the
+Paste the secret after `=` on its own line; a comment after it would become part of the value. Then run
+`docker compose up --build -d` again. Every user's agent browses from the server's IP address, and the
 browser image is about 1.3 GB; memory and CPU limits are set with `LEO_BROWSER_MEMORY` and `LEO_BROWSER_CPUS`. See [server hosting](docs/self-hosting.md) for limits and known gaps.
 
 Persistent data uses Docker volumes; see [configuration and backups](docs/configuration.md).
@@ -241,8 +244,8 @@ custom endpoints remain available. See [provider setup and credentials](docs/con
 ## Search, browser, and connectors
 
 **Web search.** Chat searches your SearXNG only when a request needs current information (or when you turn on 🌐
-**Search** for one message), reads the top pages, and cites them as [n]. Searching costs no model tokens. To use your
-own SearXNG, enter its address under **Settings → Web search**.
+**Search** for one message), reads the top pages, and cites them as [n]. The search itself costs no model tokens; the
+pages it reads do. To use your own SearXNG, enter its address under **Settings → Web search**.
 
 **The agent browser.** The built-in **Browser** connector gives models a real headless Chromium. Each chat run, and
 each `leocode` process, gets its own private browser session: a chat's closes when its run ends (it survives waiting
@@ -255,9 +258,10 @@ for your approval), and a `leocode` one after 15 minutes without use.
 | Running code on your computer, uploading your files, drag-and-drop of files | **Blocked** (not offered at all) |
 
 Its traffic goes through L.E.O.'s egress proxy, which opens public addresses only: it refuses `localhost`, this
-computer's own addresses, private networks, and link-local addresses. The browser's local endpoint needs a secret
-that changes at every start. Known gaps (a LAN device reached through the router's public address, routed subnets
-on another /64, a cloud server's own public IP) are listed in [configuration](docs/configuration.md#personal-installation).
+computer's own addresses, private networks, and link-local addresses. The browser's endpoint needs a secret:
+`./start.sh` makes a new one at every start, and Docker uses the fixed `LEO_BROWSER_SECRET` from `.env`. Known gaps (a
+LAN device reached through the router's public address, routed subnets on another /64, a cloud server's own public IP)
+are listed in [configuration](docs/configuration.md#personal-installation).
 
 **Connectors.** Any remote MCP server can be added by URL. **Suggested** lists five that need no account (Context7,
 DeepWiki, Microsoft Learn, Cloudflare Docs, Hugging Face) and nine that sign in with your account (Notion, Linear,
@@ -353,13 +357,13 @@ flowchart LR
 
 ## Verification
 
-Latest recorded audit: **11 November 2026**; search, browser, and connectors checked **27–28 November 2026**.
+Latest recorded audit: **11 November 2026**; search, browser, and connectors checked **27–29 November 2026**.
 
 | Area | Observed result |
 | --- | --- |
-| Automated suite | **632 passed**, 42 optional tests skipped (live Docker sandbox, live browser, and live Docker browser checks). |
+| Automated suite | **652 passed**, 45 optional tests skipped (live Docker sandbox, live browser, and live Docker browser checks). |
 | Agent browser safety | Opt-in live test: **26 passed** on macOS. It opens public pages and refuses this computer, its other addresses, private networks, local files, and redirects to them. |
-| Agent browser in Docker | Opt-in live test: **7 passed**. Public pages load; the Docker host, other containers, `127.0.0.1`, cloud metadata, and private ranges are refused; blocked tools are absent; a wrong secret gets 404. |
+| Agent browser in Docker | Opt-in live test: **10 passed** on Docker Desktop (macOS); Linux Docker Engine is not verified yet. Public pages load; the Docker host, other containers, `127.0.0.1`, cloud metadata, and private ranges are refused; the browser's container cannot connect to the API, the worker or the networks' gateways; blocked tools are absent; a wrong secret gets 404; the secret stays out of the logs. |
 | Fresh clone | Setup installed search and the browser; Test search returned results; the Browser opened example.com and was refused `127.0.0.1:8000`. |
 | Live 9Router calls | Native tool calls passed for Codex, Grok, and three OpenRouter models. |
 | Live TSATM | Root → manager → worker completed across three tiers; all 8 structural checks passed. |
@@ -402,6 +406,8 @@ make build                           # frontend production build
 ```bash
 # Optional live checks (they download or contact public sites):
 LEO_BROWSER_TEST=1 uv run --frozen pytest tests/test_browser_live.py -v
+# The agent browser in Docker (builds the images; needs a running Docker):
+LEO_DOCKER_BROWSER_TEST=1 uv run --frozen pytest tests/test_browser_docker.py -v
 # Reproduce the routing policy audit; currently exits 1 for the two known defects.
 uv run python -m benchmarks.algorithm_qa --output /tmp/leo-policy-qa
 ```

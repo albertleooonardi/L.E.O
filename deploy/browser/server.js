@@ -7,10 +7,10 @@
 //
 // PROXY is the egress proxy: its port on 127.0.0.1 (start.sh), or its address as http://HOST:PORT (Docker:
 // http://browser-egress:3128). With an address, Chromium also resolves no name but HOST itself, so the only DNS lookups
-// for pages are the proxy's. Two settings exist for Docker; start.sh sets neither:
+// for pages are the proxy's. Two settings exist for Docker; start.sh removes both from the browser's environment:
 //   LEO_BROWSER_BIND           the address to listen on (default 127.0.0.1; 0.0.0.0 in the container)
 //   LEO_BROWSER_ALLOWED_HOSTS  Host headers to accept besides 127.0.0.1:PORT and localhost:PORT, comma separated
-//                              (default none; browser:8931 in Docker)
+//                              (default none; browser-relay:8931 in Docker, the relay the API and worker use)
 //
 // - Only the secret path answers (404 elsewhere), only with a loopback (or explicitly allowed) Host header and never to
 //   a request that carries an Origin header (a web page), so other local programs, other users of this computer, and

@@ -147,8 +147,11 @@ the Git Bash window is not a full console. See the [CLI guide](../leo-cli/README
 ## Run it as a server with Docker instead
 
 To host one L.E.O. for several people from a Windows machine, install
-[Docker Desktop](https://www.docker.com/products/docker-desktop/) with its **WSL2 backend**. Then, in the Ubuntu
-terminal, run only the `git clone` line from step 3 and follow [Server hosting](self-hosting.md). This path doesn't
+[Docker Desktop](https://www.docker.com/products/docker-desktop/) with its **WSL2 backend**, and turn on its WSL
+integration for Ubuntu (Docker Desktop → **Settings → Resources → WSL integration**, switch on **Ubuntu**, then
+**Apply & restart**); without it, `docker` is not found in the Ubuntu terminal. Then, in the Ubuntu terminal, check
+that `docker compose version` answers, run only the `git clone` line from step 3 and follow
+[Server hosting](self-hosting.md). This path doesn't
 need uv, Node.js, `./setup.sh` or `./start.sh`: Docker runs everything.
 
 ## Troubleshooting

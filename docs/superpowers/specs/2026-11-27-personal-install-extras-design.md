@@ -170,12 +170,20 @@ SearXNG install plus typing its address into Settings, and connectors need a URL
     /state/browser`, so it gets the same state wiping and `PLAYWRIGHT_*` scrubbing as `./start.sh`. It is only on the
     internal network `browser`, read-only, with `/state` and `/tmp` on tmpfs, `cap_drop: ALL`, no-new-privileges,
     `LEO_BROWSER_MEMORY` (2g) / `LEO_BROWSER_CPUS` (2) limits and no host ports.
-  - `browser-egress` is the app image running `backend.egress` with `LEO_EGRESS_ALLOW='*'` on `0.0.0.0:3128`, on the
-    browser and default networks. Its existing public-address check refuses Docker's networks, `host.docker.internal`
-    (Docker Desktop: a ULA / 192.168.65.x; Linux: the 172.17.0.1 gateway), other containers and metadata addresses.
-  - api and worker join the browser network and get `LEO_BROWSER_URL=http://browser:8931/<secret>/mcp`. There the
-    secret keeps browser-egress (and anything that reaches it) from driving the browser.
-  - `server.js` options, unused by `./start.sh`: `LEO_BROWSER_BIND` (default `127.0.0.1`), `LEO_BROWSER_ALLOWED_HOSTS`
+  - `browser-egress` is the app image running `backend.egress` with `LEO_EGRESS_ALLOW='*'` on port 3128, on the
+    browser and default networks, listening only at its browser-network address (the `browser-egress-listener` alias),
+    so it is no open proxy for the default network. Its existing public-address check refuses Docker's networks,
+    `host.docker.internal` (Docker Desktop: a ULA / 192.168.65.x; Linux: the 172.17.0.1 gateway), other containers and
+    metadata addresses.
+  - api and worker are not on the browser network (review, 29 November 2026: Chromium runs with `--no-sandbox`, so a
+    renderer exploit would otherwise share a network with api:8000). They join the internal `browser-control` network
+    and get `LEO_BROWSER_URL=http://browser-relay:8931/<secret>/mcp`. `browser-relay` (Dockerfile stage
+    `browser-relay`, `deploy/browser/relay.js`, read-only, non-root, `cap_drop: ALL`) relays TCP from its
+    browser-control address (the `browser-relay-listener` alias; nothing listens on its browser-network side) to
+    `browser:8931`, so the browser's only neighbours are the proxy and the relay. The browser accepts the Host
+    `browser-relay:8931`, which the relay passes on unchanged.
+  - The worker keeps `httpx`/`httpcore` request lines (which carry the secret URL) out of its INFO logs.
+  - `server.js` options, removed from the environment by `./start.sh`: `LEO_BROWSER_BIND` (default `127.0.0.1`), `LEO_BROWSER_ALLOWED_HOSTS`
     (extra `Host` headers, default none) and a proxy given as `http://HOST:PORT` instead of a port. With an address,
     Chromium also gets `--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE HOST`, so it resolves no name but the proxy's;
     the internal network has no outside DNS either.

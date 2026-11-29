@@ -236,13 +236,14 @@ The agent browser is optional in Compose ([server guide](self-hosting.md#agent-b
 
 | Variable (in `.env`) | Default | Meaning |
 | --- | --- | --- |
-| `COMPOSE_FILE` | `compose.yaml` | `compose.yaml:compose.browser.yaml` adds the `browser` and `browser-egress` services. |
-| `LEO_BROWSER_SECRET` | none | Required with the browser file: the secret path of its MCP endpoint (`openssl rand -hex 32`). |
+| `COMPOSE_FILE` | `compose.yaml` | `compose.yaml:compose.browser.yaml` adds the `browser`, `browser-relay` and `browser-egress` services. Setting `COMPOSE_FILE` turns off the automatic loading of `compose.override.yaml`: list it too if you use one. |
+| `LEO_BROWSER_SECRET` | none | Required with the browser file: the secret path of its MCP endpoint (`openssl rand -hex 32`; 32 to 128 letters, digits, `-` or `_`), alone on its line. |
 | `LEO_BROWSER_MEMORY` | `2g` | Memory limit of the `browser` container. |
 | `LEO_BROWSER_CPUS` | `2` | CPU limit of the `browser` container. |
 
-Compose sets `LEO_BROWSER_URL=http://browser:8931/<secret>/mcp` for the API and worker; Settings and `leocode` show it as
-`http://browser:8931/…/mcp`.
+Compose sets `LEO_BROWSER_URL=http://browser-relay:8931/<secret>/mcp` for the API and worker; Settings and `leocode`
+show it as `http://browser-relay:8931/…/mcp`, and the app writes it to no log. Anyone who can run Docker on the server
+can read it (`.env`, `docker compose config`, `docker inspect` of the browser, API and worker containers).
 
 </details>
 
@@ -300,9 +301,9 @@ copied into L.E.O. Setup needs `git`, and `uv` provides its Python 3.12. Its log
 **Browser.** Playwright MCP 0.0.86 runs Playwright's pinned headless Chromium shell from `deploy/browser/runtime/`
 (about 100 MB to download), never your own Chrome. A small Node front (`deploy/browser/server.js`) serves it at
 `http://127.0.0.1:<LEO_BROWSER_PORT>/<secret>/mcp`, with a new secret each launch; requests from web pages and other
-paths are refused. The secret lives only in the launcher's and the app's environment, never in the database, a log,
-or a command line. `LEO_PORT`, `LEO_SEARCH_PORT`, `LEO_BROWSER_PORT` and `LEO_BROWSER_PROXY_PORT` must all differ,
-or the browser stays off. Its working files are in `<workspace>/browser/` (owner-only, emptied at each start) and its logs
+paths are refused. The secret lives only in the launcher's and the app's environment, never in the database, a log
+(the app keeps its HTTP client's request lines out of its logs), or a command line. `LEO_PORT`, `LEO_SEARCH_PORT`,
+`LEO_BROWSER_PORT` and `LEO_BROWSER_PROXY_PORT` must all differ, or the browser stays off. Its working files are in `<workspace>/browser/` (owner-only, emptied at each start) and its logs
 are `<workspace>/browser.log` and `<workspace>/browser-proxy.log`. Docker Compose runs it only when you add
 `compose.browser.yaml` (see above).
 

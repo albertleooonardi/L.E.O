@@ -1,5 +1,6 @@
 """Check the personal launcher's shell helpers against real local listeners."""
 import json
+import os
 import re
 import socket
 import subprocess
@@ -188,3 +189,17 @@ def test_start_sh_never_calls_openssl_directly():
     """A missing openssl must not stop the launcher under set -e: secrets come from random_hex, which has a fallback."""
     start = (ROOT / 'start.sh').read_text()
     assert 'openssl' not in start and start.count('random_hex') >= 2
+
+
+def test_start_sh_keeps_the_docker_only_browser_options_out():
+    """server.js's LEO_BROWSER_BIND and LEO_BROWSER_ALLOWED_HOSTS exist for Docker: start.sh runs the browser without
+    them, so a value left in the user's shell cannot move the personal browser off 127.0.0.1."""
+    text = (ROOT / 'start.sh').read_text()
+    launch = re.search(r'^\s*(env (?:-u \w+ )+)LEO_BROWSER_SECRET="\$browser_secret" \\\n\s*deploy/browser/run\.sh ', text, re.M)
+    assert launch, 'start.sh must start deploy/browser/run.sh through `env -u ...`'
+    prefix = launch.group(1).split()
+    assert {'LEO_BROWSER_BIND', 'LEO_BROWSER_ALLOWED_HOSTS'} <= set(prefix[2::2])
+    shown = subprocess.run([*prefix, 'sh', '-c', 'echo "${LEO_BROWSER_BIND-unset} ${LEO_BROWSER_ALLOWED_HOSTS-unset}"'],
+                           capture_output=True, text=True, check=True,
+                           env={**os.environ, 'LEO_BROWSER_BIND': '0.0.0.0', 'LEO_BROWSER_ALLOWED_HOSTS': 'evil:8931'}).stdout
+    assert shown.split() == ['unset', 'unset']
