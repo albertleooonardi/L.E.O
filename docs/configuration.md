@@ -187,7 +187,8 @@ Set `LEO_API_URL` if the API is not at `http://127.0.0.1:8000`, and `LEO_API_TOK
 2. **Per chat:** the composer's **Connectors** menu chooses which ones a chat may use.
 3. **Who calls tools:** only the sub-agent writing the answer, or in Deep mode the tasks the planner assigned a connector
    to. Planner and reviewer never call tools.
-4. **Permissions:** every tool starts at **Ask** (Allow once, Always allow, Deny). Completed tool results are reused on resume; provider requests interrupted mid-call can be retried.
+4. **Permissions:** every tool starts at **Ask** (Allow once, Always allow, Deny), except the built-in Browser's
+   look-only tools, which start at **Allow** (see **Browser** below). Completed tool results are reused on resume; provider requests interrupted mid-call can be retried.
 5. **Addresses** must be public HTTPS unless `LEO_MCP_ALLOW_PRIVATE=1`.
 
 **Suggested.** The **Suggested** list adds a well-known server in one click, on personal and Docker installs alike.
@@ -274,7 +275,10 @@ If an extra is missing at start, `./start.sh` tries its install once more.
 Set them in the shell, for example `LEO_SEARCH=0 LEO_BROWSER=0 ./start.sh`; `./setup.sh` reads `LEO_SEARCH` and
 `LEO_BROWSER` too. `./start.sh` sets two more variables for the app, which you do not set yourself:
 `LEO_DEFAULT_SEARCH_URL` (the built-in search, used while Settings → Web search is empty) and `LEO_BROWSER_URL` (the
-browser's endpoint, including its secret).
+browser's endpoint, including its secret). The app reads the browser's address from `LEO_BROWSER_URL` at every call and
+never saves or shows the secret: Settings → Connectors and `leocode` show it as `http://127.0.0.1:<port>/…/mcp`.
+If neither `openssl` nor `/dev/urandom` can supply a secret, `./start.sh` prints
+`Agent browser: off (could not create a secret)` (or the same for web search) and starts without it.
 
 **Search.** SearXNG (AGPL-3.0) is downloaded from its own repository at a pinned commit into
 `deploy/searxng/runtime/` (about 120 MB with its Python environment) and runs as a separate program; its code is not
@@ -283,7 +287,9 @@ copied into L.E.O. Setup needs `git`, and `uv` provides its Python 3.12. Its log
 **Browser.** Playwright MCP 0.0.86 runs Playwright's pinned headless Chromium shell from `deploy/browser/runtime/`
 (about 100 MB to download), never your own Chrome. A small Node front (`deploy/browser/server.js`) serves it at
 `http://127.0.0.1:<LEO_BROWSER_PORT>/<secret>/mcp`, with a new secret each launch; requests from web pages and other
-paths are refused. Its working files are in `<workspace>/browser/` (owner-only, emptied at each start) and its logs
+paths are refused. The secret lives only in the launcher's and the app's environment, never in the database, a log,
+or a command line. `LEO_PORT`, `LEO_SEARCH_PORT`, `LEO_BROWSER_PORT` and `LEO_BROWSER_PROXY_PORT` must all differ,
+or the browser stays off. Its working files are in `<workspace>/browser/` (owner-only, emptied at each start) and its logs
 are `<workspace>/browser.log` and `<workspace>/browser-proxy.log`. Docker Compose does not include the browser.
 
 All of the browser's traffic, including requests for `localhost`, goes through a copy of L.E.O.'s egress proxy started

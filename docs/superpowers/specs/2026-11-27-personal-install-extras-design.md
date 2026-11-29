@@ -105,7 +105,12 @@ SearXNG install plus typing its address into Settings, and connectors need a URL
   on-disk profile is shared.
 - *As built:* Playwright MCP runs behind a small Node front, `deploy/browser/server.js`, which uses `@playwright/mcp`'s
   `createConnection` instead of its own HTTP server. The endpoint is `http://127.0.0.1:<port>/<secret>/mcp`, with a
-  64-hex-character secret that `start.sh` generates each launch and passes only through environment variables. Other
+  64-hex-character secret that `start.sh` generates each launch (`random_hex` in `deploy/lib.sh`: `openssl`, else
+  `/dev/urandom`; with neither, the browser stays off and the app starts anyway) and passes only through environment
+  variables. The app never stores it: the built-in connector's row holds the redacted address
+  (`http://127.0.0.1:<port>/…/mcp`), which is all that Settings, `GET /api/connectors` and CLI sync show, and every
+  call resolves the address from `LEO_BROWSER_URL` at call time, so a tab or a `leocode` left open across a restart
+  keeps working. Other
   paths get 404; requests with an `Origin` header or a non-loopback `Host` are refused. Chromium sends all traffic,
   loopback included (`<-loopback>`), through the proxy, with QUIC off and WebRTC limited to proxied connections.
   Browser files live in `$LEO_DATA_DIR/browser` (0700, emptied each launch); `PLAYWRIGHT_*`/`PW_*` variables are
@@ -124,10 +129,14 @@ SearXNG install plus typing its address into Settings, and connectors need a URL
   127.0.0.1 all fail, while a normal public page loads.
 - Built-in connector: when `LEO_BROWSER_URL` is set, every user's Settings → Connectors shows "Browser" as built-in:
   on by default, can be switched off, cannot be deleted. `check_url` accepts exactly that configured URL even without
-  `LEO_MCP_ALLOW_PRIVATE`.
+  `LEO_MCP_ALLOW_PRIVATE`. *As built:* `Connectors.check` returns the address to connect to: for the built-in, always
+  `LEO_BROWSER_URL` (never a stored URL, and refused while it is unset); every other connector goes through
+  `check_url` at its own URL, so a user's connector at the same address is still refused.
 - Sessions: the browser keeps its state for the length of one chat run, and for one `leocode` session, and nowhere
   else. Connector calls within a run reuse one MCP session for the browser (closed when the run ends); the CLI passes
   its session ID so its calls share one MCP session, closed when the CLI session ends or after an idle timeout.
+  *As built:* the API sweeps idle CLI sessions every 60 s (15 minutes idle), never run sessions, and closes every
+  open session when it stops.
   Different runs, sessions, and users never share a browser context.
 - Permissions: tools that only look (navigate, snapshot, screenshot, tabs, back, wait, console) start at **allow**;
   tools that change pages or the machine (click, type, fill form, select, drag, upload file, run JavaScript,

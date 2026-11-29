@@ -1411,7 +1411,7 @@ el('provider-form').addEventListener('submit', async event => {
 });
 el('orchestration-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const { default_search_url: _builtin, ...stored } = preferences;  // read-only: the server rejects unknown fields
+  const { default_search_url: _builtin, ...stored } = preferences;  // read-only: the server ignores it and rejects other unknown fields
   const body: Preferences = { ...stored, mode: select('mode-select').value as Mode, routing: routingChoice(), allow_paid: field('allow-paid').checked, smart_routing: field('smart-routing').checked,
     web_search: select('web-search').value, search_url: field('search-url').value.trim(), search_pages: Number(field('search-pages').value), page_photos: field('page-photos').checked, system_prompt: el<HTMLTextAreaElement>('system-prompt').value };
   for (const key of numericFields) body[key] = Number(field(key.replaceAll('_', '-')).value);

@@ -33,6 +33,15 @@ REFUSED = "The agent's browser can only open public web addresses"
 # Current Chromium reads the first; older builds read the second. The candidate check below is what proves it works.
 BROWSER_FLAGS = ('--webrtc-ip-handling-policy=disable_non_proxied_udp', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
                  '--disable-quic', '--proxy-bypass-list=<-loopback>')
+# Every tool the pinned @playwright/mcp 0.0.86 (deploy/browser/package.json) lists with server.js's options. The
+# endpoint must offer exactly these minus BROWSER_BLOCK: a version bump that adds a tool fails here until it is
+# reviewed and either allowed (here, and in BROWSER_ALLOW if it only looks) or blocked.
+PINNED_TOOLS = frozenset({
+    'browser_click', 'browser_close', 'browser_console_messages', 'browser_drag', 'browser_drop', 'browser_emulate_media',
+    'browser_evaluate', 'browser_file_upload', 'browser_fill_form', 'browser_find', 'browser_handle_dialog', 'browser_hover',
+    'browser_navigate', 'browser_navigate_back', 'browser_network_request', 'browser_network_requests', 'browser_press_key',
+    'browser_resize', 'browser_run_code_unsafe', 'browser_select_option', 'browser_snapshot', 'browser_tabs',
+    'browser_take_screenshot', 'browser_type', 'browser_wait_for'})
 INITIALIZE = {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
               'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'probe', 'version': '1'}}}
 
@@ -210,8 +219,8 @@ def descendants(pid):
 async def test_browser_answers_on_127_0_0_1_without_blocked_tools(browser):
     assert browser['url'].startswith('http://127.0.0.1:')
     tools = await tools_at(browser['url'])
-    assert {'browser_navigate', 'browser_snapshot'} <= set(tools)
-    assert not set(tools) & BROWSER_BLOCK, 'the endpoint offers a blocked tool'
+    assert BROWSER_BLOCK <= PINNED_TOOLS
+    assert sorted(tools) == sorted(PINNED_TOOLS - BROWSER_BLOCK), 'the endpoint offers other tools than reviewed'
 
 
 @pytest.mark.parametrize('case', ['no secret', 'wrong secret', 'secret as query', 'web page', 'other host'])

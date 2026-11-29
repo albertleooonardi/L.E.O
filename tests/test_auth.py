@@ -7,7 +7,7 @@ from backend.api import create_app
 from backend.auth import Auth
 from backend.schemas import Connection
 from backend.store import Store, connections, user_sessions
-from .conftest import add_provider, make_run, saved_settings
+from .conftest import add_provider, make_run
 
 
 def second_user(store):
@@ -87,7 +87,7 @@ def test_first_account_adopts_data_saved_before_accounts(tmp_path):
 def test_shared_settings_and_skills_are_admin_only(client, store):
     _, intruder = second_user(store)
     with intruder:
-        prefs = saved_settings(intruder)
+        prefs = intruder.get('/api/settings').json()
         assert intruder.put('/api/settings', json={**prefs, 'allow_paid': True}).status_code == 403
         assert intruder.delete('/api/skills/' + store.list_skills()[0]['id']).status_code == 403
         assert intruder.post('/api/search/test').status_code == 403
