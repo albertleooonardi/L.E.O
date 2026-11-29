@@ -117,7 +117,7 @@ More in the [screenshot gallery](docs/gallery.md).
 One command installs everything L.E.O. needs on your own computer: no Docker, no cloud account, no database server.
 Pick your system:
 
-| | ![macOS](https://img.shields.io/badge/macOS-Apple%20silicon%20%C2%B7%20Intel-1F1F1F) | ![Linux](https://img.shields.io/badge/Linux-x64%20%C2%B7%20arm64-B8860B) | ![Windows](https://img.shields.io/badge/Windows-10%2022H2%2B%20%C2%B7%2011-0067B8) |
+| | ![macOS](https://img.shields.io/badge/macOS-Apple%20silicon%20%C2%B7%20Intel-6E6E73) | ![Linux](https://img.shields.io/badge/Linux-x64%20%C2%B7%20arm64-B8860B) | ![Windows](https://img.shields.io/badge/Windows-10%2022H2%2B%20%C2%B7%2011-0067B8) |
 | --- | --- | --- | --- |
 | **Open** | Terminal | a terminal | PowerShell (not as administrator) |
 | **Run** | one `curl` line | one `curl` line | one `irm` line |
@@ -133,7 +133,7 @@ Hosting one L.E.O. for several people? Use [Docker Compose](#docker-compose--hos
 
 ### What you need
 
-| | |
+| Requirement | Details |
 | --- | --- |
 | **System** | macOS on Apple silicon or Intel · Linux on x64 or arm64 with glibc (Ubuntu, Debian, Fedora, Arch, openSUSE, …) · Windows 11, or Windows 10 22H2 or newer, with WSL2 |
 | **Disk space** | About 3 GB: the app, its Python and Node.js parts, web search, and the agent browser |
