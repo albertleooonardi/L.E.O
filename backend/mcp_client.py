@@ -5,6 +5,7 @@ Mcp-Session-Id that later requests carry. The older HTTP+SSE transport is not su
 """
 import asyncio
 import json
+import logging
 import socket
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
@@ -16,6 +17,13 @@ from .tools import _public_host
 PROTOCOL = "2025-06-18"
 MAX_RESULT = 20000
 MAX_PAGES = 20
+
+
+def quiet_http_logs():
+    """Keep the HTTP client's request lines out of the logs: httpx logs every request's full URL at INFO, and a
+    connector's URL can carry a secret (the agent browser's endpoint is http://<host>:<port>/<secret>/mcp)."""
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 class MCPError(Exception):

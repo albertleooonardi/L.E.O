@@ -6,6 +6,7 @@ import uuid
 
 from . import connector_sessions
 from .config import Config
+from .mcp_client import quiet_http_logs
 from .orchestrator import Orchestrator
 from .sandbox import Sandbox
 from .store import Store
@@ -78,8 +79,15 @@ async def serve(store=None):
             await asyncio.sleep(1)
 
 
-if __name__ == "__main__":
+def configure_logging():
+    """INFO logs for L.E.O., without the HTTP client's request lines: httpx logs every request's full URL at INFO, and a
+    connector's URL can carry a secret (the agent browser's is http://browser-relay:8931/<secret>/mcp in Docker)."""
     logging.basicConfig(level=logging.INFO)
+    quiet_http_logs()
+
+
+if __name__ == "__main__":
+    configure_logging()
     try:
         asyncio.run(serve())
     except KeyboardInterrupt:

@@ -26,7 +26,7 @@ from .config import Config
 from . import connector_sessions, mcp_auth
 from .connector_catalog import CATALOG as CONNECTOR_CATALOG
 from .connectors import Connectors, ensure_builtin_browser, is_builtin_browser, public as public_connector, usable_tools, visible
-from .mcp_client import MCPClient, MCPError, NeedsAuth, check_url
+from .mcp_client import MCPClient, MCPError, NeedsAuth, check_url, quiet_http_logs
 from .oauth import OAuth, OAuthError, email_allowed, pkce_pair
 from .ninerouter import ACCOUNTS, KEY_PROVIDERS, MODEL_PROVIDERS, RISK_NOTICE, NineRouter, RouterError, RouterUnavailable, SignIns, serve_callback
 from .model_connections import ModelConnections
@@ -83,6 +83,8 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         # The workspace has one owner; any non-loopback hostname must sit behind the owner token (spec §8).
         raise RuntimeError(f"LEO_ALLOWED_HOSTS includes {', '.join(remote)}. Set LEO_API_TOKEN before serving a remote "
                            "hostname, and put HTTPS in front of L.E.O.")
+    # Whatever logging the server is run with, request lines that could show a connector's secret URL stay out of it.
+    quiet_http_logs()
     store = store or Store(config)
     oauth = oauth or OAuth(config)
     connectors = Connectors(store, mcp_transport)
