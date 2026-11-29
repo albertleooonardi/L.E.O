@@ -29,11 +29,44 @@ It checks your Windows version and whether WSL2 has a Linux yet:
 - **No Linux yet:** it installs WSL2 with Ubuntu (Windows asks for administrator permission). Restart if Windows
   asks, open **Ubuntu** from the Start menu once to choose a Linux username and password, then run the same command
   again.
-- **Linux is there:** it runs L.E.O.'s installer inside it. That installer adds git, uv and Node.js 24 if they are
-  missing, installs L.E.O. in `~/L.E.O`, offers to install the agent browser's system libraries (it asks for your
-  Ubuntu password), and offers to start L.E.O. Then open **http://localhost:8000** in your Windows browser.
+- **Linux is on WSL1:** it offers to convert it to WSL2 (your files are kept). L.E.O. needs WSL2.
+- **Linux is there:** it asks whether to set up `leocode` and `leo-start` for cmd and PowerShell (say yes; see
+  [below](#why-leocode-is-not-found-in-cmd)), then runs L.E.O.'s installer inside Linux. That installer adds git, uv
+  and Node.js 24 if they are missing, installs L.E.O. in `~/L.E.O`, offers to install the agent browser's system
+  libraries (it asks for your Ubuntu password), and offers to start L.E.O. Then open **http://localhost:8000** in
+  your Windows browser.
 
-To use a distribution other than your default one, run `$env:LEO_DISTRO = 'Debian'` first. If the quick install
+After that, in a **new** cmd or PowerShell window:
+
+```bat
+leo-start
+```
+
+and, in a second window, in your project folder:
+
+```bat
+cd C:\path\to\your-project
+leocode
+```
+
+### Why `leocode` is not found in cmd
+
+L.E.O. itself runs inside Linux (WSL2), and so does everything installed there, including the `leocode` that
+L.E.O.'s Linux installer sets up. cmd and PowerShell only see Windows programs, so typing `leocode` there gives "is
+not recognized" even though it works in Ubuntu. There are two `leocode`s you can use:
+
+| Where you type `leocode` | Which one | Set up by |
+| --- | --- | --- |
+| cmd or PowerShell | `leocode` for Windows: works on folders like `C:\Users\you\project`, runs the agent's commands in Git Bash | the quick install, when you answer yes; or by hand: [Prefer `leocode` in PowerShell?](#prefer-leocode-in-powershell) |
+| the Ubuntu terminal | `leocode` for Linux: works on folders like `~/project` | always |
+
+Both sign in to the same L.E.O. at `http://localhost:8000`, so L.E.O. must be running (`leo-start`, or
+`./start.sh` in Ubuntu). `leo-start` is a small Windows command that runs `cd ~/L.E.O && ./start.sh` inside WSL
+for you, so you don't need to open Ubuntu to start L.E.O. If either command is still not found, open a **new**
+window: Windows only reads the updated PATH in windows opened after the install.
+
+To use a distribution other than your default one, run `$env:LEO_DISTRO = 'Debian'` first. To set up (`'1'`) or
+skip (`'0'`) the Windows commands without being asked, set `$env:LEO_WINDOWS_CLI`. If the quick install
 stops, the steps below do the same by hand, one at a time; then continue with [First use](#4-first-use).
 
 ## 1. Install WSL2 and Ubuntu
@@ -139,9 +172,9 @@ Your projects work best inside Ubuntu too (`~/my-project`). To edit them with VS
 
 ### Prefer `leocode` in PowerShell?
 
-You can also run `leocode` natively on Windows while the app keeps running in Ubuntu. Install
-[uv for Windows](https://docs.astral.sh/uv/getting-started/installation/) and
-[Git for Windows](https://git-scm.com/download/win) (the agent runs its commands in Git Bash), then in PowerShell:
+The quick install does this for you when you answer yes. By hand: you can run `leocode` natively on Windows while
+the app keeps running in Ubuntu. Install [uv for Windows](https://docs.astral.sh/uv/getting-started/installation/)
+and [Git for Windows](https://git-scm.com/download/win) (the agent runs its commands in Git Bash), then in PowerShell:
 
 ```powershell
 uv tool install "git+https://github.com/albertleooonardi/L.E.O#subdirectory=leo-cli"
@@ -158,9 +191,10 @@ the Git Bash window is not a full console. See the [CLI guide](../leo-cli/README
 
 | Task | How |
 |---|---|
-| Start L.E.O. | Ubuntu terminal → `cd ~/L.E.O && ./start.sh` |
-| Stop L.E.O. | **Ctrl+C** in that terminal |
-| Update L.E.O. | Stop it, then `cd ~/L.E.O && git pull --ff-only && ./setup.sh` |
+| Start L.E.O. | cmd or PowerShell → `leo-start`, or Ubuntu terminal → `cd ~/L.E.O && ./start.sh` |
+| Stop L.E.O. | **Ctrl+C** in that window |
+| Use the coding agent | a second window, in your project folder → `leocode` |
+| Update L.E.O. | Stop it, then run the quick install command again |
 | Where your data is | `~/L.E.O/.leo/` in Ubuntu (in Windows Explorer: `\\wsl$\Ubuntu\home\<you>\L.E.O\.leo`) |
 | Skip search or the browser | `LEO_SEARCH=0 ./start.sh` or `LEO_BROWSER=0 ./start.sh` |
 
@@ -188,6 +222,9 @@ way it signs in to `http://localhost:8000`, the address Compose publishes; for a
 - **"L.E.O. needs WSL2".** Your Linux runs on WSL1, where Node.js 24 cannot run. Convert it in PowerShell with
   `wsl --set-version Ubuntu 2` (use the name `wsl -l -v` shows; your files are kept), then install again. The
   one-command install offers to do this for you.
+- **"'leocode' is not recognized" in cmd or PowerShell.** Open a new window first. If it still says so, run the
+  quick install again and answer yes to setting up leocode for cmd and PowerShell, or use `leocode` in the Ubuntu
+  terminal. See [Why `leocode` is not found in cmd](#why-leocode-is-not-found-in-cmd).
 - **"Port 8000 is already in use".** Something else uses it. Start with `LEO_PORT=8001 ./start.sh`, open
   `http://localhost:8001`, and run `leocode --server http://localhost:8001`.
 - **The Browser connector's tools fail, or `./start.sh` prints "Agent browser: off (...)".** If you skipped it, run
