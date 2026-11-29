@@ -185,6 +185,9 @@ way it signs in to `http://localhost:8000`, the address Compose publishes; for a
 
 - **`wsl --install` says virtualization is off.** Turn on virtualization (Intel VT-x or AMD-V/SVM) in the PC's
   BIOS/UEFI settings, then run it again.
+- **"L.E.O. needs WSL2".** Your Linux runs on WSL1, where Node.js 24 cannot run. Convert it in PowerShell with
+  `wsl --set-version Ubuntu 2` (use the name `wsl -l -v` shows; your files are kept), then install again. The
+  one-command install offers to do this for you.
 - **"Port 8000 is already in use".** Something else uses it. Start with `LEO_PORT=8001 ./start.sh`, open
   `http://localhost:8001`, and run `leocode --server http://localhost:8001`.
 - **The Browser connector's tools fail, or `./start.sh` prints "Agent browser: off (...)".** If you skipped it, run

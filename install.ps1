@@ -6,7 +6,8 @@
 # http://localhost:8000. This script:
 #   1. When there is no WSL Linux yet, installs WSL2 with Ubuntu. Windows asks for administrator permission and may
 #      want a restart; Ubuntu then asks you once for a Linux username and password. Run this command again after that.
-#   2. Otherwise runs install.sh inside Linux, which installs everything else in your Linux home folder (~/L.E.O)
+#   2. When the Linux runs on WSL1, offers to convert it to WSL2 (files are kept): Node.js 24 cannot run on WSL1.
+#   3. Then runs install.sh inside Linux, which installs everything else in your Linux home folder (~/L.E.O)
 #      and offers to start L.E.O.
 #
 # To use a distribution other than the default one, first run:  $env:LEO_DISTRO = 'Debian'
@@ -76,7 +77,17 @@ function Install-Leo {
         if (-not $distro) { $distro = $distros | Select-Object -First 1 }
     }
     if ($distro.Version -ne 2) {
-        Write-Warning "$($distro.Name) runs on WSL$($distro.Version); L.E.O. is tested on WSL2. To convert it: wsl --set-version $($distro.Name) 2"
+        # Node.js 24's Linux build does not run on WSL1 ("Exec format error"), so L.E.O. needs WSL2.
+        $convert = "wsl --set-version $($distro.Name) 2"
+        Write-Host "==> $($distro.Name) runs on WSL1, but L.E.O. needs WSL2. Converting keeps your files: $convert"
+        if ([Console]::IsInputRedirected) { throw "Convert it to WSL2 with: $convert  Then run this again." }
+        $answer = Read-Host "Convert $($distro.Name) to WSL2 now? [Y/n]"
+        if ($answer -match '^[Nn]') { throw "Not converted. L.E.O. needs WSL2; convert later with: $convert" }
+        & wsl.exe --set-version $distro.Name 2
+        if ($LASTEXITCODE -ne 0) {
+            throw "Converting to WSL2 failed (exit code $LASTEXITCODE). If it mentions virtualization, turn on Intel VT-x or AMD-V (SVM) in the BIOS/UEFI settings; if it mentions a missing component, run 'wsl --install --no-distribution' as administrator, restart, and try again."
+        }
+        $distro.Version = 2
     }
 
     Write-Host "==> Installing L.E.O. inside $($distro.Name) (WSL$($distro.Version))..."

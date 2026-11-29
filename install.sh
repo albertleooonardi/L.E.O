@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install L.E.O. for personal use with one command, on macOS, Linux, or Windows (inside WSL2).
+# Install L.E.O. for personal use with one command, on macOS, Linux, or Windows (inside WSL2; WSL1 cannot run Node.js 24).
 #
 #   curl -fsSL https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/install.sh | bash
 #   ./install.sh                     from a checkout
@@ -354,7 +354,10 @@ main() {
     *) die "$OS is not supported. L.E.O. runs on macOS, Linux, and Windows through WSL2." ;;
   esac
   if [ "$OS" = wsl ] && [ "$WSL_VERSION" = 1 ]; then
-    warn "this is WSL1; L.E.O. is tested on WSL2. To convert, in PowerShell: wsl --set-version ${WSL_DISTRO_NAME:-<name>} 2"
+    # Found on a Windows machine: Node.js 24's Linux build stops with "Exec format error" under WSL1.
+    die "L.E.O. needs WSL2, and this Linux runs on WSL1 (Node.js 24 cannot run there). Convert it in PowerShell:
+  wsl --set-version ${WSL_DISTRO_NAME:-<name>} 2
+then run the install again. Your files in Linux are kept."
   fi
 
   ensure_base_tools

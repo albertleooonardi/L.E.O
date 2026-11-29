@@ -1,9 +1,10 @@
 # Run the Windows one-command install (install.ps1) on a real Windows machine.
 #
-# GitHub's Windows runners cannot run WSL2 (no nested virtualization), so this uses WSL1 with Ubuntu 24.04. It covers
-# install.ps1 under Windows PowerShell 5.1 and PowerShell 7, the whole install.sh run inside Linux as the one-line
-# command does it, and reaching L.E.O. from Windows at http://localhost:8000. Not covered: installing WSL2 itself, the
-# restart, and the first Ubuntu launch.
+# GitHub's Windows runners cannot run WSL2 (no nested virtualization), only WSL1, and Node.js 24 cannot run on WSL1.
+# So this checks install.ps1 under Windows PowerShell 5.1 and PowerShell 7, how it reads WSL, and that on WSL1 both
+# installers stop at once with the command that converts to WSL2. The install inside Linux itself is the same
+# install.sh that runs on Ubuntu; it is not repeated here. Not covered: WSL2, its install, the restart, and the
+# first Ubuntu launch.
 name: Windows install
 
 on:
@@ -65,9 +66,9 @@ jobs:
           }
           exit 0  # wsl.exe leaves a non-zero exit code when there is no distribution; that is the expected case here.
 
-  wsl1-install:
+  wsl1-refused:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
       - uses: Vampire/setup-wsl@v5
         with:
@@ -75,22 +76,32 @@ jobs:
           wsl-version: 1
           set-as-default: 'true'
 
-      - name: Install with the one-line command (Windows PowerShell 5.1)
+      - name: The one-line command stops on WSL1 and gives the WSL2 command (Windows PowerShell 5.1)
         shell: powershell
         env:
           LEO_BRANCH: ${{ github.ref_name }}
         run: |
-          wsl.exe --list --verbose
-          irm "https://raw.githubusercontent.com/albertleooonardi/L.E.O/$env:LEO_BRANCH/install.ps1" | iex
+          $ErrorActionPreference = 'Continue'
+          $url = "https://raw.githubusercontent.com/albertleooonardi/L.E.O/$env:LEO_BRANCH/install.ps1"
+          $out = powershell -NoProfile -NonInteractive -Command "irm '$url' | iex" 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -eq 0) { throw 'install.ps1 should stop on WSL1' }
+          if ($out -notmatch [regex]::Escape('wsl --set-version Ubuntu-24.04 2')) { throw 'the message should give the WSL2 command' }
+          exit 0
 
-      - name: Start L.E.O. in WSL and open it from Windows
+      - name: install.sh inside WSL1 stops before downloading anything
         shell: powershell
+        env:
+          LEO_BRANCH: ${{ github.ref_name }}
         run: |
-          Start-Process wsl.exe -NoNewWindow -ArgumentList '--exec bash -lc "cd ~/L.E.O && LEO_OPEN_BROWSER=0 ./start.sh >/tmp/start.log 2>&1"'
-          $health = $null
-          for ($i = 0; $i -lt 90 -and -not $health; $i++) {
-            try { $health = Invoke-RestMethod -TimeoutSec 5 http://localhost:8000/api/health } catch { Start-Sleep 2 }
-          }
-          wsl.exe --exec bash -lc 'cat /tmp/start.log'
-          if (-not $health) { throw 'L.E.O. did not answer at http://localhost:8000' }
-          $health | ConvertTo-Json
+          $ErrorActionPreference = 'Continue'
+          $command = "curl -fsSL https://raw.githubusercontent.com/albertleooonardi/L.E.O/$env:LEO_BRANCH/install.sh | bash"
+          $out = wsl.exe --exec bash -lc $command 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -eq 0) { throw 'install.sh should stop on WSL1' }
+          if ($out -notmatch 'needs WSL2') { throw 'the message should say L.E.O. needs WSL2' }
+          wsl.exe --exec test -e /root/L.E.O
+          if ($LASTEXITCODE -eq 0) { throw 'install.sh downloaded L.E.O. before stopping' }
+          exit 0
