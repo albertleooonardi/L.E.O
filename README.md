@@ -363,7 +363,7 @@ Latest recorded audit: **11 November 2026**; search, browser, and connectors che
 | --- | --- |
 | Automated suite | **652 passed**, 45 optional tests skipped (live Docker sandbox, live browser, and live Docker browser checks). |
 | Agent browser safety | Opt-in live test: **26 passed** on macOS. It opens public pages and refuses this computer, its other addresses, private networks, local files, and redirects to them. |
-| Agent browser in Docker | Opt-in live test: **10 passed** on Docker Desktop (macOS); Linux Docker Engine is not verified yet. Public pages load; the Docker host, other containers, `127.0.0.1`, cloud metadata, and private ranges are refused; the browser's container cannot connect to the API, the worker or the networks' gateways; blocked tools are absent; a wrong secret gets 404; the secret stays out of the logs. |
+| Agent browser in Docker | Opt-in live test: **10 passed** on Docker Desktop (macOS); Linux Docker Engine is not verified yet. Public pages load; the Docker host, other containers, `127.0.0.1`, cloud metadata, and private ranges are refused; the browser's container cannot connect to the API or the worker (the gateway check only proves anything on Linux, where something listens there); blocked tools are absent; a wrong secret gets 404; the secret stays out of the logs. |
 | Fresh clone | Setup installed search and the browser; Test search returned results; the Browser opened example.com and was refused `127.0.0.1:8000`. |
 | Live 9Router calls | Native tool calls passed for Codex, Grok, and three OpenRouter models. |
 | Live TSATM | Root → manager → worker completed across three tiers; all 8 structural checks passed. |
