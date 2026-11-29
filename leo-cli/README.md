@@ -13,7 +13,7 @@ locally with a key in the OS keychain. Transcripts stay on this computer. Usage 
 
 ## Use with a personal L.E.O. install
 
-Install L.E.O. with one command (see [Personal use](../README.md#personal-use--one-command)), or clone the repository and run `./start.sh` (Node.js 24 LTS and uv required). First launch installs the app, a local
+Install L.E.O. with one command (see [Personal use](../README.md#get-started)), or clone the repository and run `./start.sh` (Node.js 24 LTS and uv required). First launch installs the app, a local
 9Router runtime, and the CLI. Create your account at `http://localhost:8000`, connect your models, and leave the app
 running. In another terminal, enter your project and run `leocode`. If it is not on PATH, use the checkout's
 `/path/to/L.E.O/leocode` launcher. Approve device login on your own local website. No Docker, hosted L.E.O. account,

@@ -14,13 +14,32 @@ Let L.E.O. route the work, search the web, browse safely, and track every call.
 ![Astro 7](https://img.shields.io/badge/Astro-7-BC52EE)
 ![Local first](https://img.shields.io/badge/local-first-525252)
 ![macOS · Linux · Windows (WSL2) · Docker](https://img.shields.io/badge/runs%20on-macOS%20·%20Linux%20·%20Windows%20·%20Docker-525252)
+![One-command install](https://img.shields.io/badge/install-one%20command-4B8B60)
 [![MIT License](https://img.shields.io/badge/license-MIT-4B8B60)](LICENSE)
 
-[What's inside](#whats-inside) · [Get started](#get-started) · [Windows](docs/windows.md) · [Connect models](#connect-models) · [CLI](#leocode) · [How it works](#how-it-works) · [Docs](#documentation)
+[What's inside](#whats-inside) · [Install](#get-started): [macOS](#install-on-macos) · [Linux](#install-on-linux) · [Windows](#install-on-windows) · [Connect models](#connect-models) · [CLI](#leocode) · [How it works](#how-it-works) · [Docs](#documentation)
 
 ![L.E.O. Chat with a generated landing page in the live preview](docs/screenshots/hero.jpg)
 
 <sub>Chat, route across models, and preview what you build. Captured from a real QA run.</sub>
+
+</div>
+
+<div align="center">
+
+**macOS / Linux**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/install.sh | bash
+```
+
+**Windows** (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/install.ps1 | iex
+```
+
+<sub>Detects your system, adds only what is missing, and installs everything locally. [Step-by-step guide ↓](#get-started)</sub>
 
 </div>
 
@@ -95,77 +114,179 @@ More in the [screenshot gallery](docs/gallery.md).
 
 ## Get started
 
-| You are on | Use | Guide |
-| --- | --- | --- |
-| macOS or Linux, for yourself | one `curl` command | [Personal use](#personal-use--one-command) below |
-| Windows, for yourself | one PowerShell command (sets up WSL2) | [Personal use](#personal-use--one-command) below · [Windows guide](docs/windows.md) |
-| A server, for several people | Docker Compose | [Docker Compose](#docker-compose--host-on-your-server) below |
+One command installs everything L.E.O. needs on your own computer: no Docker, no cloud account, no database server.
+Pick your system:
 
-### Personal use — one command
+| | ![macOS](https://img.shields.io/badge/macOS-Apple%20silicon%20%C2%B7%20Intel-1F1F1F) | ![Linux](https://img.shields.io/badge/Linux-x64%20%C2%B7%20arm64-B8860B) | ![Windows](https://img.shields.io/badge/Windows-10%2022H2%2B%20%C2%B7%2011-0067B8) |
+| --- | --- | --- | --- |
+| **Open** | Terminal | a terminal | PowerShell (not as administrator) |
+| **Run** | one `curl` line | one `curl` line | one `irm` line |
+| **L.E.O. runs** | on macOS | on Linux | inside WSL2 (Ubuntu), used from Windows |
+| **Admin password** | never | only to add git, curl or the browser's libraries, and it asks first | once, to install WSL2 |
+| **Step by step** | [Install on macOS](#install-on-macos) | [Install on Linux](#install-on-linux) | [Install on Windows](#install-on-windows) |
 
-**macOS, Linux, or WSL2** — in a terminal:
+Hosting one L.E.O. for several people? Use [Docker Compose](#docker-compose--host-on-your-server) instead.
+
+> [!TIP]
+> The installer is safe to run again. It skips what is already there, updates L.E.O. to the latest version, and is
+> also how you **update** later.
+
+### What you need
+
+| | |
+| --- | --- |
+| **System** | macOS on Apple silicon or Intel · Linux on x64 or arm64 with glibc (Ubuntu, Debian, Fedora, Arch, openSUSE, …) · Windows 11, or Windows 10 22H2 or newer, with WSL2 |
+| **Disk space** | About 3 GB: the app, its Python and Node.js parts, web search, and the agent browser |
+| **Internet** | For the first install and for hosted models. Local models can run fully offline afterwards |
+| **Already installed** | Nothing. git, [uv](https://docs.astral.sh/uv/) and [Node.js 24](https://nodejs.org/) are added when missing; your own copies are used when they are new enough |
+| **A model** | Any account, API key, or local server you connect after installing: see [Connect models](#connect-models). OpenRouter has free models |
+
+### Install on macOS
+
+Open **Terminal** (Applications → Utilities → Terminal) and run:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/install.sh | bash
 ```
 
-**Windows** — in PowerShell (a normal window, not as administrator):
+What it does, in order:
+
+1. **Detects your Mac**, Apple silicon or Intel (also when Terminal runs under Rosetta).
+2. **Checks for git.** If it is missing, macOS opens Apple's *Command Line Tools* installer: finish it, then run the
+   command again.
+3. **Downloads L.E.O.** into `~/L.E.O`.
+4. **Adds uv and Node.js 24 only if needed.** If you have none, or your Node.js is older than 22.23.4, they are
+   downloaded into `~/L.E.O/.tools` and checked against their published SHA-256 sums. Only L.E.O. uses them: your own
+   Node.js and uv stay exactly as they are.
+5. **Runs `./setup.sh`:** the Python environment, the web app, the local model router, web search, the agent
+   browser, and the `leocode` command.
+6. **Offers to put `leocode` on your PATH**, then **offers to start L.E.O.**
+
+No administrator password is needed. Start L.E.O. afterwards with:
+
+```bash
+cd ~/L.E.O && ./start.sh
+```
+
+It opens **[127.0.0.1:8000](http://127.0.0.1:8000)** in your browser. Keep that Terminal window open; **Ctrl+C**
+stops L.E.O. For the coding agent, open a second window, go to your project, and run `leocode`.
+
+### Install on Linux
+
+In a terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/install.sh | bash
+```
+
+It does the same as on macOS, plus two Linux steps that ask before using `sudo`:
+
+| Step | When | What it runs |
+| --- | --- | --- |
+| **git and curl** | Only if missing | Your package manager: `apt`, `dnf`, `pacman`, `zypper`, or `apk` |
+| **The agent browser's system libraries** | Only if headless Chromium is missing some | `playwright install-deps chromium` on Debian and Ubuntu. On other distributions it names what is missing; the rest of L.E.O. works without the browser |
+
+Then start it with `cd ~/L.E.O && ./start.sh`; it opens [127.0.0.1:8000](http://127.0.0.1:8000) with `xdg-open`.
+
+> [!NOTE]
+> **Alpine and other musl systems:** Node.js publishes no official build for them. Install Node.js 24 with your
+> package manager first (`apk add nodejs npm`); the installer then uses it.
+>
+> **On a machine without a screen**, L.E.O. listens on `127.0.0.1` only. Reach it from your own computer through
+> SSH: `ssh -L 8000:127.0.0.1:8000 you@that-machine`, then open `http://localhost:8000`. To share one copy with
+> other people, use [Docker Compose](#docker-compose--host-on-your-server).
+
+### Install on Windows
+
+L.E.O. runs on Windows through **WSL2**, the Linux that Windows can run for you. The app lives inside Ubuntu, and
+you use it from your normal Windows browser and from cmd or PowerShell. Open **PowerShell** (a normal window, *not*
+as administrator) and run:
 
 ```powershell
 irm https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/install.ps1 | iex
 ```
 
-The installer detects your system (macOS on Apple silicon or Intel, Linux on x64 or arm64, Windows) and installs
-only what is missing, all on your computer: it clones L.E.O. into `~/L.E.O`, adds
-[uv](https://docs.astral.sh/uv/) and [Node.js 24](https://nodejs.org/) into `~/L.E.O/.tools` when you have no
-suitable version (it leaves your own Node.js and uv alone), runs `./setup.sh`, and offers to start L.E.O. On Linux and
-WSL2 it also offers to install the agent browser's system libraries (this needs `sudo`). On Windows it first installs
-WSL2 with Ubuntu if needed; after the restart and choosing a Linux username, run the same command again. Already
-cloned? Run `./install.sh` from the checkout. Run it again at any time; it skips what is done. Options:
-`./install.sh --help`.
+**The first time, on a PC without WSL**, it installs WSL2 with Ubuntu. Windows asks for administrator permission, and
+then:
 
-After that, `./start.sh` in `~/L.E.O` starts L.E.O.
+1. Restart the PC if Windows asks you to.
+2. Open **Ubuntu** from the Start menu once, and choose a Linux username and password.
+3. Run the same PowerShell command again.
 
-<details>
-<summary>Or install by hand</summary>
+**The second time** (or the first, if you already have WSL2), it:
 
-Install [Node.js 24 LTS](https://nodejs.org/) and [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
+1. **Offers to convert a WSL1 Linux to WSL2** if needed (your files are kept): Node.js 24 cannot run on WSL1.
+2. **Asks to set up `leocode` and `leo-start` for cmd and PowerShell.** Answer **Y**. It installs uv for Windows,
+   and Git for Windows if missing (the agent runs its commands in Git Bash).
+3. **Installs L.E.O. inside Ubuntu** in `~/L.E.O`, exactly as on Linux. It asks for your Ubuntu password once, for
+   the browser's system libraries.
 
-```bash
-git clone https://github.com/albertleooonardi/L.E.O.git
-cd L.E.O
-./start.sh
+Then open a **new** cmd or PowerShell window (Windows only shows new commands in windows opened after the install):
+
+```bat
+leo-start
 ```
 
-On Linux and WSL2, install the agent browser's system libraries once after setup (the command is in the
-[Windows guide](docs/windows.md#3-get-leo-and-run-it)); without them the built-in **Browser** connector's tools fail.
+This starts L.E.O. inside WSL and opens **[localhost:8000](http://localhost:8000)**. Keep it open; **Ctrl+C** stops
+it. In a second window, start the coding agent in your project:
 
-</details>
-
-The first launch runs `./setup.sh`: it installs the Python environment, builds the app, installs a pinned local
-9Router runtime, and installs the `leocode` command. No Docker or separate database service is required.
-Open **[127.0.0.1:8000](http://127.0.0.1:8000)**, create your account, and connect a model under **Settings → Models**.
-Your password and login belong to this local installation. Google/GitHub login is optional and needs your own OAuth setup.
-
-Setup also downloads two optional extras, and `./start.sh` runs them next to the app:
-
-| Extra | What you get | Turn it off |
-| --- | --- | --- |
-| **Web search** | A pinned [SearXNG](https://github.com/searxng/searxng) (AGPL-3.0, downloaded, not part of this repository) on `127.0.0.1:8888`. Chat uses it until you enter your own search address. | `LEO_SEARCH=0` · port: `LEO_SEARCH_PORT` |
-| **Agent browser** | A headless Chromium (Playwright MCP, about 100 MB) the agent can use from Chat and `leocode`. It appears as the built-in **Browser** connector and opens only public addresses. | `LEO_BROWSER=0` · ports: `LEO_BROWSER_PORT`, `LEO_BROWSER_PROXY_PORT` |
-
-If a download fails, setup prints a warning and the app still starts without that extra.
-
-Keep the app terminal open. In another terminal:
-
-```bash
-cd /path/to/your-project
+```bat
+cd C:\path\to\your-project
 leocode
 ```
 
-Approve the CLI device on your local L.E.O. website. If `leocode` is not on PATH, run
-`/path/to/L.E.O/leocode` instead, or use `uv tool update-shell` and reopen your terminal.
-**Ctrl+C** stops the app, worker, and its local model routers; start it again to resume using your saved data.
+> [!IMPORTANT]
+> **"'leocode' is not recognized" in cmd?** Programs installed inside Ubuntu are invisible to cmd and PowerShell, so
+> the Linux `leocode` only works in the Ubuntu terminal. The **Y** in step 2 installs a second, Windows `leocode`
+> next to it; both use the same L.E.O. If you answered no, run the install command again and answer yes, then open a
+> new window. Details: [Windows guide](docs/windows.md#why-leocode-is-not-found-in-cmd).
+
+The [Windows guide](docs/windows.md) has every step by hand, VS Code with WSL, memory limits, and troubleshooting.
+
+### After installing: first steps
+
+1. **Create your account** on the page that opens. The first account on your copy is the owner. Your password belongs
+   to this installation only; Google/GitHub login is optional and needs your own OAuth app.
+2. **Connect a model** in **Settings → Models**: sign in with an account such as GitHub Copilot or ChatGPT, paste an
+   API key (OpenRouter has free models), or point to a local server. Nothing answers until you add one. See
+   [Connect models](#connect-models).
+3. **Try web search:** **Settings → Web search → Test search**. It works with no setup.
+4. **Look at Settings → Connectors:** the built-in **Browser**, and a **Suggested** list of MCP servers you can add in
+   one click.
+5. **Start `leocode`** in a project folder. The first time, it opens a device approval page: approve it on the L.E.O.
+   website.
+
+### Everyday use
+
+| Task | macOS and Linux | Windows |
+| --- | --- | --- |
+| **Start L.E.O.** | `cd ~/L.E.O && ./start.sh` | `leo-start` in cmd or PowerShell (or `./start.sh` in Ubuntu) |
+| **Stop it** | **Ctrl+C** in that window | **Ctrl+C** in that window |
+| **Open it** | [127.0.0.1:8000](http://127.0.0.1:8000) (opens by itself) | [localhost:8000](http://localhost:8000) (opens by itself) |
+| **Coding agent** | `leocode` in your project folder | `leocode` in your project folder, in cmd, PowerShell, or Ubuntu |
+| **Update** | Run the install command again | Run the install command again |
+| **Another port** | `LEO_PORT=8001 ./start.sh`, then `leocode --server http://localhost:8001` | The same, in Ubuntu |
+| **Without search or the browser** | `LEO_SEARCH=0 ./start.sh` · `LEO_BROWSER=0 ./start.sh` | The same, in Ubuntu |
+| **Your data** | `~/L.E.O/.leo/` | `\\wsl$\Ubuntu\home\<you>\L.E.O\.leo` in Explorer |
+
+### What gets installed, and where
+
+Everything stays in your user account. Nothing is installed system-wide except, when you agree, git and curl or the
+browser's libraries on Linux, and WSL2 and Git for Windows on Windows.
+
+| Part | Where | Notes |
+| --- | --- | --- |
+| **L.E.O.** | `~/L.E.O` | A Git clone of this repository |
+| **uv and Node.js 24** | `~/L.E.O/.tools` | Only when your computer has no suitable copy; used by L.E.O. alone |
+| **App, Python environment, model router** | `~/L.E.O/.venv`, `frontend/dist`, `deploy/local-router` | The router (9Router) runs one loopback-only process per user |
+| **Web search** | `deploy/searxng/runtime` | A pinned [SearXNG](https://github.com/searxng/searxng) (AGPL-3.0, downloaded, not part of this repository) on `127.0.0.1:8888`. Off: `LEO_SEARCH=0`; port: `LEO_SEARCH_PORT` |
+| **Agent browser** | `deploy/browser` | Headless Chromium (Playwright MCP, about 100 MB) behind a proxy that opens public addresses only, on ports 8931 and 8932. Never your own Chrome. Off: `LEO_BROWSER=0`; ports: `LEO_BROWSER_PORT`, `LEO_BROWSER_PROXY_PORT` |
+| **`leocode`** | `~/.local/bin` | uv's tool folder |
+| **Windows only: `leocode` and `leo-start.cmd`** | `%USERPROFILE%\.local\bin` | When you answer yes; that folder is added to your PATH |
+
+If a download for search or the browser fails, setup prints a warning and L.E.O. still starts without it.
+
+### Your data
 
 | Local data | Location |
 | --- | --- |
@@ -176,13 +297,85 @@ Approve the CLI device on your local L.E.O. website. If `leocode` is not on PATH
 | CLI sessions, synced models, and CLI usage | `~/.config/leo-cli/` (`LEO_CLI_HOME` overrides it) |
 | CLI device token and encryption key | OS keychain, with an owner-only local file fallback |
 
-Back up the entire `.leo/` directory with L.E.O. stopped; keep it private. It is excluded from Git.
-Use `./start.sh /path/to/private-data` to choose another app data directory.
-If port 8000 is busy, use `LEO_PORT=8001 ./start.sh` and `leocode --server http://localhost:8001`.
-Data stays on the machine running L.E.O.; prompts still go to the model providers and external tools you choose.
-Use a local model endpoint for local inference. Internet access is needed for initial dependency downloads and hosted providers.
+Back up the whole `.leo/` folder with L.E.O. stopped, and keep it private; Git ignores it. `./start.sh
+/path/to/private-data` keeps the data somewhere else. Data stays on the machine running L.E.O.; prompts still go to
+the model providers and tools you choose. Use a local model endpoint to keep inference local too.
 
-To update, run the install command again (or `git pull`, then `./setup.sh`), then `./start.sh`.
+### Installer options
+
+`install.sh` (macOS, Linux, inside WSL):
+
+| Option | Effect |
+| --- | --- |
+| `--dir PATH` | Install somewhere other than `~/L.E.O` (or set `LEO_DIR`) |
+| `--yes` | Answer yes to every question: sudo installs, PATH, and starting L.E.O. |
+| `--start` · `--no-start` | Start L.E.O. at the end without asking · do not start or ask |
+| `--detect` | Print the detected system and exit, for example `macos arm64 macOS 27.2 (Apple silicon)` |
+| `LEO_BRANCH` | Install another branch, to try a change before it reaches `main` |
+
+Pass options after `bash -s --`, for example `curl -fsSL …/install.sh | bash -s -- --yes --no-start`. In a clone,
+run `./install.sh --help`.
+
+`install.ps1` (Windows) reads environment variables; set them in the same PowerShell window first:
+
+| Variable | Effect |
+| --- | --- |
+| `$env:LEO_DISTRO = 'Debian'` | Use this WSL distribution instead of your default one |
+| `$env:LEO_WINDOWS_CLI = '1'` or `'0'` | Set up, or skip, `leocode` and `leo-start` for cmd without asking |
+| `$env:LEO_BRANCH = 'name'` | Install another branch |
+
+### Uninstall
+
+**macOS and Linux** (and inside Ubuntu on Windows). This deletes your chats and settings in `~/L.E.O/.leo` too, so
+copy that folder first if you want to keep them:
+
+```bash
+uv tool uninstall leo-cli     # removes leocode (no uv of your own? use ~/L.E.O/.tools/bin/uv instead)
+rm -rf ~/L.E.O                # removes L.E.O., its downloaded tools, and its data
+rm -rf ~/.config/leo-cli      # optional: leocode's sessions and settings
+```
+
+**Windows**, in PowerShell, then the lines above in Ubuntu:
+
+```powershell
+uv tool uninstall leo-cli; Remove-Item "$HOME\.local\bin\leo-start.cmd"
+```
+
+WSL, Ubuntu, uv, and Git for Windows stay installed; remove them from **Settings → Apps** if you no longer want them.
+
+### Troubleshooting
+
+| You see | Do this |
+| --- | --- |
+| `Missing uv` or "Node.js is too old" from an older copy | Run `./install.sh` in `~/L.E.O`. Current versions of `./start.sh` and `./setup.sh` do this by themselves |
+| `leocode: command not found` | Open a new terminal. Still missing? Use `~/L.E.O/leocode`, or run `uv tool update-shell` |
+| `'leocode' is not recognized` (Windows) | Open a new window; if needed, run the install again and answer **Y** to cmd and PowerShell. [Why](docs/windows.md#why-leocode-is-not-found-in-cmd) |
+| `Port 8000 is already in use` | L.E.O. may already be running. Or start on another port: `LEO_PORT=8001 ./start.sh` |
+| `Agent browser: off (…)` | The text in brackets says why. On Linux, it is usually the system libraries: run the install again and accept them |
+| `L.E.O. needs WSL2` | In PowerShell: `wsl --set-version Ubuntu 2` (the name `wsl -l -v` shows), then install again |
+| `wsl --install` mentions virtualization | Turn on Intel VT-x or AMD-V (SVM) in the PC's BIOS/UEFI settings |
+| The installer says to use PowerShell | You ran it in Git Bash or MSYS on Windows; use the PowerShell command instead |
+| macOS opened a *Command Line Tools* window | Finish that install (it provides git), then run the command again |
+
+More: [Windows troubleshooting](docs/windows.md#troubleshooting) · [configuration and operations](docs/configuration.md).
+
+<details>
+<summary><b>Install by hand instead</b></summary>
+
+Install [Node.js 24 LTS](https://nodejs.org/) and [uv](https://docs.astral.sh/uv/getting-started/installation/)
+yourself, then:
+
+```bash
+git clone https://github.com/albertleooonardi/L.E.O.git
+cd L.E.O
+./start.sh
+```
+
+The first `./start.sh` runs `./setup.sh`, which installs the rest. After a `git pull`, run `./setup.sh` again. On
+Linux and WSL2, install the agent browser's system libraries once after setup:
+`cd ~/L.E.O && sudo env "PATH=$PATH" deploy/browser/node_modules/.bin/playwright install-deps chromium`.
+
+</details>
 
 ### Docker Compose — host on your server
 
@@ -300,10 +493,13 @@ Sentry, Atlassian, Vercel, Supabase, Stripe, Canva, Figma), marked **not tested 
 The same engine, working in your project folder. Sign in to your L.E.O. server, sync models, and describe a task.
 
 ```bash
-# ./start.sh installs this command on first use; ./setup.sh installs it separately.
+# The installer sets this command up; ./setup.sh does too.
 cd my-project
 leocode
 ```
+
+On Windows, the installer can set up `leocode` for cmd and PowerShell as well as for Ubuntu; see
+[Install on Windows](#install-on-windows).
 
 Or install the npm launcher with `npm install -g leo-orchestrator`.
 
@@ -385,11 +581,15 @@ flowchart LR
 
 ## Verification
 
-Latest recorded audit: **11 November 2026**; search, browser, and connectors checked **27–29 November 2026**.
+Latest recorded audit: **11 November 2026**; search, browser, and connectors checked **27–29 November 2026**; the
+one-command install checked on macOS, Linux, and Windows **29 November 2026**.
 
 | Area | Observed result |
 | --- | --- |
-| Automated suite | **652 passed**, 45 optional tests skipped (live Docker sandbox, live browser, and live Docker browser checks). |
+| Automated suite | **666 passed**, 45 optional tests skipped (live Docker sandbox, live browser, and live Docker browser checks). |
+| One-command install, macOS | Apple silicon, from an empty home folder with no uv or Node.js on PATH: downloaded both into `.tools`, installed everything, and the app answered. Plain `./start.sh` in a fresh clone does the same. |
+| One-command install, Linux | Ubuntu 24.04 (arm64, Docker), starting without git or curl: installed them and the browser's libraries with sudo; Chromium had no missing libraries; `leocode` was on PATH in a new shell; the app, search, and browser started. |
+| One-command install, Windows | Windows Server 2025 on GitHub Actions: `install.ps1` parses under PowerShell 5.1 and 7; on WSL1 both installers stop with the WSL2 command before downloading; `leocode --version` and `leo-start` run from cmd. WSL2 itself is not available there. |
 | Agent browser safety | Opt-in live test: **26 passed** on macOS. It opens public pages and refuses this computer, its other addresses, private networks, local files, and redirects to them. |
 | Agent browser in Docker | Opt-in live test: **10 passed** on Docker Desktop (macOS); Linux Docker Engine is not verified yet. Public pages load; the Docker host, other containers, `127.0.0.1`, cloud metadata, and private ranges are refused; the browser's container cannot connect to the API or the worker (the gateway check only proves anything on Linux, where something listens there); blocked tools are absent; a wrong secret gets 404; the secret stays out of the logs. |
 | Fresh clone | Setup installed search and the browser; Test search returned results; the Browser opened example.com and was refused `127.0.0.1:8000`. |
@@ -401,8 +601,8 @@ Latest recorded audit: **11 November 2026**; search, browser, and connectors che
 
 **Two policy defects remain:** a pinned reviewer can review its own answer, and an insufficient light specialist can
 outrank a stronger fallback model. The audit reproduces both. The live tree used 92,389 tokens for a small task;
-efficiency against a single strong model remains unproven. The Windows guide and the nine sign-in connectors have not
-been verified on real hardware or accounts yet.
+efficiency against a single strong model remains unproven. WSL2 on a real Windows PC (its install, the restart, and
+the first Ubuntu launch) and the nine sign-in connectors have not been verified yet.
 
 [Full QA report](docs/qa/algorithm-verification-2026-11-11.md) ·
 [Personal-install verification](docs/qa/personal-install-2026-11-11.md) ·
@@ -426,7 +626,8 @@ Current priorities:
 ## Development
 
 ```bash
-make install                         # personal setup: dependencies, router, search, browser, app build, and CLI
+make install                         # ./install.sh --no-start: detect the system, add missing tools, then set up
+make setup                           # ./setup.sh only: dependencies, router, search, browser, app build, and CLI
 make check                           # backend/CLI tests + frontend type check
 make build                           # frontend production build
 ```
@@ -448,7 +649,7 @@ API documentation is available at `/api/docs` while the server is running.
 
 | Guide | Contents |
 | --- | --- |
-| [Windows guide](docs/windows.md) | WSL2 setup from a fresh PC, `leocode` in Ubuntu or PowerShell, and troubleshooting. |
+| [Windows guide](docs/windows.md) | The one-command install, WSL2 from a fresh PC, `leocode` and `leo-start` in cmd, and troubleshooting. |
 | [CLI handbook](leo-cli/README.md) | Installation, sign-in, commands, approvals, skills, and MCP. |
 | [Configuration and operations](docs/configuration.md) | Accounts, providers, search, the agent browser, connectors, limits, MCP, security, and backups. |
 | [Server hosting](docs/self-hosting.md) | Docker setup, the optional agent browser, HTTPS, persistent volumes, backups, and updates. |
