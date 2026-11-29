@@ -1,8 +1,8 @@
 # Run the Windows one-command install (install.ps1) on a real Windows machine.
 #
 # GitHub's Windows runners cannot run WSL2 (no nested virtualization), only WSL1, and Node.js 24 cannot run on WSL1.
-# So this checks install.ps1 under Windows PowerShell 5.1 and PowerShell 7, how it reads WSL, and that on WSL1 both
-# installers stop at once with the command that converts to WSL2. The install inside Linux itself is the same
+# So this checks install.ps1 under Windows PowerShell 5.1 and PowerShell 7, how it reads WSL, that on WSL1 both
+# installers stop at once with the command that converts to WSL2, and that leocode and leo-start work from cmd. The install inside Linux itself is the same
 # install.sh that runs on Ubuntu; it is not repeated here. Not covered: WSL2, its install, the restart, and the
 # first Ubuntu launch.
 name: Windows install
@@ -104,4 +104,36 @@ jobs:
           if ($out -notmatch 'needs WSL2') { throw 'the message should say L.E.O. needs WSL2' }
           wsl.exe --exec test -e /root/L.E.O
           if ($LASTEXITCODE -eq 0) { throw 'install.sh downloaded L.E.O. before stopping' }
+          exit 0
+
+  windows-commands:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up leocode and leo-start for cmd, then use them from cmd (Windows PowerShell 5.1)
+        shell: powershell
+        env:
+          LEO_BRANCH: ${{ github.ref_name }}
+        run: |
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$null)
+          $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false) |
+            ForEach-Object { Invoke-Expression $_.Extent.Text }
+          Install-LeoWindowsCommands -Branch $env:LEO_BRANCH -Distro 'Ubuntu'
+          $ErrorActionPreference = 'Continue'
+
+          cmd /c "leocode --version"
+          if ($LASTEXITCODE -ne 0) { throw 'leocode does not run from cmd' }
+          cmd /c "where leo-start"
+          if ($LASTEXITCODE -ne 0) { throw 'leo-start is not found from cmd' }
+          Get-Content (Get-Command leo-start.cmd).Source
+
+          # New windows read PATH from the registry: the folder with both commands must be saved there.
+          $bin = (& (Find-LeoUv) tool dir --bin | Select-Object -First 1).Trim()
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($userPath -split ';') -notcontains $bin) { throw "$bin is not on the saved user PATH: $userPath" }
+          "Saved on the user PATH: $bin"
+          if (-not (Find-LeoGitRoot)) { throw 'Git Bash, which leocode runs commands in, was not found' }
+          "Git Bash: $(Join-Path (Find-LeoGitRoot) 'bin\bash.exe')"
           exit 0

@@ -7,11 +7,14 @@
 #   1. When there is no WSL Linux yet, installs WSL2 with Ubuntu. Windows asks for administrator permission and may
 #      want a restart; Ubuntu then asks you once for a Linux username and password. Run this command again after that.
 #   2. When the Linux runs on WSL1, offers to convert it to WSL2 (files are kept): Node.js 24 cannot run on WSL1.
-#   3. Then runs install.sh inside Linux, which installs everything else in your Linux home folder (~/L.E.O)
+#   3. Offers to set up two commands for cmd and PowerShell: leocode (the coding agent, installed for Windows) and
+#      leo-start (starts L.E.O. in WSL). This installs uv, and Git for Windows when missing.
+#   4. Then runs install.sh inside Linux, which installs everything else in your Linux home folder (~/L.E.O)
 #      and offers to start L.E.O.
 #
 # To use a distribution other than the default one, first run:  $env:LEO_DISTRO = 'Debian'
 # To install a branch other than main (to try a change first):  $env:LEO_BRANCH = 'my-branch'
+# To set up (1) or skip (0) leocode for cmd and PowerShell without being asked:  $env:LEO_WINDOWS_CLI = '1'
 # Plain ASCII on purpose: Windows PowerShell 5.1 misreads UTF-8 files that have no byte order mark.
 
 function Get-LeoWslDistros {
@@ -28,6 +31,75 @@ function Get-LeoWslDistros {
         }
     }
     return $found
+}
+
+function Find-LeoGitRoot {
+    # Where Git for Windows is installed (its bin\bash.exe is the Git Bash leocode runs commands in), or $null.
+    $roots = @()
+    $git = Get-Command git.exe -ErrorAction SilentlyContinue
+    if ($git) { $roots += (Split-Path (Split-Path $git.Source)) }
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path "$env:LOCALAPPDATA" 'Programs'))) {
+        if ($base) { $roots += (Join-Path $base 'Git') }
+    }
+    foreach ($root in $roots) {
+        if (Test-Path (Join-Path $root 'bin\bash.exe')) { return $root }
+    }
+    return $null
+}
+
+function Find-LeoUv {
+    $uv = Get-Command uv.exe -ErrorAction SilentlyContinue
+    if ($uv) { return $uv.Source }
+    $local = Join-Path $HOME '.local\bin\uv.exe'  # Where uv's installer puts it; a new window has it on PATH.
+    if (Test-Path $local) { return $local }
+    return $null
+}
+
+function Install-LeoWindowsCommands {
+    # Makes two commands work in cmd and PowerShell, next to L.E.O. in WSL:
+    #   leocode    the coding agent, installed for Windows itself; it signs in to http://localhost:8000 (L.E.O. in WSL)
+    #   leo-start  starts L.E.O. inside WSL, so you do not have to open Ubuntu for it
+    param([string]$Branch, [string]$Distro)
+    $ErrorActionPreference = 'Stop'
+
+    # leocode runs the agent's commands in Git Bash, which comes with Git for Windows. uv also needs git to install it.
+    $gitRoot = Find-LeoGitRoot
+    if (-not $gitRoot) {
+        if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
+            throw 'Git for Windows is missing and winget is not available. Install Git from https://git-scm.com/download/win, then run this again.'
+        }
+        Write-Host '==> Installing Git for Windows (leocode runs commands in its Git Bash; Windows may ask for permission)...'
+        & winget.exe install --id Git.Git --exact --source winget --silent --accept-package-agreements --accept-source-agreements
+        $gitRoot = Find-LeoGitRoot
+        if (-not $gitRoot) { throw 'Git for Windows did not install. Install it from https://git-scm.com/download/win, then run this again.' }
+    }
+    $env:PATH = "$(Join-Path $gitRoot 'cmd');$env:PATH"  # A Git installed just now is not on this window's PATH yet.
+
+    $uv = Find-LeoUv
+    if (-not $uv) {
+        Write-Host '==> Installing uv for Windows (no administrator needed)...'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command 'irm https://astral.sh/uv/install.ps1 | iex'
+        $uv = Find-LeoUv
+        if (-not $uv) { throw 'uv did not install. See https://docs.astral.sh/uv/getting-started/installation/' }
+    }
+
+    Write-Host '==> Installing leocode for Windows...'
+    & $uv tool install --force "git+https://github.com/albertleooonardi/L.E.O@$Branch#subdirectory=leo-cli"
+    if ($LASTEXITCODE -ne 0) { throw "Installing leocode failed (uv exit code $LASTEXITCODE)." }
+
+    $bin = (& $uv tool dir --bin | Select-Object -First 1).Trim()
+    New-Item -ItemType Directory -Force -Path $bin | Out-Null
+    $start = Join-Path $bin 'leo-start.cmd'
+    Set-Content -Path $start -Encoding Ascii -Value @(
+        '@echo off',
+        'rem Start L.E.O. inside WSL, then open http://localhost:8000. Keep this window open; Ctrl+C stops L.E.O.',
+        'rem Written by the L.E.O. installer (install.ps1); running it again rewrites this file.',
+        "wsl.exe -d $Distro --exec bash -lc ""cd ~/L.E.O && ./start.sh"""
+    )
+    Write-Host "==> Wrote $start"
+
+    & $uv tool update-shell  # Puts $bin on your PATH for new windows.
+    $env:PATH = "$bin;$env:PATH"
 }
 
 function Install-Leo {
@@ -88,6 +160,33 @@ function Install-Leo {
             throw "Converting to WSL2 failed (exit code $LASTEXITCODE). If it mentions virtualization, turn on Intel VT-x or AMD-V (SVM) in the BIOS/UEFI settings; if it mentions a missing component, run 'wsl --install --no-distribution' as administrator, restart, and try again."
         }
         $distro.Version = 2
+    }
+
+    # leocode and leo-start for cmd and PowerShell. $env:LEO_WINDOWS_CLI = '1' or '0' answers this without asking.
+    $windowsCommands = $env:LEO_WINDOWS_CLI
+    if (-not $windowsCommands) {
+        $windowsCommands = '0'
+        if (-not [Console]::IsInputRedirected) {
+            $answer = Read-Host 'Also set up leocode and leo-start for cmd and PowerShell? (installs uv, and Git for Windows if missing) [Y/n]'
+            if ($answer -notmatch '^[Nn]') { $windowsCommands = '1' }
+        }
+    }
+    $windowsReady = $false
+    if ($windowsCommands -eq '1') {
+        try {
+            Install-LeoWindowsCommands -Branch $branch -Distro $distro.Name
+            $windowsReady = $true
+        } catch {
+            Write-Warning "Setting up leocode for Windows failed: $($_.Exception.Message) You can still use leocode inside Ubuntu."
+        }
+    }
+    if ($windowsReady) {
+        Write-Host ''
+        Write-Host 'In a NEW cmd or PowerShell window (so it sees the new commands):'
+        Write-Host '  leo-start              starts L.E.O.; keep that window open'
+        Write-Host '  cd C:\path\to\project'
+        Write-Host '  leocode                in a second window, in your project folder'
+        Write-Host ''
     }
 
     Write-Host "==> Installing L.E.O. inside $($distro.Name) (WSL$($distro.Version))..."
