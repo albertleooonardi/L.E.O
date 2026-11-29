@@ -37,3 +37,20 @@ USER leo
 ENV LEO_DATA_DIR=/app/.leo
 EXPOSE 8000
 CMD ["uvicorn", "backend.api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+
+# The agent browser (compose.browser.yaml, optional): Playwright MCP behind deploy/browser/server.js, and the headless
+# Chromium shell that the lockfile's Playwright pins. The user's Chrome is never involved, and no package runs code at
+# install time. Runs as the image's non-root `node` user; run.sh empties its state folder at every start.
+FROM node:24-slim AS browser
+WORKDIR /opt/leo-browser
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/leo-browser/runtime
+COPY deploy/browser/package.json deploy/browser/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund --loglevel=error \
+ && node_modules/.bin/playwright install --with-deps chromium --only-shell \
+ && rm -rf /var/lib/apt/lists/* /root/.npm
+COPY deploy/browser/server.js deploy/browser/run.sh ./
+# A Windows checkout can carry CRLF line endings, which bash refuses to run.
+RUN sed -i 's/\r$//' run.sh && chmod 755 run.sh && node server.js --check
+USER node
+EXPOSE 8931
+CMD ["./run.sh", "8931", "http://browser-egress:3128", "/state/browser"]

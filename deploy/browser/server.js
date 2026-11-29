@@ -2,12 +2,19 @@
 // The agent browser's MCP endpoint: Playwright MCP (@playwright/mcp's createConnection) behind a front that only
 // L.E.O. can use. Started by run.sh; see there for the full list of safeguards.
 //
-//   LEO_BROWSER_SECRET=<secret> node server.js PORT PROXY_PORT OUTPUT_DIR    serve http://127.0.0.1:PORT/<secret>/mcp
-//   node server.js --check                                                   exit 0 if the pinned browser is installed
+//   LEO_BROWSER_SECRET=<secret> node server.js PORT PROXY OUTPUT_DIR    serve http://127.0.0.1:PORT/<secret>/mcp
+//   node server.js --check                                              exit 0 if the pinned browser is installed
 //
-// - Only the secret path answers (404 elsewhere), only with a loopback Host header and never to a request that carries
-//   an Origin header (a web page), so other local programs, other users of this computer, and pages open in any
-//   browser cannot drive it. The secret is never logged or passed on the command line.
+// PROXY is the egress proxy: its port on 127.0.0.1 (start.sh), or its address as http://HOST:PORT (Docker:
+// http://browser-egress:3128). With an address, Chromium also resolves no name but HOST itself, so the only DNS lookups
+// for pages are the proxy's. Two settings exist for Docker; start.sh sets neither:
+//   LEO_BROWSER_BIND           the address to listen on (default 127.0.0.1; 0.0.0.0 in the container)
+//   LEO_BROWSER_ALLOWED_HOSTS  Host headers to accept besides 127.0.0.1:PORT and localhost:PORT, comma separated
+//                              (default none; browser:8931 in Docker)
+//
+// - Only the secret path answers (404 elsewhere), only with a loopback (or explicitly allowed) Host header and never to
+//   a request that carries an Origin header (a web page), so other local programs, other users of this computer, and
+//   pages open in any browser cannot drive it. The secret is never logged or passed on the command line.
 // - BLOCKED tools are left out of tools/list and refused by tools/call: running code in this Node process
 //   (browser_run_code_unsafe reaches the host and the network without the proxy), and handing local files to a page.
 // - One headless Chromium (Playwright's pinned headless shell, never the user's Chrome) sends every request through
@@ -17,6 +24,7 @@
 
 const crypto = require('crypto');
 const http = require('http');
+const net = require('net');
 const { chromium } = require('playwright-core');
 const { registry } = require('playwright-core/lib/coreBundle').registry;
 const { StreamableHTTPServerTransport } = require('playwright-core/lib/utilsBundle');
@@ -39,12 +47,31 @@ if (process.argv[2] === '--check') {
   process.exit(path && require('fs').existsSync(path) ? 0 : 1);
 }
 
-const [port, proxyPort, outputDir] = process.argv.slice(2);
+const [port, proxyArg, outputDir] = process.argv.slice(2);
 const secret = process.env.LEO_BROWSER_SECRET || '';
 delete process.env.LEO_BROWSER_SECRET;  // The browser and anything else started from here do not inherit it.
+const bind = process.env.LEO_BROWSER_BIND || '127.0.0.1';
+const allowedHosts = (process.env.LEO_BROWSER_ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
 const isPort = (value) => /^[0-9]+$/.test(value || '') && Number(value) >= 1 && Number(value) <= 65535;
-if (!isPort(port) || !isPort(proxyPort) || !outputDir) {
-  console.error('Usage: LEO_BROWSER_SECRET=<secret> node server.js PORT PROXY_PORT OUTPUT_DIR');
+
+// The proxy from PROXY: { server, host } where host is set only for the http://HOST:PORT form.
+function proxyFrom(value) {
+  if (isPort(value))
+    return { server: `http://127.0.0.1:${value}`, host: null };
+  const match = /^http:\/\/([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?):([0-9]+)$/.exec(value || '');
+  return match && isPort(match[2]) ? { server: value, host: match[1] } : null;
+}
+const proxyTarget = proxyFrom(proxyArg);
+if (!isPort(port) || !proxyTarget || !outputDir) {
+  console.error('Usage: LEO_BROWSER_SECRET=<secret> node server.js PORT PROXY_PORT|http://HOST:PORT OUTPUT_DIR');
+  process.exit(2);
+}
+if (!net.isIP(bind)) {
+  console.error('Agent browser: LEO_BROWSER_BIND must be an IP address');
+  process.exit(2);
+}
+if (!allowedHosts.every((h) => /^(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\]):[0-9]+$/.test(h))) {
+  console.error('Agent browser: LEO_BROWSER_ALLOWED_HOSTS must be a comma-separated list of HOST:PORT');
   process.exit(2);
 }
 if (!/^[A-Za-z0-9_-]{32,128}$/.test(secret)) {
@@ -52,8 +79,13 @@ if (!/^[A-Za-z0-9_-]{32,128}$/.test(secret)) {
   process.exit(2);
 }
 const MCP_PATH = Buffer.from(`/${secret}/mcp`);
-const HOSTS = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
-const proxy = { server: `http://127.0.0.1:${proxyPort}`, bypass: '<-loopback>' };
+const HOSTS = new Set([`127.0.0.1:${port}`, `localhost:${port}`, ...allowedHosts]);
+const proxy = { server: proxyTarget.server, bypass: '<-loopback>' };
+// With the proxy given by name, Chromium must resolve that name and no other: every page's host is the proxy's to
+// resolve and check, so no lookup (DNS prefetch, a WebRTC STUN server, ...) leaves the browser on its own.
+const launchArgs = proxyTarget.host
+  ? [...BROWSER_ARGS, `--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE ${proxyTarget.host}`]
+  : BROWSER_ARGS;
 const config = {
   browser: { browserName: 'chromium', isolated: false, launchOptions: { headless: true }, contextOptions: { proxy } },
   ignoreRoots: true,          // The workspace is this process's folder (run.sh: an empty one), not one a client names.
@@ -65,7 +97,7 @@ const config = {
 let browserPromise;
 function browser() {
   if (!browserPromise) {
-    const launching = chromium.launch({ executablePath: headlessShell(), headless: true, proxy, args: BROWSER_ARGS });
+    const launching = chromium.launch({ executablePath: headlessShell(), headless: true, proxy, args: launchArgs });
     browserPromise = launching;
     launching.then((b) => b.once('disconnected', () => { if (browserPromise === launching) browserPromise = undefined; }),
       () => { if (browserPromise === launching) browserPromise = undefined; });
@@ -163,6 +195,6 @@ async function stop() {
 process.on('SIGTERM', stop);
 process.on('SIGINT', stop);
 
-httpServer.listen(Number(port), '127.0.0.1', () => {
-  console.log(`Agent browser: listening on 127.0.0.1:${port}`);
+httpServer.listen(Number(port), bind, () => {
+  console.log(`Agent browser: listening on ${bind}:${port}`);
 });

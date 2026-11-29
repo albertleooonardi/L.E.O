@@ -38,6 +38,8 @@ services:
       LEO_SERVER_AGENT: ${LEO_SERVER_AGENT:-}
       LEO_SANDBOX_URL: http://sandboxd:8100
       LEO_SANDBOX_TOKEN: ${LEO_SANDBOX_TOKEN:-leo-local-development}
+      # The searxng service below: web search works with no setting. An address saved in Settings → Web search wins.
+      LEO_DEFAULT_SEARCH_URL: http://searxng:8080
     ports:
       - "127.0.0.1:8000:8000"
       # ChatGPT (Codex) sign-in redirect; OpenAI only accepts http://localhost:1455/auth/callback.
@@ -72,10 +74,11 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
-  # Private web search for HEAD's research tasks. In Settings → Web search use http://searxng:8080 from
-  # the containers, or http://localhost:8888 when L.E.O. runs on the host (`docker compose up searxng`).
+  # Private web search, on by default: the API and worker use it (LEO_DEFAULT_SEARCH_URL above) while Settings → Web
+  # search is empty. L.E.O. running on the host can use http://localhost:8888 (`docker compose up searxng`). Pinned to
+  # the SearXNG commit deploy/searxng/install.sh installs for ./start.sh; JSON output comes from deploy/searxng/settings.yml.
   searxng:
-    image: searxng/searxng:latest
+    image: searxng/searxng:2026.11.26-b5605b8f2@sha256:462d8dbeadd7c7c304be08d47084f5caba70f47a9145a01fd25990a7944e61b7
     environment:
       SEARXNG_BASE_URL: http://localhost:8888/
       SEARXNG_SECRET: ${SEARXNG_SECRET:-change-me-local-only}

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Run the agent browser: an MCP endpoint at http://127.0.0.1:PORT/<LEO_BROWSER_SECRET>/mcp (server.js, Playwright MCP
-# behind a front), its browser sending every request through the egress proxy on 127.0.0.1:PROXY_PORT (start.sh runs
-# it in "*" mode: public addresses only). STATE_DIR (start.sh: $LEO_DATA_DIR/browser) holds this launch's files.
+# behind a front), its browser sending every request through the egress proxy at PROXY: a port on 127.0.0.1 (start.sh
+# runs the proxy in "*" mode: public addresses only), or http://HOST:PORT (Docker: http://browser-egress:3128).
+# STATE_DIR (start.sh: $LEO_DATA_DIR/browser; Docker: a tmpfs) holds this launch's files.
 #
-#   LEO_BROWSER_SECRET=<32+ random characters> deploy/browser/run.sh PORT PROXY_PORT STATE_DIR
+#   LEO_BROWSER_SECRET=<32+ random characters> deploy/browser/run.sh PORT PROXY STATE_DIR
 #
 # What keeps the browser off this computer and the private network, and its endpoint to L.E.O. alone:
 # - The browser is Playwright's pinned headless Chromium from deploy/browser/runtime, never the user's Chrome, whose
@@ -16,8 +17,8 @@
 # - PLAYWRIGHT_* / PW_* settings from the environment are dropped, so none can change how the browser runs.
 set -euo pipefail
 
-if [ $# -ne 3 ] || ! [[ "$1" =~ ^[0-9]+$ && "$2" =~ ^[0-9]+$ ]] || [ -z "$3" ]; then
-  echo "Usage: LEO_BROWSER_SECRET=<secret> deploy/browser/run.sh PORT PROXY_PORT STATE_DIR" >&2
+if [ $# -ne 3 ] || ! [[ "$1" =~ ^[0-9]+$ && "$2" =~ ^([0-9]+|http://[a-z0-9.-]+:[0-9]+)$ ]] || [ -z "$3" ]; then
+  echo "Usage: LEO_BROWSER_SECRET=<secret> deploy/browser/run.sh PORT PROXY_PORT|http://HOST:PORT STATE_DIR" >&2
   exit 2
 fi
 umask 077

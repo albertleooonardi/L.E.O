@@ -1,0 +1,78 @@
+# The agent browser for Docker Compose (optional): the built-in Browser connector, as ./start.sh runs it on a personal
+# install. Turn it on in .env, next to compose.yaml:
+#
+#   COMPOSE_FILE=compose.yaml:compose.browser.yaml
+#   LEO_BROWSER_SECRET=<openssl rand -hex 32>
+#
+# then `docker compose up --build -d`. Without this file nothing here exists: LEO_BROWSER_URL is unset and the app
+# hides the Browser connector. See docs/self-hosting.md ("Agent browser in Docker").
+#
+# What keeps the browser away from this server, its containers and the private network:
+# - `browser` (Playwright MCP behind deploy/browser/server.js, with Playwright's pinned headless Chromium) is only on the
+#   internal `browser` network, which has no route out. Chromium sends every request, loopback included, to
+#   `browser-egress` and resolves no other name itself.
+# - `browser-egress` is L.E.O.'s egress proxy in "*" mode: any host, but only at public addresses. Loopback, private
+#   (10/8, 172.16/12 – Docker's own networks –, 192.168/16), link-local and cloud metadata (169.254.0.0/16),
+#   shared (100.64/10) and the host gateway (host.docker.internal) are refused, after its own DNS lookup and for every
+#   address a name resolves to, and it connects only to the address it checked.
+# - The MCP endpoint answers only at http://browser:8931/<LEO_BROWSER_SECRET>/mcp, never to a web page, and does not
+#   offer running code in the server or handing files to a page. On the `browser` network that leaves api, worker and
+#   browser-egress as the only other containers that could call it, and the secret keeps all but api and worker out.
+# Not covered: services reachable at this server's own public IP address (as on 1:1-NAT clouds), since that address is
+# public. The browser browses from this server's IP for every user.
+x-browser-url: &browser-url
+  LEO_BROWSER_URL: http://browser:8931/${LEO_BROWSER_SECRET:?set LEO_BROWSER_SECRET in .env to enable the agent browser (openssl rand -hex 32)}/mcp
+
+services:
+  api:
+    environment: *browser-url
+    networks: [browser]
+  worker:
+    environment: *browser-url
+    networks: [browser]
+  browser:
+    build:
+      context: .
+      target: browser
+    environment:
+      LEO_BROWSER_SECRET: ${LEO_BROWSER_SECRET:?set LEO_BROWSER_SECRET in .env to enable the agent browser (openssl rand -hex 32)}
+      LEO_BROWSER_BIND: 0.0.0.0
+      LEO_BROWSER_ALLOWED_HOSTS: browser:8931
+      HOME: /tmp
+    # The command (Dockerfile): run.sh 8931 http://browser-egress:3128 /state/browser.
+    networks: [browser]
+    # Snapshots, screenshots and Chromium's temporary profiles live in memory and are gone at every restart.
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m
+      - /state:size=512m
+    mem_limit: ${LEO_BROWSER_MEMORY:-2g}
+    cpus: ${LEO_BROWSER_CPUS:-2}
+    pids_limit: 512
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    depends_on:
+      browser-egress:
+        condition: service_started
+    restart: unless-stopped
+  # The browser's only way out. Separate from `egress` (the sandboxes' registry-only proxy) so neither can use the
+  # other's rules.
+  browser-egress:
+    build:
+      context: .
+      target: app
+    command: ["python", "-m", "backend.egress"]
+    environment:
+      LEO_EGRESS_ALLOW: "*"
+      LEO_EGRESS_HOST: 0.0.0.0
+      LEO_EGRESS_PORT: "3128"
+    networks: [default, browser]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+networks:
+  browser:
+    internal: true
