@@ -4,6 +4,7 @@ The agent browser gives each MCP session its own browser context, so a page open
 the next. A chat run (scope `run:<run id>`) or a CLI process (scope `cli:<user id>:<scope>`) keeps one session per
 connector here until the run ends or the scope is closed; a CLI scope's session also closes when it sits idle too long
 (a CLI process can exit without saying so, while a run waiting for approval must keep its page however long it waits).
+The API sweeps idle CLI sessions every SWEEP_SECONDS (`sweep`) and closes whatever is left when it stops (`close_all`).
 """
 import asyncio
 import contextlib
@@ -13,6 +14,7 @@ import time
 from .mcp_client import MCPClient, MCPError, NeedsAuth, StaleSession
 
 logger = logging.getLogger("leo.connector_sessions")
+SWEEP_SECONDS = 60  # How often the API looks for idle CLI sessions.
 
 
 def _report(closing):
@@ -40,6 +42,7 @@ class _Entry:
         self.stack = self.client = None
         self.used = time.monotonic()
         self.closed = False
+        self.url = None  # Where the open session is.
 
 
 class SessionPool:
@@ -47,8 +50,9 @@ class SessionPool:
         self.idle_seconds = idle_seconds
         self.entries = {}  # (connector id, scope) -> _Entry
 
-    async def call(self, connector: dict, scope: str, tool: str, arguments: dict, token: str | None, transport) -> dict:
-        """Call `tool` in this scope's session for the connector, opening it on first use.
+    async def call(self, connector: dict, scope: str, tool: str, arguments: dict, token: str | None, transport, url: str | None = None) -> dict:
+        """Call `tool` in this scope's session for the connector, opening it on first use, at `url`: the address
+        Connectors.check resolved (for the built-in browser, the launcher's current one; never a stored URL).
 
         Only a session the server no longer knows (StaleSession), or a failure to open one, is retried, once, on a fresh
         session. Any other error (a timeout, a JSON-RPC error, a sign-in) is raised with the session kept and the call
@@ -63,7 +67,7 @@ class SessionPool:
                 if entry.closed:
                     continue
                 try:
-                    return await self._call(entry, connector, tool, arguments, token, transport)
+                    return await self._call(entry, connector, tool, arguments, token, transport, url or connector["url"])
                 finally:
                     entry.used = time.monotonic()
 
@@ -72,11 +76,30 @@ class SessionPool:
         for key in [key for key in self.entries if key[1] == scope]:
             await _finish(self._close(self.entries.pop(key)))
 
-    async def _call(self, entry, connector, tool, arguments, token, transport):
+    async def sweep(self, every: float = SWEEP_SECONDS) -> None:
+        """Close idle CLI sessions every `every` seconds until cancelled, so a CLI process that exited without a word
+        does not keep its browser state open until some later call. Run scopes are never swept."""
+        while True:
+            await asyncio.sleep(every)
+            try:
+                await self._close_idle()
+            except Exception:  # noqa: BLE001 - one failed sweep must not stop the next.
+                logger.exception("Sweeping idle MCP sessions failed")
+
+    async def close_all(self) -> None:
+        """Close every open session (the server is stopping)."""
+        for key in list(self.entries):
+            entry = self.entries.pop(key, None)
+            if entry is not None:
+                await _finish(self._close(entry))
+
+    async def _call(self, entry, connector, tool, arguments, token, transport, url):
+        if entry.client is not None and entry.url != url:
+            await self._shut(entry)  # The connector moved (the browser restarted at a new address): a new session there.
         for attempt in range(2):
             if entry.client is None:
                 try:
-                    await self._open(entry, connector, token, transport)
+                    await self._open(entry, url, token, transport)
                 except NeedsAuth:
                     raise
                 except MCPError:
@@ -92,11 +115,11 @@ class SessionPool:
                     raise
 
     @staticmethod
-    async def _open(entry, connector, token, transport):
+    async def _open(entry, url, token, transport):
         stack = contextlib.AsyncExitStack()
-        client = MCPClient(connector["url"], token, transport)
+        client = MCPClient(url, token, transport)
         await stack.enter_async_context(client.session())
-        entry.stack, entry.client = stack, client
+        entry.stack, entry.client, entry.url = stack, client, url
 
     @staticmethod
     async def _shut(entry):

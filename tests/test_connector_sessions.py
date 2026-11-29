@@ -2,6 +2,7 @@
 import asyncio
 import json
 import socket
+import time
 
 import httpx
 import pytest
@@ -287,7 +288,51 @@ async def test_idle_cli_entries_are_closed_but_runs_keep_theirs():
     await pool.close_scope('cli:u1:y')
 
 
+async def test_sweep_closes_idle_cli_sessions_without_another_call():
+    """A CLI process that exits without a word loses its browser after the idle time, even if nothing calls again."""
+    server, pool = SessionServer(), SessionPool(idle_seconds=0.05)
+    transport = httpx.MockTransport(server)
+    await pool.call(browser(), 'run:a', 'navigate', {}, None, transport)
+    await pool.call(browser(), 'cli:u1:x', 'navigate', {}, None, transport)
+    sweeper = asyncio.create_task(pool.sweep(every=0.02))
+    try:
+        for _ in range(100):
+            if server.deleted:
+                break
+            await asyncio.sleep(0.02)
+    finally:
+        sweeper.cancel()
+        await asyncio.gather(sweeper, return_exceptions=True)
+    assert server.deleted == ['s2'] and list(pool.entries) == [('browser-1', 'run:a')], 'runs are never swept'
+    await pool.close_all()
+    assert server.deleted == ['s2', 's1'] and not pool.entries
+
+
+def test_api_sweeps_idle_cli_sessions_and_closes_the_rest_on_shutdown(client, store, pool, monkeypatch):
+    monkeypatch.setattr(connector_sessions, 'SWEEP_SECONDS', 0.02)
+    store.config.browser_url = URL
+    tools = [{'name': 'navigate', 'description': 'Open a page', 'input_schema': SCHEMA, 'read_only': False}]
+    connector = store.create_connector(store.user_id, {'name': 'Browser', 'url': URL, 'auth': 'none', 'enabled': True, 'status': 'connected',
+                                                       'builtin': 'browser', 'tools': tools, 'permissions': {'navigate': 'allow'}})
+    _, token = sign_in_device(client, store)
+    server = SessionServer()
+    headers = {'Authorization': f'Bearer {token}'}
+    path = f"/api/cli/connectors/{connector['id']}/call"
+    with TestClient(create_app(store.config, store, mcp_transport=httpx.MockTransport(server))) as cli:
+        pool.idle_seconds = 0.05
+        assert cli.post(path, json={'tool': 'navigate', 'scope': 'gone'}, headers=headers).json()['text'] == 's1:navigate'
+        for _ in range(100):
+            if server.deleted:
+                break
+            time.sleep(0.02)
+        assert server.deleted == ['s1'] and not pool.entries, 'swept with no later call'
+        pool.idle_seconds = 900
+        assert cli.post(path, json={'tool': 'navigate', 'scope': 'open'}, headers=headers).json()['text'] == 's2:navigate'
+    assert server.deleted == ['s1', 's2'] and not pool.entries, 'closed on shutdown'
+
+
 async def test_remote_connectors_are_not_pooled(store, pool):
+    store.config.browser_url = URL
     server = SessionServer()
     connectors = Connectors(store, httpx.MockTransport(server))
     remote = {**browser(), 'builtin': None}
@@ -298,6 +343,7 @@ async def test_remote_connectors_are_not_pooled(store, pool):
 
 
 async def test_browser_connector_keeps_its_session_across_connectors_instances(store, pool):
+    store.config.browser_url = URL
     server = SessionServer()
     transport = httpx.MockTransport(server)
     await Connectors(store, transport).call(browser(), 'navigate', {}, scope='run:a')
@@ -309,9 +355,21 @@ async def test_browser_connector_keeps_its_session_across_connectors_instances(s
 async def test_pooled_calls_still_check_the_url(store, pool):
     server = SessionServer()
     store.config.mcp_allow_private = False
-    with pytest.raises(MCPError, match='https://'):
+    with pytest.raises(MCPError, match='not running'):  # No browser from the launcher: the built-in has nowhere to go.
         await Connectors(store, httpx.MockTransport(server)).call(browser(url='http://127.0.0.1:8931/mcp'), 'navigate', {}, scope='run:a')
     assert server.requests == 0 and not pool.entries
+
+
+async def test_pooled_session_moves_when_the_browser_address_changes(store, pool):
+    """The launcher's address is read at each call; an open session at an old address is replaced, not reused."""
+    server = SessionServer()
+    transport = httpx.MockTransport(server)
+    store.config.browser_url = URL
+    await Connectors(store, transport).call(browser(), 'navigate', {}, scope='run:a')
+    store.config.browser_url = 'https://browser.example/other/mcp'
+    again = await Connectors(store, transport).call(browser(), 'snapshot', {}, scope='run:a')
+    assert again['text'] == 's2:snapshot' and server.deleted == ['s1'] and pool.entries[('browser-1', 'run:a')].url == store.config.browser_url
+    await pool.close_scope('run:a')
 
 
 async def test_waiting_run_keeps_its_browser_session(store, pool):
@@ -348,8 +406,8 @@ async def test_waiting_run_keeps_its_browser_session(store, pool):
 def test_cli_call_passes_scope(client, store, pool, monkeypatch):
     seen = []
 
-    async def call(connector, scope, tool, arguments, token, transport):
-        seen.append((connector['id'], scope, tool, arguments))
+    async def call(connector, scope, tool, arguments, token, transport, url=None):
+        seen.append((connector['id'], scope, tool, arguments, url))
         return {'text': 'ok', 'is_error': False}
 
     monkeypatch.setattr(pool, 'call', call)
@@ -365,4 +423,4 @@ def test_cli_call_passes_scope(client, store, pool, monkeypatch):
         assert cli.post(path, json={'tool': 'navigate', 'arguments': {'url': 'x'}, 'scope': 'abc'}, headers=headers).json() == {'text': 'ok', 'is_error': False}
         assert cli.post(path, json={'tool': 'navigate', 'scope': 'x' * 65}, headers=headers).status_code == 422
         assert cli.post(path, json={'tool': 'navigate'}, headers=headers).json()['text'] == 's1:navigate', 'no scope: not pooled'
-    assert seen == [(connector['id'], f'cli:{store.user_id}:abc', 'navigate', {'url': 'x'})] and server.deleted == ['s1']
+    assert seen == [(connector['id'], f'cli:{store.user_id}:abc', 'navigate', {'url': 'x'}, URL)] and server.deleted == ['s1']

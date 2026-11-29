@@ -212,7 +212,10 @@ def test_tool_results_become_text():
 
 # ---------------- the built-in browser (Playwright MCP that start.sh runs on this computer) ----------------
 
-BROWSER_URL = 'http://127.0.0.1:8931/mcp'
+# As start.sh makes it: a new secret in the path at every launch. Only the redacted form may ever be shown or stored.
+SECRET = 'a1' * 32
+BROWSER_URL = f'http://127.0.0.1:8931/{SECRET}/mcp'
+SHOWN_URL = 'http://127.0.0.1:8931/…/mcp'
 BROWSER_TOOLS = ['browser_navigate', 'browser_snapshot', 'browser_take_screenshot', 'browser_click', 'browser_type', 'browser_evaluate']
 
 
@@ -220,10 +223,11 @@ class FakeBrowser:
     """Playwright MCP on loopback: a session and a tool list."""
 
     def __init__(self, tools=BROWSER_TOOLS):
-        self.tools, self.lists = tools, 0
+        self.tools, self.lists, self.urls = tools, 0, []
 
     def __call__(self, request):
         assert request.url.host == '127.0.0.1', request.url
+        self.urls.append(str(request.url))
         body = json.loads(request.content)
         if 'id' not in body:
             return httpx.Response(202)
@@ -243,7 +247,7 @@ def test_builtin_browser_appears_for_every_user(store):
     with connector_client(store, server) as client:
         [browser] = client.get('/api/connectors').json()
         assert len(client.get('/api/connectors').json()) == 1, 'listing twice does not add a second browser'
-    assert browser['name'] == 'Browser' and browser['builtin'] == 'browser' and browser['url'] == BROWSER_URL
+    assert browser['name'] == 'Browser' and browser['builtin'] == 'browser' and browser['url'] == SHOWN_URL
     assert browser['auth'] == 'none' and browser['enabled'] and browser['status'] == 'connected'
     assert [t['name'] for t in browser['tools']] == BROWSER_TOOLS and server.lists == 1
     other = store.create_user('colleague', Auth.hash_password('colleague-pass'))
@@ -263,9 +267,98 @@ def test_builtin_browser_follows_a_new_url(store):
     store.config.browser_url = BROWSER_URL
     with connector_client(store, FakeBrowser()) as client:
         [before] = client.get('/api/connectors').json()
-        store.config.browser_url = 'http://127.0.0.1:9100/mcp'
+        store.config.browser_url = f"http://127.0.0.1:9100/{'b2' * 32}/mcp"
         [after] = client.get('/api/connectors').json()
-    assert after['id'] == before['id'] and after['url'] == 'http://127.0.0.1:9100/mcp' and after['tools'] == before['tools']
+    assert after['id'] == before['id'] and after['url'] == 'http://127.0.0.1:9100/…/mcp' and after['tools'] == before['tools']
+
+
+async def test_builtin_browser_after_a_restart_works_without_listing_first(store):
+    """Each launch makes a new secret. A chat run or a CLI call made before anything lists connectors again (a tab left
+    open, a CLI synced before the restart) still reaches the browser: its address comes from the config at call time."""
+    from types import SimpleNamespace
+
+    from backend import connector_sessions
+    from backend.chat_tools import run_tool
+    from backend.connectors import Connectors
+    from .test_cli_server import sign_in_device
+
+    store.config.browser_url = BROWSER_URL
+    server = FakeBrowser()
+    with connector_client(store, server) as client:
+        [browser] = client.get('/api/connectors').json()
+        _, token = sign_in_device(client, store)
+    restarted = f"http://127.0.0.1:8931/{'c3' * 32}/mcp"
+    store.config.browser_url = restarted  # ./start.sh again: no list, no sync in between.
+    server.urls.clear()
+
+    stored = store.get_connector(browser['id'], store.user_id)
+    hub = Connectors(store, httpx.MockTransport(server))
+    assert (await hub.call(stored, 'browser_snapshot', {}))['text'] == 'ok'
+    assert (await hub.call(stored, 'browser_snapshot', {}, scope='run:restart'))['text'] == 'ok'
+    await connector_sessions.POOL.close_scope('run:restart')
+
+    run = SimpleNamespace(store=store, user_id=store.user_id, id='restart-run', transport=httpx.MockTransport(server),
+                          status=lambda *args: None)
+    index = {'browser__browser_snapshot': (browser['id'], 'browser_snapshot')}
+    outcome = await run_tool(run, 'answer', {'id': 'c1', 'name': 'browser__browser_snapshot', 'arguments': {}}, index)
+    await connector_sessions.POOL.close_scope('run:restart-run')
+    assert outcome['status'] == 'done' and outcome['text'] == 'ok'
+
+    with TestClient(create_app(store.config, store, mcp_transport=httpx.MockTransport(server))) as cli:
+        headers = {'Authorization': f'Bearer {token}'}
+        path = f"/api/cli/connectors/{browser['id']}/call"
+        assert cli.post(path, headers=headers, json={'tool': 'browser_snapshot'}).json()['text'] == 'ok'
+        assert cli.post(path, headers=headers, json={'tool': 'browser_snapshot', 'scope': 'p1'}).json()['text'] == 'ok'
+    assert server.urls and all(url == restarted for url in server.urls), 'every call went to the new address'
+
+    # A connector of the user's own at the new address does not borrow the built-in's exception.
+    from backend.mcp_client import MCPError
+    impostor = store.create_connector(store.user_id, {'name': 'Browser', 'url': restarted, 'auth': 'none', 'enabled': True,
+                                                      'tools': stored['tools'], 'permissions': {'browser_snapshot': 'allow'}})
+    server.urls.clear()
+    for scope in (None, 'run:impostor'):
+        with pytest.raises(MCPError, match='must start with https://'):
+            await hub.call(impostor, 'browser_snapshot', {}, scope=scope)
+    with TestClient(create_app(store.config, store, mcp_transport=httpx.MockTransport(server))) as cli:
+        called = cli.post(f"/api/cli/connectors/{impostor['id']}/call", headers={'Authorization': f'Bearer {token}'},
+                          json={'tool': 'browser_snapshot', 'scope': 'p2'})
+        assert called.status_code == 502 and 'must start with https://' in called.json()['detail']
+    assert server.urls == []
+
+
+def test_browser_secret_is_never_stored_or_shown(store):
+    from .test_cli_server import anonymous, sign_in_device
+
+    store.config.browser_url = BROWSER_URL
+    server = FakeBrowser()
+    with connector_client(store, server) as client:
+        listed = client.get('/api/connectors')
+        [browser] = listed.json()
+        _, token = sign_in_device(client, store)
+        edited = client.put(f"/api/connectors/{browser['id']}", json={'permissions': {'browser_click': 'allow'}})
+        refreshed = client.post(f"/api/connectors/{browser['id']}/refresh")
+        catalog = client.get('/api/connectors/catalog')
+    with anonymous(store) as cli:
+        synced = cli.get('/api/cli/sync', headers={'Authorization': f'Bearer {token}'})
+    for response in (listed, edited, refreshed, catalog, synced):
+        assert response.status_code == 200 and SECRET not in response.text, response.request.url
+    [shown] = [c for c in synced.json()['connectors'] if c['id'] == browser['id']]
+    assert shown['url'] == SHOWN_URL
+    assert SECRET not in store.get_connector(browser['id'], store.user_id)['url'], 'not stored either'
+
+
+def test_builtin_browser_saved_with_an_old_secret_is_cleaned_up(store):
+    """Installs from before this change stored the launch's full address; it is never shown and is overwritten on sight."""
+    from backend.connectors import ensure_builtin_browser, public
+
+    old = f"http://127.0.0.1:8931/{'d4' * 32}/mcp"
+    store.config.browser_url = BROWSER_URL
+    browser = ensure_builtin_browser(store, store.user_id)
+    store.update_connector(browser['id'], store.user_id, config={'url': old})
+    assert public(store.get_connector(browser['id'], store.user_id))['url'] == SHOWN_URL
+    with connector_client(store, FakeBrowser()) as client:
+        [listed] = client.get('/api/connectors').json()
+    assert listed['url'] == SHOWN_URL and store.get_connector(browser['id'], store.user_id)['url'] == SHOWN_URL
 
 
 def test_builtin_browser_cannot_be_deleted_but_can_be_disabled(store):
@@ -324,11 +417,10 @@ async def test_private_url_allowed_only_for_the_configured_browser(store):
         await hub.check(impostor)
     with pytest.raises(MCPError, match='Blocked'):
         await hub.check({**impostor, 'url': 'https://127.0.0.1:8931/mcp'})
-    # The built-in itself only passes at the configured address.
-    with pytest.raises(MCPError, match='Blocked'):
-        await hub.check({**builtin, 'url': 'https://127.0.0.1:9999/mcp'})
+    # The built-in connects only to the configured address, whatever URL a row holds.
+    assert await hub.check({**builtin, 'url': 'https://127.0.0.1:9999/mcp'}) == BROWSER_URL
     store.config.browser_url = ''
-    with pytest.raises(MCPError):
+    with pytest.raises(MCPError, match='not running'):
         await hub.check(builtin)
     # Nobody can mark their own connector as built-in.
     with connector_client(store, FakeBrowser()) as client:

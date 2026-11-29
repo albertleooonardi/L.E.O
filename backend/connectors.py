@@ -5,6 +5,7 @@ Used by the API (Settings → Connectors) and by the worker, whose sub-agents ca
 import re
 import threading
 import time
+from urllib.parse import urlsplit, urlunsplit
 
 from . import connector_sessions, mcp_auth
 from .mcp_client import MCPClient, MCPError, NeedsAuth, check_url
@@ -28,18 +29,40 @@ def is_builtin_browser(connector):
     return connector.get("builtin") == BROWSER
 
 
+def redacted(url):
+    """An address as users may see it: the path segments before the last one (the agent browser's per-launch secret)
+    shown as …, so `http://127.0.0.1:8931/<secret>/mcp` becomes `http://127.0.0.1:8931/…/mcp`."""
+    parts = urlsplit(url or "")
+    segments = parts.path.split("/")
+    path = "/".join(s if not s or i == len(segments) - 1 else "…" for i, s in enumerate(segments))
+    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], path, "", ""))
+
+
+def address(connector, config):
+    """Where a call to this connector goes. The built-in browser is always at the launcher's current address, read from
+    the config at call time: its secret changes at every launch and is never stored, so the saved row holds only the
+    redacted form. Every other connector is at its own saved URL."""
+    if not is_builtin_browser(connector):
+        return connector["url"]
+    if not config.browser_url:
+        raise MCPError("L.E.O.'s agent browser is not running; start L.E.O. with ./start.sh")
+    return config.browser_url
+
+
 def ensure_builtin_browser(store, user_id):
-    """The user's built-in Browser connector, created on first use and kept at the configured address; None when off."""
+    """The user's built-in Browser connector, created on first use; None when off. Its row holds the redacted address
+    (for display), never the secret, and a row saved with a full address by an older version is overwritten here."""
     url = store.config.browser_url
     if not url:
         return None
+    shown = redacted(url)
     with _ensuring:  # Two pages loading at once must not create two browsers.
         found = next((c for c in store.list_connectors(user_id) if is_builtin_browser(c)), None)
         if not found:
-            return store.create_connector(user_id, {"name": "Browser", "url": url, "auth": "none", "enabled": True, "builtin": BROWSER,
+            return store.create_connector(user_id, {"name": "Browser", "url": shown, "auth": "none", "enabled": True, "builtin": BROWSER,
                                                     "status": "new", "error": None, "tools": [], "permissions": {}})
-        if found["url"] != url:
-            return store.update_connector(found["id"], user_id, config={"url": url})
+        if found["url"] != shown:
+            return store.update_connector(found["id"], user_id, config={"url": shown})
         return found
 
 
@@ -72,10 +95,13 @@ def slug(name):
 
 
 def public(connector):
-    """What the browser may see: everything but the secret."""
+    """What the browser may see: everything but the secret (and the built-in browser's address only redacted)."""
     secret = connector.get("secret") or {}
     oauth = secret.get("oauth") or {}
-    return {**{key: connector.get(key) for key in ("id", "name", "url", "enabled", "auth", "status", "error", "created_at", "builtin")},
+    shown = {key: connector.get(key) for key in ("id", "name", "url", "enabled", "auth", "status", "error", "created_at", "builtin")}
+    if is_builtin_browser(connector):
+        shown["url"] = redacted(shown["url"])
+    return {**shown,
             "tools": usable_tools(connector), "permissions": usable_permissions(connector),
             "signed_in": bool(secret.get("token") or oauth.get("tokens")), "needs_client": bool(connector.get("needs_client"))}
 
@@ -134,12 +160,13 @@ class Connectors:
         return tokens["access_token"]
 
     async def check(self, connector):
-        """Refuse a connector whose address is not allowed. Every call goes through here, pooled or not.
-        The one exception is the built-in browser at exactly the address the launcher configured, which is loopback."""
-        browser_url = self.store.config.browser_url
-        if browser_url and is_builtin_browser(connector) and connector["url"] == browser_url:
-            return
-        await check_url(connector["url"], self.allow_private)
+        """The address to connect to, refusing one that is not allowed. Every call goes through here, pooled or not.
+        The one exception is the built-in browser: it connects only to the address the launcher configured (loopback),
+        never to a stored URL, so no other connector, whatever its URL or name, can borrow it."""
+        url = address(connector, self.store.config)
+        if not is_builtin_browser(connector):
+            await check_url(url, self.allow_private)
+        return url
 
     async def signed(self, connector, attempt):
         """Run `attempt(token)`; an OAuth connector gets one token refresh after a 401."""
@@ -155,10 +182,10 @@ class Connectors:
 
     async def session(self, connector, action):
         """Run `action(client)` in a fresh MCP session; an OAuth connector gets one token refresh after a 401."""
-        await self.check(connector)
+        url = await self.check(connector)
 
         async def attempt(token):
-            client = MCPClient(connector["url"], token, self.transport)
+            client = MCPClient(url, token, self.transport)
             async with client.session():
                 return await action(client)
 
@@ -185,5 +212,6 @@ class Connectors:
             raise MCPError(f"{tool} is not available in L.E.O.'s agent browser")
         if not scope or not is_builtin_browser(connector):
             return await self.session(connector, lambda client: client.call_tool(tool, arguments))
-        await self.check(connector)
-        return await self.signed(connector, lambda token: connector_sessions.POOL.call(connector, scope, tool, arguments, token, self.transport))
+        url = await self.check(connector)
+        return await self.signed(connector, lambda token: connector_sessions.POOL.call(connector, scope, tool, arguments, token, self.transport,
+                                                                                         url=url))

@@ -23,7 +23,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .auth import SYSTEM_USER, Auth, CurrentUser
 from .catalog import PRESETS
 from .config import Config
-from . import mcp_auth
+from . import connector_sessions, mcp_auth
 from .connector_catalog import CATALOG as CONNECTOR_CATALOG
 from .connectors import Connectors, ensure_builtin_browser, is_builtin_browser, public as public_connector, usable_tools, visible
 from .mcp_client import MCPClient, MCPError, NeedsAuth, check_url
@@ -158,6 +158,9 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
     @asynccontextmanager
     async def lifespan(app):
         callback = None
+        # Idle CLI connector sessions (the agent browser's pages) close on a timer, not only on the next call.
+        pool = connector_sessions.POOL
+        sweeper = asyncio.create_task(pool.sweep(connector_sessions.SWEEP_SECONDS))
         try:
             if local_routers:
                 # Restore before accepting requests, including models called directly by the worker.
@@ -176,6 +179,12 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
                     print(f"L.E.O.: ChatGPT (Codex) sign-in is off; port {config.router9_callback_port} is unavailable ({exc})")
             yield
         finally:
+            sweeper.cancel()
+            await asyncio.gather(sweeper, return_exceptions=True)
+            try:
+                await pool.close_all()
+            except Exception as exc:  # noqa: BLE001 - stopping must go on.
+                print(f"L.E.O.: closing connector sessions failed: {exc}")
             if sandbox and not app.state.adopting.done():
                 app.state.adopting.cancel()
             if callback:
