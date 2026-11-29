@@ -29,6 +29,18 @@ at desktop width. *(Real run)*</sub>
 | ![Routing settings: Auto, Free first, Local first, By priority](screenshots/settings-routing.jpg) | ![The coffee landing pages from Gemini, ChatGPT, and L.E.O.](screenshots/qa-coffee-pages.jpg) |
 | **Auto** weighs every model you turned on: fit first, then cost per call. | See [Benchmarks](benchmarks.md). |
 
+### Search, browser, and connectors
+
+| Built-in web search | The built-in Browser connector |
+| --- | --- |
+| ![Settings → Web search using the built-in search](screenshots/settings-search.jpg) | ![The built-in Browser connector with each tool set to Allow or Ask](screenshots/settings-browser.jpg) |
+| A fresh install searches through the bundled SearXNG with nothing to configure. Entering an address switches to your own. | **Built-in**, connected, and its address shown without the per-launch secret. Looking tools start at **Allow**, tools that act on a page at **Ask**; code-running and file-upload tools are not offered at all. |
+| **Suggested connectors** | |
+| ![Settings → Connectors with the Suggested list](screenshots/settings-connectors.jpg) | |
+| One click adds a remote MCP server. Documentation sources need no account; sign-in services show **not tested yet** until verified with a real account. | |
+
+<sub>Captured on 29 November 2026 from a QA workspace, with the app, search, and browser started by `./start.sh`.</sub>
+
 ### L.E.O.C.O.D.E in the terminal
 
 | Welcome | The tree at work |

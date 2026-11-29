@@ -7,15 +7,16 @@
 ### Your models. One place to think, build, and code.
 
 Connect your accounts, API providers, and local models.
-Let L.E.O. route the work, track usage, and coordinate agents.
+Let L.E.O. route the work, search the web, browse safely, and track every call.
 
 ![Status: experimental](https://img.shields.io/badge/status-experimental-D99A38)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB)
 ![Astro 7](https://img.shields.io/badge/Astro-7-BC52EE)
 ![Local first](https://img.shields.io/badge/local-first-525252)
+![macOS · Linux · Windows (WSL2) · Docker](https://img.shields.io/badge/runs%20on-macOS%20·%20Linux%20·%20Windows%20·%20Docker-525252)
 [![MIT License](https://img.shields.io/badge/license-MIT-4B8B60)](LICENSE)
 
-[Get started](#get-started) · [Connect models](#connect-models) · [CLI](#leocode) · [How it works](#how-it-works) · [Verification](#verification) · [Docs](#documentation)
+[What's inside](#whats-inside) · [Get started](#get-started) · [Windows](docs/windows.md) · [Connect models](#connect-models) · [CLI](#leocode) · [How it works](#how-it-works) · [Docs](#documentation)
 
 ![L.E.O. Chat with a generated landing page in the live preview](docs/screenshots/hero.jpg)
 
@@ -27,21 +28,85 @@ L.E.O. brings your available models into one workspace. Use **Chat** for questio
 use **L.E.O.C.O.D.E** for coding in your terminal. Both share routing, fallback, budgets, and a per-call usage ledger.
 [9Router](https://github.com/decolua/9router) manages supported provider connections; L.E.O. handles task orchestration.
 
-| Chat | Code | Inspect |
-| --- | --- | --- |
-| Auto routing, web research with citations, and a live HTML preview. | Local files, commands, tests, approvals, and a tree of agents. | See the chosen models, call outcomes, token usage, and estimated cost. |
-
 > [!NOTE]
 > **Experimental software.** The core paths have live verification, with known routing defects tracked below.
 > Model quality, free-tier availability, and cost savings depend on your providers and workload. Database migrations
 > are not available yet.
 
+## What's inside
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**Chat that routes for you.** HEAD reads each request, picks a pipeline (Quick, Reviewed, or Deep), and ranks your
+models by fit and cost. Failed calls fall back to the next model.
+
+</td>
+<td width="50%" valign="top">
+
+**A coding agent in your terminal.** `leocode` plans, delegates to a tree of agents, edits files, runs tests, and asks
+before each change.
+
+</td>
+</tr>
+<tr>
+<td valign="top"><img src="docs/screenshots/chat-reviewed.jpg" alt="A coding request answered in Reviewed mode"></td>
+<td valign="top"><img src="docs/screenshots/cli-live-tree.png" alt="The live leocode tree: the root plans while two workers run"></td>
+</tr>
+<tr>
+<td valign="top">
+
+**Web search, built in.** A pinned SearXNG runs next to the app. Chat searches only when a request needs current
+information, then cites the pages it read. Nothing to configure.
+
+</td>
+<td valign="top">
+
+**A browser the agent can use, safely.** A headless Chromium opens public pages for Chat and `leocode`, behind a proxy
+that refuses your computer and private networks. Looking is allowed; clicking and typing ask first.
+
+</td>
+</tr>
+<tr>
+<td valign="top"><img src="docs/screenshots/settings-search.jpg" alt="Settings → Web search using the built-in search"></td>
+<td valign="top"><img src="docs/screenshots/settings-browser.jpg" alt="The built-in Browser connector with its tools set to Allow or Ask"></td>
+</tr>
+<tr>
+<td valign="top">
+
+**Connectors in one click.** Add remote MCP servers from a suggested list: documentation sources need no account;
+apps such as Notion and Linear sign in with your own account.
+
+</td>
+<td valign="top">
+
+**Every call accounted for.** Tokens, outcomes, and estimated cost per model, role, and chat, from Chat and the CLI.
+
+</td>
+</tr>
+<tr>
+<td valign="top"><img src="docs/screenshots/settings-connectors.jpg" alt="Settings → Connectors with the Suggested list"></td>
+<td valign="top"><img src="docs/screenshots/usage-page.jpg" alt="The usage page with tokens by model, role, and outcome"></td>
+</tr>
+</table>
+
+More in the [screenshot gallery](docs/gallery.md).
+
 ## Get started
+
+| You are on | Use | Guide |
+| --- | --- | --- |
+| macOS or Linux, for yourself | `./start.sh` | [Personal use](#personal-use--clone-and-run) below |
+| Windows, for yourself | `./start.sh` inside WSL2 (Ubuntu) | **[Windows guide](docs/windows.md)**: step by step from a fresh PC |
+| A server, for several people | Docker Compose | [Docker Compose](#docker-compose--host-on-your-server) below |
 
 ### Personal use — clone and run
 
 Install [Node.js 24 LTS](https://nodejs.org/) and [uv](https://docs.astral.sh/uv/getting-started/installation/).
-On Windows, use WSL2 for this setup. On macOS and Linux, use your usual terminal.
+On Windows, follow the [Windows guide](docs/windows.md) to run this setup in WSL2. On macOS and Linux, use your usual
+terminal. On Linux and WSL2, install the agent browser's system libraries once after setup (the command is in the
+[Windows guide](docs/windows.md#3-get-leo-and-run-it)); without them the built-in **Browser** connector's tools fail.
 
 ```bash
 git clone https://github.com/albertleooonardi/L.E.O.git
@@ -59,11 +124,8 @@ Setup also downloads two optional extras, and `./start.sh` runs them next to the
 | Extra | What you get | Turn it off |
 | --- | --- | --- |
 | **Web search** | A pinned [SearXNG](https://github.com/searxng/searxng) (AGPL-3.0, downloaded, not part of this repository) on `127.0.0.1:8888`. Chat uses it until you enter your own search address. | `LEO_SEARCH=0` · port: `LEO_SEARCH_PORT` |
-| **Agent browser** | A headless Chromium (Playwright MCP, about 100 MB) the agent can use from Chat and `leocode`. It appears as the built-in **Browser** connector and opens only public addresses: it refuses this computer and private networks ([details and known gaps](docs/configuration.md#personal-installation)). | `LEO_BROWSER=0` · ports: `LEO_BROWSER_PORT`, `LEO_BROWSER_PROXY_PORT` |
+| **Agent browser** | A headless Chromium (Playwright MCP, about 100 MB) the agent can use from Chat and `leocode`. It appears as the built-in **Browser** connector and opens only public addresses. | `LEO_BROWSER=0` · ports: `LEO_BROWSER_PORT`, `LEO_BROWSER_PROXY_PORT` |
 
-**Settings → Connectors** also suggests remote MCP servers to add in one click. Context7, DeepWiki, Microsoft Learn,
-Cloudflare Docs, and Hugging Face need no account. Notion, Linear, Sentry, Atlassian, Vercel, Supabase, Stripe, Canva,
-and Figma need a sign-in and are marked **not tested yet** until someone has verified them with a real account.
 If a download fails, setup prints a warning and the app still starts without that extra.
 
 Keep the app terminal open. In another terminal:
@@ -82,6 +144,7 @@ Approve the CLI device on your local L.E.O. website. If `leocode` is not on PATH
 | Accounts, password hashes, chats, settings, model connections, and app usage | `.leo/leo.db` (SQLite) |
 | Encryption key for saved L.E.O. credentials | `.leo/secret.key` |
 | Each user's provider accounts, router database, and router logs | `.leo/routers/<user-id>/` |
+| The agent browser's working files (private, wiped at each start) | `.leo/browser/` |
 | CLI sessions, synced models, and CLI usage | `~/.config/leo-cli/` (`LEO_CLI_HOME` overrides it) |
 | CLI device token and encryption key | OS keychain, with an owner-only local file fallback |
 
@@ -92,12 +155,10 @@ Data stays on the machine running L.E.O.; prompts still go to the model provider
 Use a local model endpoint for local inference. Internet access is needed for initial dependency downloads and hosted providers.
 
 After updating with `git pull`, run `./setup.sh` again, then `./start.sh`.
-To use your own SearXNG instead, enter its address under **Settings → Web search**; see
-[web research](docs/configuration.md#configuration-reference) and [personal installation](docs/configuration.md#personal-installation).
 
 ### Docker Compose — host on your server
 
-The Docker version is retained for self-hosting, multiple accounts, and optional server sandboxes.
+The Docker version is for self-hosting, multiple accounts, and optional server sandboxes.
 You need Docker with Compose. From a checkout:
 
 ```bash
@@ -116,8 +177,21 @@ docker compose logs --tail=100 api worker sandboxd
 docker compose down                  # stop the stack
 ```
 
-Compose provides the API, background worker, PostgreSQL, SearXNG, and sandbox service; the agent browser is
-personal-install only, while suggested connectors work here too. Each user's 9Router is created on demand.
+Compose provides the API, background worker, PostgreSQL, SearXNG, and sandbox service. Web search works with no
+setup: Chat uses the bundled SearXNG until you enter another address. Suggested connectors work here too.
+Each user's 9Router is created on demand.
+
+**Agent browser on a server (optional).** It runs in its own container with no direct internet access; its only way
+out is a proxy that opens public addresses only. Turn it on in `.env`:
+
+```dotenv
+COMPOSE_FILE=compose.yaml:compose.browser.yaml
+LEO_BROWSER_SECRET=   # paste the output of: openssl rand -hex 32
+```
+
+Then run `docker compose up --build -d` again. Every user's agent browses from the server's IP address, and the
+browser image is about 1.3 GB; memory and CPU limits are set with `LEO_BROWSER_MEMORY` and `LEO_BROWSER_CPUS`. See [server hosting](docs/self-hosting.md) for limits and known gaps.
+
 Persistent data uses Docker volumes; see [configuration and backups](docs/configuration.md).
 The default ports bind to loopback. For a public domain, configure the exact host/origin, `LEO_API_TOKEN`,
 `LEO_PUBLIC_URL`, and an HTTPS reverse proxy using the [server hosting guide](docs/self-hosting.md).
@@ -164,6 +238,31 @@ If the router is unavailable, check the local `router.log`, or Docker and `sandb
 Existing direct providers can use **Move to 9Router** while preserving model settings and usage history. Local and
 custom endpoints remain available. See [provider setup and credentials](docs/configuration.md).
 
+## Search, browser, and connectors
+
+**Web search.** Chat searches your SearXNG only when a request needs current information (or when you turn on 🌐
+**Search** for one message), reads the top pages, and cites them as [n]. Searching costs no model tokens. To use your
+own SearXNG, enter its address under **Settings → Web search**.
+
+**The agent browser.** The built-in **Browser** connector gives models a real headless Chromium. Each chat run, and
+each `leocode` process, gets its own private browser session: a chat's closes when its run ends (it survives waiting
+for your approval), and a `leocode` one after 15 minutes without use.
+
+| Tools | Starts at |
+| --- | --- |
+| Look: open a page, go back, snapshot, screenshot, tabs, wait, console and network logs | **Allow** |
+| Act: click, type, fill forms, select, drag, press keys, run JavaScript in the page | **Ask** |
+| Running code on your computer, uploading your files, drag-and-drop of files | **Blocked** (not offered at all) |
+
+Its traffic goes through L.E.O.'s egress proxy, which opens public addresses only: it refuses `localhost`, this
+computer's own addresses, private networks, and link-local addresses. The browser's local endpoint needs a secret
+that changes at every start. Known gaps (a LAN device reached through the router's public address, routed subnets
+on another /64, a cloud server's own public IP) are listed in [configuration](docs/configuration.md#personal-installation).
+
+**Connectors.** Any remote MCP server can be added by URL. **Suggested** lists five that need no account (Context7,
+DeepWiki, Microsoft Learn, Cloudflare Docs, Hugging Face) and nine that sign in with your account (Notion, Linear,
+Sentry, Atlassian, Vercel, Supabase, Stripe, Canva, Figma), marked **not tested yet** until verified with a real account.
+
 ## L.E.O.C.O.D.E
 
 The same engine, working in your project folder. Sign in to your L.E.O. server, sync models, and describe a task.
@@ -196,7 +295,7 @@ leocode resume                       # continue the last session
 The CLI asks before edits and commands by default. It works with your local permissions; it is not a sandbox.
 For 9Router models, requests pass through L.E.O. using the CLI device token, while upstream keys stay on the server.
 Local/custom models and older direct connections use their configured endpoints. Transcripts stay on your computer;
-usage totals sync to the server.
+usage totals sync to the server. Chat connectors, including the built-in Browser, are available to `leocode` too.
 
 **[Read the CLI guide →](leo-cli/README.md)** for sign-in, approvals, `@file` attachments, skills, MCP, and shortcuts.
 
@@ -239,15 +338,29 @@ Available model tiers determine tree depth; a single-tier setup can work alone. 
 read, delegate, and review, while workers edit and run commands. Shared budgets, bounded retries, execution evidence,
 and checkpoints constrain the run. The optional server/web agent uses a flat lead-and-subagent structure.
 
+### Tools around the models
+
+```mermaid
+flowchart LR
+    Models["Your models"] --> Search["Web search<br/>SearXNG"]
+    Models --> Browser["Agent browser<br/>headless Chromium"]
+    Models --> MCP["Connectors<br/>remote MCP servers"]
+    Browser --> Proxy["Egress proxy<br/>public addresses only"]
+    Proxy --> Web["The public web"]
+```
+
 **[Explore the architecture and algorithms →](docs/architecture.md)**
 
 ## Verification
 
-Latest recorded audit: **11 November 2026**.
+Latest recorded audit: **11 November 2026**; search, browser, and connectors checked **27–28 November 2026**.
 
 | Area | Observed result |
 | --- | --- |
-| Automated suite | **426 passed**, 9 optional Docker sandbox tests skipped, after the personal-install changes. |
+| Automated suite | **632 passed**, 42 optional tests skipped (live Docker sandbox, live browser, and live Docker browser checks). |
+| Agent browser safety | Opt-in live test: **26 passed** on macOS. It opens public pages and refuses this computer, its other addresses, private networks, local files, and redirects to them. |
+| Agent browser in Docker | Opt-in live test: **7 passed**. Public pages load; the Docker host, other containers, `127.0.0.1`, cloud metadata, and private ranges are refused; blocked tools are absent; a wrong secret gets 404. |
+| Fresh clone | Setup installed search and the browser; Test search returned results; the Browser opened example.com and was refused `127.0.0.1:8000`. |
 | Live 9Router calls | Native tool calls passed for Codex, Grok, and three OpenRouter models. |
 | Live TSATM | Root → manager → worker completed across three tiers; all 8 structural checks passed. |
 | Generated code | 6 worker tests and 2 independent acceptance tests passed. |
@@ -256,7 +369,8 @@ Latest recorded audit: **11 November 2026**.
 
 **Two policy defects remain:** a pinned reviewer can review its own answer, and an insufficient light specialist can
 outrank a stronger fallback model. The audit reproduces both. The live tree used 92,389 tokens for a small task;
-efficiency against a single strong model remains unproven.
+efficiency against a single strong model remains unproven. The Windows guide and the nine sign-in connectors have not
+been verified on real hardware or accounts yet.
 
 [Full QA report](docs/qa/algorithm-verification-2026-11-11.md) ·
 [Personal-install verification](docs/qa/personal-install-2026-11-11.md) ·
@@ -266,8 +380,9 @@ efficiency against a single strong model remains unproven.
 
 ## Project status
 
-L.E.O. is under active development. Chat, the CLI, managed model connections, research, usage tracking, and checkpoint
-recovery have test coverage. Live verification is a sample of those flows, not a guarantee for every provider or task.
+L.E.O. is under active development. Chat, the CLI, managed model connections, research, the agent browser, usage
+tracking, and checkpoint recovery have test coverage. Live verification is a sample of those flows, not a guarantee for
+every provider or task.
 
 Current priorities:
 
@@ -279,12 +394,14 @@ Current priorities:
 ## Development
 
 ```bash
-make install                         # personal setup: dependencies, router, app build, and CLI
+make install                         # personal setup: dependencies, router, search, browser, app build, and CLI
 make check                           # backend/CLI tests + frontend type check
 make build                           # frontend production build
 ```
 
 ```bash
+# Optional live checks (they download or contact public sites):
+LEO_BROWSER_TEST=1 uv run --frozen pytest tests/test_browser_live.py -v
 # Reproduce the routing policy audit; currently exits 1 for the two known defects.
 uv run python -m benchmarks.algorithm_qa --output /tmp/leo-policy-qa
 ```
@@ -297,13 +414,14 @@ API documentation is available at `/api/docs` while the server is running.
 
 | Guide | Contents |
 | --- | --- |
+| [Windows guide](docs/windows.md) | WSL2 setup from a fresh PC, `leocode` in Ubuntu or PowerShell, and troubleshooting. |
 | [CLI handbook](leo-cli/README.md) | Installation, sign-in, commands, approvals, skills, and MCP. |
+| [Configuration and operations](docs/configuration.md) | Accounts, providers, search, the agent browser, connectors, limits, MCP, security, and backups. |
+| [Server hosting](docs/self-hosting.md) | Docker setup, the optional agent browser, HTTPS, persistent volumes, backups, and updates. |
 | [Architecture and algorithms](docs/architecture.md) | HEAD, ranking, dependency plans, TSATM, durability, stack, and source map. |
-| [Configuration and operations](docs/configuration.md) | Accounts, providers, search, limits, MCP, deployment, security, and backups. |
-| [Server hosting](docs/self-hosting.md) | Docker setup, HTTPS, persistent volumes, backups, and updates. |
 | [Algorithm QA](docs/qa/algorithm-verification-2026-11-11.md) | Live evidence, known defects, scope, and reproduction. |
 | [Historical benchmarks](docs/benchmarks.md) | Previous comparisons, methodology, and benchmark commands. |
-| [Screenshot gallery](docs/gallery.md) | Chat, settings, usage, and terminal examples with context. |
+| [Screenshot gallery](docs/gallery.md) | Chat, settings, connectors, usage, and terminal examples with context. |
 | [Product requirements](spec-driven.md) | Product scope and requirements. |
 
 **Using L.E.O. with another agent?** The stdio MCP server provides `leo_ask`, `leo_route`, `leo_usage`, and `leo_models`.
