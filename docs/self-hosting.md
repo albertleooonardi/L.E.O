@@ -55,7 +55,12 @@ needs access to the app's Docker network rather than its own `127.0.0.1`. Preser
 The built-in ChatGPT/Codex browser callback uses `localhost:1455`, so that sign-in flow requires a local installation
 or an SSH tunnel from the browser machine to the server. Device-code providers use the displayed verification link.
 
-The CLI connects with `leocode login --server https://leo.example.com`. App accounts, chats, provider credentials,
+Compose does not install the `leocode` command: each CLI user installs it on their own computer with
+[uv](https://docs.astral.sh/uv/getting-started/installation/) and Git, using
+`uv tool install "git+https://github.com/albertleooonardi/L.E.O#subdirectory=leo-cli"` (then `uv tool update-shell`
+and a new terminal if `leocode` is not found). On Windows, see [the Windows guide](windows.md#prefer-leocode-in-powershell).
+The CLI connects with `leocode login --server https://leo.example.com`; on the server machine itself it uses
+`http://localhost:8000` by default. App accounts, chats, provider credentials,
 and the database remain on your server. CLI transcripts remain on each CLI user's own computer; usage totals sync back.
 
 ## Persistent storage and backups

@@ -151,8 +151,15 @@ To host one L.E.O. for several people from a Windows machine, install
 integration for Ubuntu (Docker Desktop → **Settings → Resources → WSL integration**, switch on **Ubuntu**, then
 **Apply & restart**); without it, `docker` is not found in the Ubuntu terminal. Then, in the Ubuntu terminal, check
 that `docker compose version` answers, run only the `git clone` line from step 3 and follow
-[Server hosting](self-hosting.md). This path doesn't
-need uv, Node.js, `./setup.sh` or `./start.sh`: Docker runs everything.
+[Server hosting](self-hosting.md). The server doesn't need uv, Node.js, `./setup.sh` or `./start.sh`: Docker runs it.
+
+Docker runs only the server: it does **not** install the `leocode` command, so typing `leocode` gives "not
+recognized" (PowerShell) or "command not found" (Ubuntu) until you install it. To use it in PowerShell, follow
+[Prefer `leocode` in PowerShell?](#prefer-leocode-in-powershell) above: install uv and Git for Windows, run the
+`uv tool install` line, then `uv tool update-shell` and open a new PowerShell window. To use it in Ubuntu, install
+[uv](https://docs.astral.sh/uv/getting-started/installation/) there and run the same `uv tool install` line. Either
+way it signs in to `http://localhost:8000`, the address Compose publishes; for a server elsewhere, use
+`leocode login --server <its URL>`.
 
 ## Troubleshooting
 
