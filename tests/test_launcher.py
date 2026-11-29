@@ -1,5 +1,6 @@
 """Check the personal launcher's shell helpers against real local listeners."""
 import json
+import re
 import socket
 import subprocess
 import threading
@@ -141,3 +142,49 @@ def test_browser_answers_rejects_nothing_listening():
 
 def test_browser_installed_needs_playwright_mcp(tmp_path):
     assert subprocess.run(['bash', '-c', f'source "{LIB}" && browser_installed "{tmp_path}"']).returncode != 0
+
+
+def random_hex(tmp_path, tools, size=32):
+    """Run random_hex SIZE with only `tools` (name -> path, or a script body) on PATH, as on a system without openssl."""
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir(exist_ok=True)
+    for name, target in tools.items():
+        if target.startswith('#!'):
+            (bin_dir / name).write_text(target)
+            (bin_dir / name).chmod(0o755)
+        else:
+            (bin_dir / name).symlink_to(target)
+    bash = subprocess.run(['bash', '-c', 'command -v bash'], capture_output=True, text=True).stdout.strip()
+    return subprocess.run([bash, '-c', f'set -euo pipefail; source "{LIB}"; random_hex {size}'], capture_output=True, text=True,
+                          env={'PATH': str(bin_dir)})
+
+
+def which(name):
+    return subprocess.run(['bash', '-c', f'command -v {name}'], capture_output=True, text=True).stdout.strip()
+
+
+def test_random_hex_uses_openssl():
+    out = subprocess.run(['bash', '-c', f'source "{LIB}" && random_hex 32 && random_hex 24'], capture_output=True, text=True)
+    first, second = out.stdout.split()
+    assert out.returncode == 0 and re.fullmatch('[0-9a-f]{64}', first) and re.fullmatch('[0-9a-f]{48}', second)
+
+
+def test_random_hex_without_openssl_reads_urandom(tmp_path):
+    out = random_hex(tmp_path, {'od': which('od'), 'tr': which('tr')})
+    assert out.returncode == 0 and re.fullmatch('[0-9a-f]{64}\n', out.stdout), out
+
+
+def test_random_hex_ignores_a_broken_openssl(tmp_path):
+    out = random_hex(tmp_path, {'openssl': '#!/bin/sh\necho not-hex\n', 'od': which('od'), 'tr': which('tr')}, size=24)
+    assert out.returncode == 0 and re.fullmatch('[0-9a-f]{48}\n', out.stdout), out
+
+
+def test_random_hex_fails_without_any_source(tmp_path):
+    out = random_hex(tmp_path, {})
+    assert out.returncode != 0 and out.stdout == ''
+
+
+def test_start_sh_never_calls_openssl_directly():
+    """A missing openssl must not stop the launcher under set -e: secrets come from random_hex, which has a fallback."""
+    start = (ROOT / 'start.sh').read_text()
+    assert 'openssl' not in start and start.count('random_hex') >= 2

@@ -76,16 +76,20 @@ else
     fi
     if searxng_installed; then SEARXNG_DIR="$SEARXNG_RUNTIME"; bundled=1; else SEARXNG_DIR="$LEO_DATA_DIR/searxng"; fi
   fi
-  if [ -x "$SEARXNG_DIR/venv/bin/python" ]; then
+  searxng_secret="${SEARXNG_SECRET:-}"
+  if [ -z "$searxng_secret" ]; then searxng_secret="$(random_hex 24)" || searxng_secret=""; fi
+  if [ ! -x "$SEARXNG_DIR/venv/bin/python" ]; then
+    echo "Web search: off (SearXNG is not installed; run deploy/searxng/install.sh)"
+  elif [ -z "$searxng_secret" ]; then
+    echo "Web search: off (could not create a secret)"
+  else
     echo "Web search: starting SearXNG on port $LEO_SEARCH_PORT (log: $SEARXNG_DIR/searxng.log)"
-    SEARXNG_SETTINGS_PATH="$PWD/deploy/searxng/settings.yml" SEARXNG_SECRET="${SEARXNG_SECRET:-$(openssl rand -hex 24)}" \
+    SEARXNG_SETTINGS_PATH="$PWD/deploy/searxng/settings.yml" SEARXNG_SECRET="$searxng_secret" \
       SEARXNG_PORT="$LEO_SEARCH_PORT" SEARXNG_BIND_ADDRESS=127.0.0.1 \
       PYTHONPATH="$SEARXNG_DIR/src" "$SEARXNG_DIR/venv/bin/python" -m searx.webapp >"$SEARXNG_DIR/searxng.log" 2>&1 &
     searxng=$!
     # Only the bundled, completely installed SearXNG becomes the default; a custom one is started but not assumed.
     if [ -n "$bundled" ]; then export LEO_DEFAULT_SEARCH_URL="http://127.0.0.1:$LEO_SEARCH_PORT"; fi
-  else
-    echo "Web search: off (SearXNG is not installed; run deploy/searxng/install.sh)"
   fi
 fi
 
@@ -95,9 +99,11 @@ fi
 unset LEO_BROWSER_URL
 if [ "${LEO_BROWSER:-1}" = "0" ]; then
   echo "Agent browser: off (LEO_BROWSER=0)"
-elif [ "$LEO_BROWSER_PORT" = "$LEO_BROWSER_PROXY_PORT" ] || [ "$LEO_BROWSER_PORT" = "$LEO_PORT" ] \
-  || [ "$LEO_BROWSER_PROXY_PORT" = "$LEO_PORT" ]; then
-  echo "Agent browser: off (LEO_BROWSER_PORT, LEO_BROWSER_PROXY_PORT and LEO_PORT must all differ)"
+elif [ "$(printf '%s\n' "$LEO_PORT" "$LEO_SEARCH_PORT" "$LEO_BROWSER_PORT" "$LEO_BROWSER_PROXY_PORT" | sort -u | wc -l)" -ne 4 ]; then
+  # Web search may be off (LEO_SEARCH=0) but still holds its default port here; set LEO_SEARCH_PORT to free it.
+  echo "Agent browser: off (LEO_BROWSER_PORT, LEO_BROWSER_PROXY_PORT, LEO_SEARCH_PORT and LEO_PORT must all differ)"
+elif ! browser_secret="$(random_hex 32)"; then
+  echo "Agent browser: off (could not create a secret)"
 else
   if ! browser_installed deploy/browser && [ -z "$ran_setup" ]; then
     deploy/browser/install.sh
@@ -115,9 +121,9 @@ else
     LEO_EGRESS_ALLOW='*' LEO_EGRESS_HOST=127.0.0.1 LEO_EGRESS_PORT="$LEO_BROWSER_PROXY_PORT" \
       uv run --frozen python -m backend.egress >"$LEO_DATA_DIR/browser-proxy.log" 2>&1 &
     egress_proxy=$!
-    # A new secret each launch, in the endpoint's address: only L.E.O. can use the browser. It travels in environment
-    # variables, never on a command line (which every user of this computer can read) or in a log.
-    browser_secret="$(openssl rand -hex 32)"
+    # A new secret each launch (browser_secret, made above), in the endpoint's address: only L.E.O. can use the browser.
+    # It travels in environment variables, never on a command line (which every user of this computer can read) or in a
+    # log, and the app never stores or shows it (Settings shows the address as http://127.0.0.1:<port>/…/mcp).
     browser_url="http://127.0.0.1:$LEO_BROWSER_PORT/$browser_secret/mcp"
     LEO_BROWSER_SECRET="$browser_secret" deploy/browser/run.sh "$LEO_BROWSER_PORT" "$LEO_BROWSER_PROXY_PORT" \
       "$LEO_DATA_DIR/browser" >"$BROWSER_LOG" 2>&1 &

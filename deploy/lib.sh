@@ -39,3 +39,15 @@ browser_answers() {
   fi
   [ "$code" = "200" ] && [[ "$out" =~ \"serverInfo\"[[:space:]]*: ]]
 }
+
+# random_hex BYTES: print BYTES random bytes as 2*BYTES lowercase hex characters, from openssl or else /dev/urandom.
+# Fails, printing nothing, when neither gives a well-formed result, so the caller can go on without what needed it.
+random_hex() {
+  local out=""
+  out="$(openssl rand -hex "$1" 2>/dev/null)" || out=""
+  if ! [[ "$out" =~ ^[0-9a-f]+$ ]] || [ "${#out}" -ne $(($1 * 2)) ]; then
+    out="$(od -An -tx1 -N"$1" /dev/urandom 2>/dev/null | tr -dc '0-9a-f')" || out=""
+  fi
+  [[ "$out" =~ ^[0-9a-f]+$ ]] && [ "${#out}" -eq $(($1 * 2)) ] || return 1
+  printf '%s\n' "$out"
+}
