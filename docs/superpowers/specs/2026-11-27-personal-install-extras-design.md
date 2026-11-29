@@ -21,7 +21,8 @@ SearXNG install plus typing its address into Settings, and connectors need a URL
   syncs nothing). The existing OAuth login code stays for server hosting; personal installs never show it.
 - Searching Google by driving a browser, or anything that works around CAPTCHAs or bot detection.
 - Native Windows (still WSL2), the Docker Compose deployment (it already has SearXNG; the bundled browser is
-  personal-install only for now), and installing Node.js automatically.
+  personal-install only for now), and installing Node.js automatically. *As built (later):* see "Docker" under
+  Design: search is on by default in Compose and the browser is opt-in there.
 - Supervising SearXNG or the browser the way local routers are supervised; `start.sh` starts and stops them.
 
 ## Anti-goals (would make this a failure even if it works)
@@ -155,6 +156,33 @@ SearXNG install plus typing its address into Settings, and connectors need a URL
   Settings → Connectors shows it as "Suggested" with an **Add** button that calls the existing add endpoint and, for
   sign-in services, goes straight to the existing sign-in.
 - The catalog works on Docker-hosted servers too (all entries are public HTTPS).
+
+### 4. Docker (as built, 29 November 2026)
+
+- *Search:* `compose.yaml` gives the API and worker `LEO_DEFAULT_SEARCH_URL=http://searxng:8080`, so web search works
+  with no setting, and pins the image to `searxng/searxng:2026.11.26-b5605b8f2@sha256:462d8dbe…` (the commit
+  `deploy/searxng/install.sh` installs).
+- *Browser, opt-in:* a second file, `compose.browser.yaml`, enabled with `COMPOSE_FILE=compose.yaml:compose.browser.yaml`
+  and `LEO_BROWSER_SECRET` in `.env`; with the file and no secret, `${LEO_BROWSER_SECRET:?…}` stops Compose with a
+  message. Without the file nothing changes and `LEO_BROWSER_URL` is unset, so the Browser connector stays hidden.
+  - `browser` (Dockerfile stage `browser`: `node:24-slim`, `npm ci --ignore-scripts` from the lockfile, the lockfile's
+    `playwright install --with-deps chromium --only-shell`, user `node`) runs `run.sh 8931 http://browser-egress:3128
+    /state/browser`, so it gets the same state wiping and `PLAYWRIGHT_*` scrubbing as `./start.sh`. It is only on the
+    internal network `browser`, read-only, with `/state` and `/tmp` on tmpfs, `cap_drop: ALL`, no-new-privileges,
+    `LEO_BROWSER_MEMORY` (2g) / `LEO_BROWSER_CPUS` (2) limits and no host ports.
+  - `browser-egress` is the app image running `backend.egress` with `LEO_EGRESS_ALLOW='*'` on `0.0.0.0:3128`, on the
+    browser and default networks. Its existing public-address check refuses Docker's networks, `host.docker.internal`
+    (Docker Desktop: a ULA / 192.168.65.x; Linux: the 172.17.0.1 gateway), other containers and metadata addresses.
+  - api and worker join the browser network and get `LEO_BROWSER_URL=http://browser:8931/<secret>/mcp`. There the
+    secret keeps browser-egress (and anything that reaches it) from driving the browser.
+  - `server.js` options, unused by `./start.sh`: `LEO_BROWSER_BIND` (default `127.0.0.1`), `LEO_BROWSER_ALLOWED_HOSTS`
+    (extra `Host` headers, default none) and a proxy given as `http://HOST:PORT` instead of a port. With an address,
+    Chromium also gets `--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE HOST`, so it resolves no name but the proxy's;
+    the internal network has no outside DNS either.
+  - Known gap, as on 1:1-NAT clouds: services reachable at the server's own public IP stay reachable. The browser
+    browses from the server's IP for every user.
+  - Tests: `tests/test_compose_config.py` (`docker compose config`, no daemon needed), `tests/test_browser_server.py`
+    (server.js options, no Chromium), and the opt-in live `LEO_DOCKER_BROWSER_TEST=1 tests/test_browser_docker.py`.
 
 ## Decided by the owner
 

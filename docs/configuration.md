@@ -125,8 +125,8 @@ that built-in search and says so under the field; **Test search** checks it. `LE
 the start. If a SearXNG already answers on the port, `./start.sh` uses it instead of starting its own.
 
 **Your own SearXNG:** enter its address in **Settings → Web search**; a saved address always wins over the built-in
-one. It needs JSON output enabled, as in `deploy/searxng/settings.yml`. With Docker, Compose runs SearXNG for you; use
-`http://searxng:8080`.
+one. It needs JSON output enabled, as in `deploy/searxng/settings.yml`. With Docker, Compose runs SearXNG for you and
+L.E.O. uses it (`http://searxng:8080`) with no setting.
 
 </details>
 
@@ -228,8 +228,21 @@ uv run python -m backend.worker      # in another terminal, after the API has cr
 
 Both must use the same database and encryption key. Compose runs the API, the worker, PostgreSQL, SearXNG, `sandboxd`,
 and the egress proxy, with ports bound to loopback (8000 for L.E.O., 8888 for SearXNG, 1455 for the ChatGPT sign-in
-redirect). In **Settings → Web search** use `http://searxng:8080`, and reach host Ollama at
-`http://host.docker.internal:11434/v1`. Every setting is documented in [`.env.example`](../.env.example).
+redirect). Web search is on with no setting: the API and worker get `LEO_DEFAULT_SEARCH_URL=http://searxng:8080`.
+Reach host Ollama at `http://host.docker.internal:11434/v1`. Every setting is documented in
+[`.env.example`](../.env.example).
+
+The agent browser is optional in Compose ([server guide](self-hosting.md#agent-browser-in-docker-optional)):
+
+| Variable (in `.env`) | Default | Meaning |
+| --- | --- | --- |
+| `COMPOSE_FILE` | `compose.yaml` | `compose.yaml:compose.browser.yaml` adds the `browser` and `browser-egress` services. |
+| `LEO_BROWSER_SECRET` | none | Required with the browser file: the secret path of its MCP endpoint (`openssl rand -hex 32`). |
+| `LEO_BROWSER_MEMORY` | `2g` | Memory limit of the `browser` container. |
+| `LEO_BROWSER_CPUS` | `2` | CPU limit of the `browser` container. |
+
+Compose sets `LEO_BROWSER_URL=http://browser:8931/<secret>/mcp` for the API and worker; Settings and `leocode` show it as
+`http://browser:8931/…/mcp`.
 
 </details>
 
@@ -290,7 +303,8 @@ copied into L.E.O. Setup needs `git`, and `uv` provides its Python 3.12. Its log
 paths are refused. The secret lives only in the launcher's and the app's environment, never in the database, a log,
 or a command line. `LEO_PORT`, `LEO_SEARCH_PORT`, `LEO_BROWSER_PORT` and `LEO_BROWSER_PROXY_PORT` must all differ,
 or the browser stays off. Its working files are in `<workspace>/browser/` (owner-only, emptied at each start) and its logs
-are `<workspace>/browser.log` and `<workspace>/browser-proxy.log`. Docker Compose does not include the browser.
+are `<workspace>/browser.log` and `<workspace>/browser-proxy.log`. Docker Compose runs it only when you add
+`compose.browser.yaml` (see above).
 
 All of the browser's traffic, including requests for `localhost`, goes through a copy of L.E.O.'s egress proxy started
 with `LEO_EGRESS_ALLOW='*'` and `LEO_EGRESS_HOST=127.0.0.1`: any host and port, but public addresses only, checked on
