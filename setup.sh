@@ -5,15 +5,17 @@ cd "$(dirname "$0")"
 source deploy/lib.sh
 use_local_tools "$PWD"
 
-for tool in uv node npm; do
-  if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "Missing $tool. Run ./install.sh: it detects your system and installs uv and Node.js 24 for L.E.O." >&2
-    echo "Or install them yourself: https://nodejs.org/  https://docs.astral.sh/uv/getting-started/installation/" >&2
-    exit 1
+if ! tools_ready; then
+  # install.sh downloads uv and Node.js 24 into .tools/ for this checkout only, then runs this script again.
+  # LEO_INSTALLING is set when install.sh is the caller: then the tools should be here, and asking again would loop.
+  if [ -z "${LEO_INSTALLING:-}" ]; then
+    echo "uv or a recent enough Node.js is missing; installing them for L.E.O. (./install.sh)…"
+    exec ./install.sh --no-start
   fi
-done
-# Keep in step with NODE_MIN in install.sh.
-node -e 'const [a,b,c]=process.versions.node.split(".").map(Number); if(a<22 || a===22 && (b<23 || b===23 && c<4)){console.error("L.E.O. requires Node.js 22.23.4 or newer. Run ./install.sh to add Node.js 24 for L.E.O. only.");process.exit(1)}'
+  echo "L.E.O. needs uv and Node.js 22.23.4 or newer (Node.js 24 LTS recommended), and could not find them." >&2
+  echo "Install them yourself: https://nodejs.org/  https://docs.astral.sh/uv/getting-started/installation/" >&2
+  exit 1
+fi
 
 echo "Installing L.E.O. and the CLI…"
 uv sync --frozen

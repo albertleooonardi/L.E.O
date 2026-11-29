@@ -33,9 +33,10 @@ if port_busy "$LEO_PORT"; then
 fi
 
 ran_setup=""
-if [ ! -d .venv ] || [ ! -d frontend/node_modules ] || { [ "$LEO_LOCAL_ROUTER" != "0" ] && [ ! -f deploy/local-router/node_modules/9router/app/server.js ]; }; then
+if ! tools_ready || [ ! -d .venv ] || [ ! -d frontend/node_modules ] || { [ "$LEO_LOCAL_ROUTER" != "0" ] && [ ! -f deploy/local-router/node_modules/9router/app/server.js ]; }; then
   ./setup.sh
   ran_setup=1  # setup.sh already tried the SearXNG install.
+  use_local_tools "$PWD"  # setup.sh may have just downloaded uv and Node.js into .tools/.
 else
   uv sync --frozen
 fi

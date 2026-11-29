@@ -265,7 +265,9 @@ ensure_runtimes() {
     fi
     install_node
     use_local_tools
-    node_ok || die "Node.js does not run after the install."
+    if ! node_ok; then
+      die "Node.js does not run after the install. It says: $(node --version 2>&1 || true)"
+    fi
   fi
 }
 
@@ -364,7 +366,7 @@ main() {
   trap 'rm -rf "$TMP"' EXIT
 
   ensure_runtimes
-  "$ROOT/setup.sh"
+  LEO_INSTALLING=1 "$ROOT/setup.sh"  # So setup.sh does not hand back to this script.
   ensure_browser_libraries
   ensure_cli_on_path
   print_summary

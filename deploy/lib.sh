@@ -10,6 +10,13 @@ use_local_tools() {
   export PATH
 }
 
+# tools_ready: succeed when uv, node and npm are on PATH and Node.js is 22.23.4 or newer (NODE_MIN in install.sh).
+tools_ready() {
+  command -v uv >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 || return 1
+  node -e 'const [a,b,c]=process.versions.node.split(".").map(Number); process.exit(a>22 || a===22 && (b>23 || b===23 && c>=4) ? 0 : 1)' \
+    2>/dev/null
+}
+
 # searxng_answers PORT: succeed only if SearXNG's /config answers on 127.0.0.1:PORT within 2 s. It reads the
 # config rather than searching, because a live search waits on remote engines and can outlast the timeout.
 searxng_answers() {

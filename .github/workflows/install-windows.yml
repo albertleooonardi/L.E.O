@@ -63,6 +63,7 @@ jobs:
           } else {
             'wsl.exe is not on this runner; install.ps1 then installs WSL'
           }
+          exit 0  # wsl.exe leaves a non-zero exit code when there is no distribution; that is the expected case here.
 
   wsl1-install:
     runs-on: windows-latest

@@ -274,3 +274,13 @@ def test_use_local_tools_without_tools_keeps_path(tmp_path):
     out = subprocess.run(['bash', '-c', f'set -euo pipefail; source "{LIB}"; PATH=/usr/bin; use_local_tools "{tmp_path}"; echo "$PATH"'],
                          capture_output=True, text=True)
     assert out.returncode == 0 and out.stdout.strip() == '/usr/bin', out
+
+
+def test_setup_without_tools_called_by_install_stops_instead_of_looping():
+    """install.sh sets LEO_INSTALLING when it runs setup.sh: if the tools are still missing then, setup.sh must fail
+    with a message, not hand back to install.sh again."""
+    if (ROOT / '.tools').exists():
+        pytest.skip('this checkout has downloaded tools in .tools/')
+    out = subprocess.run(['bash', str(ROOT / 'setup.sh')], capture_output=True, text=True,
+                         env={'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LEO_INSTALLING': '1'})
+    assert out.returncode == 1 and 'needs uv and Node.js' in out.stderr, out
