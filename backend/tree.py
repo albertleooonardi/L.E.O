@@ -21,6 +21,7 @@ from .orchestrator import BudgetExceeded
 from .router import TIERS
 
 MAX_AGENTS = 12  # Children in one run, not counting the root or retries.
+MAX_BATCH = 6  # Subtasks in one delegate call.
 MAX_ATTEMPTS = 3
 MAX_REMINDERS = 2  # Replies to a parent that tries to finish with unreviewed children, before the run carries on without.
 # Requests a tree needs: a child costs at least a few, and a review more. Below these, there is no room for one.
@@ -30,6 +31,12 @@ ROOT_RETRY_SECONDS = 35  # A model that timed out cools down for 30 seconds; try
 EVIDENCE_CHARS = 4000
 EVIDENCE_CUT = "… (evidence cut; read the files to check more)"
 PRIVATE = {"files", "commands", "collisions", "reviews", "nudges"}  # A node's working notes, not for the display.
+
+
+def batch_node_id(call_id, task_id):
+    """A child's node ID, the same every time the call is run again: the single form by its call, a batch task by call and task."""
+    key = call_id if task_id is None else f"{call_id}:{task_id}"
+    return "sub-" + hashlib.sha1(key.encode()).hexdigest()[:8]
 
 
 class TreeRun(AgentRun):
@@ -243,14 +250,20 @@ class TreeRun(AgentRun):
         skills = [s["id"] for s in self.skills] or ["general"]
         catalog = "; ".join(f"{s['id']}: {s.get('description', '')}" for s in self.skills)
         kinds = ["worker", "manager"] if node["kind"] == "root" and len(self.levels()) == 3 else ["worker"]
-        return schema("delegate", f"Give a self-contained subtask to a child agent on a weaker model, and get back its report. Several calls in one turn "
-                                  f"run in parallel. Skills: {catalog}",
-                      {"agent": {"type": "string", "enum": skills, "description": "The skill the subtask needs"}, "task": STRING,
-                       "kind": {"type": "string", "enum": kinds, "description": "worker: does the subtask itself. manager: splits it further and reviews "
-                                                                                "its own workers; only for a subtask too large for one worker."},
-                       "size": {"type": "string", "enum": ["small", "normal"], "description": "small: simple, clear work for the cheapest model. normal: work that "
-                                                                                              "needs some judgment."}},
-                      ["agent", "task"])
+        item = {"type": "object", "properties": {
+            "id": {"type": "string", "description": "A short name for this subtask, unique in this call"},
+            "agent": {"type": "string", "enum": skills, "description": "The skill the subtask needs"}, "task": STRING,
+            "kind": {"type": "string", "enum": kinds, "description": "worker: does the subtask itself. manager: splits it further and reviews "
+                                                                     "its own workers; only for a subtask too large for one worker."},
+            "size": {"type": "string", "enum": ["small", "normal"], "description": "small: simple, clear work for the cheapest model. normal: work that "
+                                                                                   "needs some judgment."},
+            "after": {"type": "array", "items": {"type": "string"}, "description": "IDs of earlier subtasks in this call whose results this one needs; "
+                                                                                    "it starts when they have reported"}},
+            "required": ["id", "agent", "task"]}
+        return schema("delegate", f"Give subtasks to child agents on weaker models, and get back their reports. Put every piece of a split in one call: "
+                                  f"pieces run at the same time, except that a piece waits for the pieces named in its after. Up to {MAX_BATCH} per call. "
+                                  f"Skills: {catalog}",
+                      {"tasks": {"type": "array", "items": item, "minItems": 1, "maxItems": MAX_BATCH}}, ["tasks"])
 
     # -- prompts ----------------------------------------------------------
 
@@ -258,7 +271,7 @@ class TreeRun(AgentRun):
         return """- Give each child a self-contained subtask: what to do, which files, and how to verify it. Children see nothing else.
 - Never give two children the same files; children running at once share this folder.
 - You cannot edit files or run commands: read to understand, delegate the changes.
-- Several delegate calls in one turn run in parallel, and each costs model calls, so split only as far as the work needs.
+- Split in one delegate call: list every piece in tasks. Pieces run at the same time; give a piece after=[ids] when it needs another piece's result. Each child costs model calls, so split only as far as the work needs.
 - Every child's work comes back to you with evidence of what it really did. Review each one with review_work, and accept it only on the evidence. If you want a check run, ask for it in your feedback."""
 
     def quota_line(self):
@@ -361,32 +374,103 @@ How to work:
             return f"{agent} has no attempts left, so this subtask counts as failed. Carry on without it, and report it as not done."
         return self.reported(agent, await self.run_child(agent))
 
-    async def tool_delegate(self, name, call, agent, task, kind="worker", size="normal"):
-        parent = self.tree["nodes"][name]
+    def batch_problem(self, name, tasks, legacy):
+        """Why this batch cannot start, or None. Nothing starts unless every task in it is valid."""
+        if not isinstance(tasks, list) or not 1 <= len(tasks) <= MAX_BATCH:
+            return f"Error: tasks must be a list of 1 to {MAX_BATCH} subtasks."
         skills = [s["id"] for s in self.skills]
-        if not isinstance(task, str) or not task.strip():
-            return "Error: give the child a task to do, as text."
-        if kind not in ("worker", "manager") or (kind == "manager" and (name != "main" or len(self.levels()) != 3)):
-            return f"Error: kind must be one of the kinds listed for delegate here, not {kind!r}."
-        if size not in ("small", "normal"):
-            return f"Error: size must be small or normal, not {size!r}."
-        if skills and agent not in skills:
-            return f"Error: there is no skill called {agent!r}. Use one of: {', '.join(skills)}."
-        node_id = "sub-" + hashlib.sha1(call["id"].encode()).hexdigest()[:8]
-        if node_id not in self.tree["nodes"]:
+        seen = []
+        for item in tasks:
+            if not isinstance(item, dict):
+                return "Error: each entry of tasks must be an object with id, agent, and task."
+            ident = item.get("id")
+            label = "" if legacy else f"Task {ident!r}: "
+            if not legacy and (not isinstance(ident, str) or not ident.strip() or ident in seen):
+                return f"Error: every task needs its own id; {ident!r} is missing or used twice."
+            task, kind, size, agent = item.get("task"), item.get("kind") or "worker", item.get("size") or "normal", item.get("agent")
+            if not isinstance(task, str) or not task.strip():
+                return f"Error: {label}give the child a task to do, as text."
+            if kind not in ("worker", "manager") or (kind == "manager" and (name != "main" or len(self.levels()) != 3)):
+                return f"Error: {label}kind must be one of the kinds listed for delegate here, not {kind!r}."
+            if size not in ("small", "normal"):
+                return f"Error: {label}size must be small or normal, not {size!r}."
+            if skills and agent not in skills:
+                return f"Error: {label}there is no skill called {agent!r}. Use one of: {', '.join(skills)}."
+            after = item.get("after") or []
+            if not isinstance(after, list) or any(a not in seen for a in after):
+                return f"Error: {label}after may only name tasks listed before it in this call."
+            seen.append(ident)
+        return None
+
+    async def tool_delegate(self, name, call, tasks=None, agent=None, task=None, kind="worker", size="normal"):
+        legacy = tasks is None
+        if legacy:  # The single form, which transcripts saved before batches still contain.
+            tasks = [{"id": None, "agent": agent, "task": task, "kind": kind, "size": size}]
+        problem = self.batch_problem(name, tasks, legacy)
+        if problem:
+            return problem
+        parent = self.tree["nodes"][name]
+        ids = {item["id"]: batch_node_id(call["id"], item["id"]) for item in tasks}
+        new = [item for item in tasks if ids[item["id"]] not in self.tree["nodes"]]
+        if new:
             left = self.requests_left()
-            if left is not None and left < QUOTA_FOR_A_CHILD:
+            if left is not None and left < QUOTA_FOR_A_CHILD * len(new):
                 if name != "main":
-                    return f"Error: only about {left} requests are left today, too few for another child. Report what is not done."
+                    return f"Error: only about {left} requests are left today, too few for {'another child' if len(new) == 1 else 'these children'}. Report what is not done."
                 self.tree["solo"] = True
                 self.update("main", status="working")
                 return (f"Error: only about {left} requests are left today, too few for another child. You now have bash, write_file, and edit_file, "
                         "and can no longer delegate: finish the rest yourself, and verify it by running it.")
-            if len(self.tree["nodes"]) - 1 >= MAX_AGENTS:
+            if len(self.tree["nodes"]) - 1 + len(new) > MAX_AGENTS:
                 return (f"Error: this run has reached its limit of {MAX_AGENTS} agents. Give the remaining work to the agents you have, "
                         "or report it as not done.")
-            small = size == "small" and kind == "worker"
-            self.add_node(node_id, name, kind, len(self.levels()) - 1 if small else parent["level"] + 1, task, agent)
-            self.store.event(self.o.id, "subagent", {"agent": node_id, "skill": agent, "task": clip(task, EVENT_CHARS), "status": "started"})
+            for item in new:
+                kind_, small = item.get("kind") or "worker", (item.get("size") or "normal") == "small"
+                node_id = ids[item["id"]]
+                self.add_node(node_id, name, kind_, len(self.levels()) - 1 if small and kind_ == "worker" else parent["level"] + 1, item["task"], item.get("agent"))
+                if not legacy:
+                    self.update(node_id, batch=call["id"], after=[ids[a] for a in item.get("after") or []])
+                self.store.event(self.o.id, "subagent", {"agent": node_id, "skill": item.get("agent"), "task": clip(item["task"], EVENT_CHARS), "status": "started"})
             self.o.save()
-        return self.reported(node_id, await self.run_child(node_id))
+        reports = await self.run_batch([(item, ids[item["id"]]) for item in tasks], ids)
+        return "\n\n".join(reports[node_id] for node_id in (ids[item["id"]] for item in tasks))
+
+    async def run_batch(self, order, ids):
+        """Run a batch's children: each as soon as the tasks it comes after have reported, the rest at the same time.
+        A child whose dependency failed or was skipped is skipped. Each child's report as its parent sees it, by node."""
+        reports, running, pending = {}, {}, list(order)
+
+        def settled(node_id):
+            return node_id in reports or self.tree["nodes"][node_id]["status"] in ("failed", "skipped")
+
+        try:
+            while pending or running:
+                for item, node_id in list(pending):
+                    node = self.tree["nodes"][node_id]
+                    deps = [ids[a] for a in item.get("after") or []]
+                    broken = next((d for d in deps if settled(d) and self.tree["nodes"][d]["status"] in ("failed", "skipped")), None)
+                    if node["status"] in ("failed", "skipped") or broken:
+                        if node["status"] != "failed":
+                            reason = node.get("reason") or f"it comes after {next(a for a in item['after'] if ids[a] == broken)!r}, which did not finish"
+                            self.update(node_id, status="skipped", reason=reason)
+                            reports[node_id] = f"Skipped {item['id']}: {reason}."
+                        else:
+                            reports[node_id] = f"Error: this subtask failed earlier: {node_id}."
+                        pending.remove((item, node_id))
+                    elif all(d in reports for d in deps):
+                        running[node_id] = asyncio.ensure_future(self.run_child(node_id))
+                        pending.remove((item, node_id))
+                if not running:
+                    continue
+                done, _ = await asyncio.wait(running.values(), return_when=asyncio.FIRST_COMPLETED)
+                for node_id, child in list(running.items()):
+                    if child in done:
+                        del running[node_id]
+                        reports[node_id] = self.reported(node_id, child.result())
+        except BaseException:
+            # An approval or a stop in one child pauses them all; their transcripts resume later.
+            for child in running.values():
+                child.cancel()
+            await asyncio.gather(*running.values(), return_exceptions=True)
+            raise
+        return reports

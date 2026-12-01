@@ -64,7 +64,10 @@ class Team:
         calls = []
         for index, (name, arguments) in enumerate(step):
             ident = f'call_{index}' if self.plain_ids else f'call-{next(self.ids)}'
-            if name == 'delegate' and isinstance(arguments['task'], str):
+            if name == 'delegate' and 'tasks' in arguments:
+                for item in arguments['tasks']:
+                    self.children[item['task']] = f"{ident}:{item['id']}"
+            elif name == 'delegate' and isinstance(arguments['task'], str):
                 self.children[arguments['task']] = ident
             calls.append((ident, name, {k: self.resolve(v, body) for k, v in arguments.items()}))
         return reply(calls)
@@ -78,6 +81,11 @@ class Team:
 
 def delegate(task, kind='worker', agent='coding', size='normal'):
     return ('delegate', {'agent': agent, 'task': task, 'kind': kind, 'size': size})
+
+
+def batch(*tasks):
+    """tasks: (id, task, after) with after a list of ids; kind worker, agent coding."""
+    return ('delegate', {'tasks': [{'id': i, 'agent': 'coding', 'task': t, **({'after': a} if a else {})} for i, t, a in tasks]})
 
 
 def write(path):
@@ -171,7 +179,7 @@ async def test_parents_cannot_work_and_workers_cannot_delegate(members, project)
 
 def kinds_offered(call):
     delegating = next(t for t in call['body']['tools'] if t['function']['name'] == 'delegate')
-    return delegating['function']['parameters']['properties']['kind']['enum']
+    return delegating['function']['parameters']['properties']['tasks']['items']['properties']['kind']['enum']
 
 
 async def test_manager_kind_is_only_offered_on_three_levels(members, project, tmp_path):
@@ -692,3 +700,55 @@ async def test_quota_running_out_mid_tree_stops_new_children(members, project):
     _, session = await run(account, project, team)
     refused = [r for r in results(team) if r.startswith('Error') and 'requests' in r]
     assert refused and 'second part' not in [n['task'] for n in nodes(session).values()] and (project / 'b.txt').exists()
+
+
+# -- batch delegation -------------------------------------------------------------------------------------------------
+
+async def test_a_batch_runs_independent_children_at_once(members, project):
+    # A real command gives the event loop a wait, as a real model call would; the mock models answer at once.
+    team = Team({'ROOT': [[batch(('a', 'WORK-A', None), ('b', 'WORK-B', None))], 'done'],
+                 'WORK-A': [[('bash', {'command': 'sleep 0.3'})], 'done A'], 'WORK-B': [[('bash', {'command': 'sleep 0.3'})], 'done B']})
+    _, session = await run(members(), project, team)
+    order = [c['task'] for c in team.calls]
+    first_b = next(i for i, t in enumerate(order) if 'WORK-B' in t)
+    last_a = max(i for i, t in enumerate(order) if 'WORK-A' in t)
+    assert first_b < last_a, 'B started before A finished'
+    assert {by_task(session, 'WORK-A')['status'], by_task(session, 'WORK-B')['status']} <= {'in_review', 'accepted', 'not_reviewed'}
+
+
+async def test_after_waits_for_the_named_task(members, project):
+    team = Team({'ROOT': [[batch(('a', 'WORK-A', None), ('c', 'WORK-C', ['a']))], 'done'],
+                 'WORK-A': [[write('a.txt')], 'done A'], 'WORK-C': ['done C']})
+    await run(members(), project, team)
+    order = [c['task'] for c in team.calls]
+    assert min(i for i, t in enumerate(order) if 'WORK-C' in t) > max(i for i, t in enumerate(order) if 'WORK-A' in t)
+
+
+async def test_a_failed_dependency_skips_its_dependents(members, project):
+    team = Team({'ROOT': [[batch(('a', 'WORK-A', None), ('c', 'WORK-C', ['a']))], 'done']}, fail_tasks=('WORK-A',))
+    _, session = await run(members(), project, team)
+    assert by_task(session, 'WORK-C')['status'] == 'skipped' and not team.models_of('WORK-C')
+
+
+@pytest.mark.parametrize('tasks', [
+    [('a', 'WORK-A', None), ('a', 'WORK-B', None)],              # duplicate id
+    [('a', 'WORK-A', ['b']), ('b', 'WORK-B', None)],             # after names a later id
+    [(f't{i}', f'WORK-{i}', None) for i in range(7)],             # more than 6
+])
+async def test_a_bad_batch_starts_nothing(members, project, tasks):
+    team = Team({'ROOT': [[batch(*tasks)], 'gave up']})
+    _, session = await run(members(), project, team)
+    assert list(nodes(session)) == ['main']
+    assert 'Error' in next(m['content'] for m in team.calls[-1]['body']['messages'] if m['role'] == 'tool')
+
+
+async def test_a_resumed_batch_does_not_rerun_finished_children(members, project):
+    # WORK-B writes a file and autorun is off, so B pauses for approval after A has reported.
+    team = Team({'ROOT': [[batch(('a', 'WORK-A', None), ('b', 'WORK-B', ['a']))], 'done'],
+                 'WORK-A': ['done A'], 'WORK-B': [[write('b.txt')], 'done B']})
+    sessions, session = await run(members(), project, team, autorun=False)
+    assert session.status == 'waiting'
+    calls_for_a = len(team.models_of('WORK-A'))
+    sessions.answer(session, 'once')
+    await asyncio.wait_for(session.task, 30)
+    assert len(team.models_of('WORK-A')) == calls_for_a and session.status == 'completed'
