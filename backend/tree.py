@@ -140,7 +140,17 @@ class TreeRun(AgentRun):
         return self.toolset(name, lead=name == "main")  # Running low on requests can change them.
 
     def after_step(self, name, result):
-        self.update(name, model=result.get("model"))
+        node = self.tree["nodes"][name]
+        provider = next((p for p in self.o.state["providers"] if p["model"] == result.get("model")), None)
+        tier = provider.get("tier", "standard") if provider else node["tier"]
+        changes = {"model": result.get("model")}
+        if tier != node["tier"] and not node.get("fell_back_to"):
+            # Fallback put this agent on another level's model: say so once, instead of letting the tree look as planned.
+            changes["fell_back_to"] = tier
+            label = provider["name"].split(" · ")[-1]
+            self.store.event(self.o.id, "warning", {"message": f"{name} is a {node['tier']} {node['kind']} but is running on a {tier} model ({label}): "
+                                                               f"no {node['tier']} model was available."})
+        self.update(name, **changes)
 
     def slot(self):
         return contextlib.nullcontext()  # A parent waiting for its children must not hold a worker's place.

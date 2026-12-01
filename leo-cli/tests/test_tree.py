@@ -621,7 +621,7 @@ async def test_an_account_limit_stops_every_model_on_it_at_once(members, project
     sessions, session = await run(account, project, team)
     assert session.run['output'] == 'Answered by the other one.'
     assert sum(c['model'] in free for c in team.calls) == 1, 'one refusal is enough to know'
-    warnings = [e['data']['message'] for e in sessions.store.events_of(session.run_id, 'warning')]
+    warnings = [e['data']['message'] for e in sessions.store.events_of(session.run_id, 'warning') if 'limit' in e['data']['message']]
     assert len(warnings) == 1 and '3 other models' in warnings[0] and '60 minutes' in warnings[0]
     before = len(team.calls)
     await sessions.send(session, 'ROOT again')
@@ -762,3 +762,12 @@ async def test_levels_come_from_enabled_models_even_when_one_is_cooling_down(mem
     team = Team({'ROOT': ['nothing to do']})
     _, session = await run(account, project, team)
     assert session.run['state']['agent']['tree']['levels'] == ['strong', 'standard', 'light']
+
+
+async def test_a_worker_on_another_levels_model_is_marked(members, project):
+    team = Team({'ROOT': [[delegate('WORK-A', size='small')], 'done'], 'WORK-A': [[('list_files', {})], 'done A']}, fail_models=('light-m',))
+    sessions, session = await run(members(), project, team)
+    node = by_task(session, 'WORK-A')
+    assert node['tier'] == 'light' and node['fell_back_to'] == 'standard'
+    warnings = [e['data']['message'] for e in sessions.events(session) if e['kind'] == 'warning']
+    assert sum('is a light worker but is running on a standard model' in w for w in warnings) == 1
