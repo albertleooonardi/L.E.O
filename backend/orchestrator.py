@@ -104,18 +104,21 @@ class Orchestrator:
                 "review_passed": self.state.get("review_passed"), "static_checks": self.state.get("checks", []),
                 "route": self.state.get("route")}
 
-    def candidates(self, role, skill=None, difficulty=None, tools=False, tier=None):
+    def candidates(self, role, skill=None, difficulty=None, tools=False, tier=None, available_only=True):
         """Eligible connections in the order to try them, and why the first was chosen.
 
-        With a `tier`, models of that strength come first, then stronger ones (nearest first), then weaker ones."""
+        With a `tier`, models of that strength come first, then stronger ones (nearest first), then weaker ones.
+        `available_only=False` keeps models that are cooling down or at a shared limit (they change minute to minute),
+        for questions about which models the owner has rather than which one to call now."""
         selected = self.prefs.get(f"{role}_id")
-        blocked = self.store.blocked_quotas()
+        blocked = self.store.blocked_quotas() if available_only else {}
         choices = [{"skills": [], "tier": "standard", "reasoning": False, **p} for p in self.state["providers"]
                    if p["enabled"] and (p["free"] or self.prefs["allow_paid"]) and providers.quota_group(p) not in blocked]
         # Live disabled/deleted connections are never used, even by queued snapshots.
         live = {p["id"]: p for p in self.store.list_connections(self.user_id)}
+        now = time.time() if available_only else float("inf")
         choices = self.store.with_usage([{**p, "tools": live[p["id"]].get("tools")} for p in choices
-                                         if p["id"] in live and live[p["id"]]["enabled"] and live[p["id"]]["cooldown_until"] <= time.time()])
+                                         if p["id"] in live and live[p["id"]]["enabled"] and live[p["id"]]["cooldown_until"] <= now])
         if tools:
             # Agents need native tool calling: models known not to support it are skipped, untried ones are tried last.
             choices = [p for p in choices if p.get("tools") is not False]

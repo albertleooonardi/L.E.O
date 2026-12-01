@@ -752,3 +752,13 @@ async def test_a_resumed_batch_does_not_rerun_finished_children(members, project
     sessions.answer(session, 'once')
     await asyncio.wait_for(session.task, 30)
     assert len(team.models_of('WORK-A')) == calls_for_a and session.status == 'completed'
+
+
+async def test_levels_come_from_enabled_models_even_when_one_is_cooling_down(members, project):
+    account = members()
+    store = account.store()
+    light = next(c for c in store.list_connections(account.user_id) if c['model'] == 'light-m')
+    store.cooldown(light['id'], 600)
+    team = Team({'ROOT': ['nothing to do']})
+    _, session = await run(account, project, team)
+    assert session.run['state']['agent']['tree']['levels'] == ['strong', 'standard', 'light']

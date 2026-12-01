@@ -51,7 +51,7 @@ class TreeRun(AgentRun):
     def levels(self):
         """The strengths among usable models, strongest first; fixed for the run, so a resume sees the same tree."""
         if not self.tree["levels"]:
-            usable = self.o.candidates("agent", tools=True)[0]
+            usable = self.o.candidates("agent", tools=True, available_only=False)[0]
             if self.prefs["routing"] == "free_first":  # Paid models are a backup there, not the top of the tree.
                 usable = [p for p in usable if p["free"]] or usable
             present = {p.get("tier", "standard") for p in usable}
