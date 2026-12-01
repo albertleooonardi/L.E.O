@@ -46,6 +46,8 @@ from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
+from backend.privacy import private, service
+
 from . import NAME, theme, treeview
 from .account import AccountError
 from .mentions import attach, complete
@@ -54,7 +56,7 @@ from .policy import compound
 TERMINAL = {"completed", "failed", "cancelled"}
 INTERRUPTED = "\0interrupted"  # The prompt was closed to show an approval question.
 CHOICES = {"y": "once", "s": "session", "p": "project", "n": "deny"}
-KINDS = {"mcp": "MCP tool", "git_push": "push", "install_skill": "skill install"}  # What an approval is for, in words.
+KINDS = {"mcp": "MCP tool", "git_push": "push", "install_skill": "skill install", "private": "private project"}  # What an approval is for, in words.
 ANSWERS = {"once": "yes", "session": "yes, this session", "project": "yes, always in this project", "deny": "no"}
 HELP = [
     ("Sessions", [("/new [--worktree]", "start another session (in its own git worktree with --worktree)"),
@@ -70,6 +72,7 @@ HELP = [
                             ("/login [server]", "sign in in the browser (another account or server)"),
                             ("/logout", "sign out and remove the synced models")]),
     ("Settings", [("/autorun on|off [--save]", "run edits and commands without asking (risky ones still ask)"),
+                  ("/privacy [open|private SERVICES]", "keep this project's work on services you trust"),
                   ("/theme [name]", "change the colours (dark, light, contrast, terminal, mono)")]),
     ("L.E.O", [("/help", "this list"), ("/exit", "quit (Ctrl-C twice also quits)")]),
 ]
@@ -469,6 +472,9 @@ def approval_view(approval, unicode=True):
             parts.append(Text(f"… {more} more lines", style="leo.muted"))
     elif kind == "mcp":
         parts += [Syntax(detail.get("arguments") or "{}", "json", theme=theme.code(), word_wrap=True, background_color="default")]
+    elif kind == "private":
+        parts[-1] = Text(f"Trusted services: {detail.get('trusted') or 'local models only'}", style="leo.accent")
+        parts.append(Text("Nothing was sent to any other service. To trust another one, change it with /privacy.", style="leo.muted"))
     elif detail:
         table = Table.grid(padding=(0, 2))
         table.add_column(style="leo.muted")
@@ -1254,6 +1260,39 @@ class App:
         state = "on: edits and commands run without asking; risky commands, pushes, and skill installs still ask" if words[0] == "on" \
             else "off: edits and commands ask first"
         self.say(f"Autorun {state}{' (saved for this project)' if '--save' in words else ''}.", "leo.ok")
+        if words[0] == "on" and private(self.sessions.policy.privacy):
+            self.say("This project is private: with autorun on, the agents' commands run without anyone approving them.", "leo.warn")
+
+    async def cmd_privacy(self, arguments):
+        policy = self.sessions.policy
+        words = arguments.split(None, 1)
+        in_use = sorted({service(c) for c in self.sessions.store.list_connections(self.sessions.uid) if c.get("enabled")})
+        if not words:
+            current = policy.privacy
+            trusted = ", ".join(current["trusted"]) or "local models only"
+            mode = f"private (trusted: {trusted})" if private(current) else "open: work may go to any of your models"
+            if current.get("unreadable"):
+                mode += " — .leo-cli/settings.json could not be read, so this project counts as private"
+            self.say(f"Privacy: {mode}. Services of your models: {', '.join(in_use) or 'none'}.")
+            self.say("Usage: /privacy open | /privacy private SERVICE[, SERVICE…]")
+            return
+        if words[0] == "open":
+            policy.set_privacy("open", [])
+            self.say("Privacy open: work may go to any of your models, and falls back between them.", "leo.ok")
+            return
+        if words[0] != "private":
+            self.say("Usage: /privacy open | /privacy private SERVICE[, SERVICE…]", "leo.error")
+            return
+        trusted = [s.strip() for s in (words[1] if len(words) > 1 else "").split(",") if s.strip()]
+        if not trusted:
+            self.say(f"Name at least one service to trust, for example /privacy private {in_use[0] if in_use else 'OpenRouter'}. "
+                     f"Services of your models: {', '.join(in_use) or 'none'}.", "leo.error")
+            return
+        policy.set_privacy("private", trusted)
+        self.say(f"Private: work in this project goes only to {', '.join(trusted)} (and local models). If none of them answers, "
+                 "the agent stops and asks instead of trying another service.", "leo.ok")
+        if "OpenRouter" in trusted:
+            self.say("OpenRouter passes your requests on to the host that serves each model.", "leo.muted")
 
     async def cmd_models(self, arguments):
         if arguments == "add":

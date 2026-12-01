@@ -78,6 +78,13 @@ class Policy:
         self.settings_path.parent.mkdir(parents=True, exist_ok=True)
         self.settings_path.write_text(json.dumps(settings, indent=2) + "\n")
 
+    def set_privacy(self, mode, trusted):
+        """Save this project's privacy setting, keeping everything else in its settings file."""
+        settings = self.load()
+        settings["privacy"] = {"mode": mode, "trusted": list(trusted)}
+        self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+        self.settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+
     def set_autorun(self, on, remember=False):
         self.autorun = on
         if remember:

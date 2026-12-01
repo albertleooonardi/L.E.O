@@ -331,6 +331,44 @@ async def test_autorun_new_sessions_and_unknown_commands(ui, project):
     assert await ui.command('/exit') == 'exit'
 
 
+async def test_privacy_command_saves_the_project_setting(ui, project):
+    await ui.command('/autorun on --save')
+    await ui.command('/privacy private OpenRouter, ChatGPT (Codex)')
+    saved = json.loads((project / '.leo-cli' / 'settings.json').read_text())
+    assert saved['privacy'] == {'mode': 'private', 'trusted': ['OpenRouter', 'ChatGPT (Codex)']} and saved['autorun'] is True
+    assert 'passes your requests on to the host' in text_of(ui.console), 'trusting OpenRouter says where requests really go'
+    await ui.command('/privacy open')
+    assert json.loads((project / '.leo-cli' / 'settings.json').read_text())['privacy']['mode'] == 'open'
+
+
+async def test_privacy_shows_the_mode_and_the_services_in_use(ui, project):
+    await ui.command('/privacy')
+    out = text_of(ui.console)
+    assert 'open' in out and 'local' in out
+
+
+async def test_privacy_private_without_a_service_refuses(ui, project):
+    await ui.command('/privacy private')
+    settings = project / '.leo-cli' / 'settings.json'
+    assert not settings.exists() or 'privacy' not in json.loads(settings.read_text())
+    assert 'Name at least one service' in text_of(ui.console)
+
+
+async def test_autorun_in_a_private_project_says_nobody_approves(ui, project):
+    await ui.command('/privacy private local')
+    await ui.command('/autorun on')
+    assert 'without anyone approving them' in text_of(ui.console)
+
+
+def test_the_private_question_shows_the_trusted_services():
+    from leo_cli import theme
+    console = theme.apply(Console(record=True, width=120, color_system=None))
+    console.print(approval_view({'kind': 'private', 'message': 'No trusted model answered (x). Try again?',
+                                 'detail': {'trusted': 'OpenRouter', 'reason': 'x'}}))
+    out = text_of(console)
+    assert 'Trusted services: OpenRouter' in out and '/privacy' in out
+
+
 async def test_a_skill_command_starts_a_task_and_cost_reports_it(ui, project):
     folder = project / '.leo-cli' / 'skills' / 'greet'
     folder.mkdir(parents=True)
