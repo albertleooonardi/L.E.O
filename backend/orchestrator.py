@@ -148,10 +148,12 @@ class Orchestrator:
                 gap = TIERS.get(p.get("tier", "standard"), 1) - TIERS.get(tier, 1)
                 return 0 if gap == 0 else gap if gap > 0 else len(TIERS) - gap
             broken = self.state.get("broken_models", [])  # Last resort: they refused this run's requests.
-            ordered = sorted(ordered, key=lambda p: (p["id"] in broken, strength(p), tools and p.get("tools") is not True))
-        if avoid:
-            # A model that did the work under review goes last: never removed, so a review can still happen.
-            ordered = sorted(ordered, key=lambda p: p["model"] in avoid)
+            # A model that did the work under review goes after the others of its strength, never below a weaker one:
+            # a second opinion must not cost the reviewer its level.
+            ordered = sorted(ordered, key=lambda p: (p["id"] in broken, strength(p), bool(avoid) and p["model"] in avoid,
+                                                     tools and p.get("tools") is not True))
+        elif avoid:
+            ordered = sorted(ordered, key=lambda p: p["model"] in avoid)  # Never removed, so a review can still happen.
         if self.prefs["routing"] == "free_first" and not (selected and role != "generator"):
             # Paid models are a backup: after a few free attempts, before the call limit is spent on the rest.
             free, paid = [p for p in ordered if p["free"]], [p for p in ordered if not p["free"]]

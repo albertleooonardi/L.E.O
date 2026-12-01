@@ -14,11 +14,12 @@ A workspace asks for this with `tree = True` (L.E.O.C.O.D.E does); the server's 
 import asyncio
 import contextlib
 import hashlib
+import json
 import os
 
 from .agent import EVENT_CHARS, SCHEMAS, STRING, SUB_MAX_STEPS, WORKSPACE, AgentRun, clip, schema
 from .orchestrator import BudgetExceeded
-from .privacy import service
+from .privacy import PrivateStopped, service
 from .router import TIERS
 
 MAX_AGENTS = 12  # Children in one run, not counting the root or retries.
@@ -111,6 +112,9 @@ class TreeRun(AgentRun):
         if "main" not in self.tree["nodes"]:
             levels = self.levels()
             self.add_node("main", None, "root", 0, self.o.run["prompt"])
+            if (getattr(self.sandbox, "privacy", None) or {}).get("unreadable"):
+                self.store.event(self.o.id, "warning", {"message": "This project's .leo-cli/settings.json could not be read, so it counts as private: "
+                                                                   "only local models may see the work until the file is fixed."})
             left = self.requests_left()
             if len(levels) > 1 and left is not None and left < QUOTA_FOR_A_TREE:
                 self.tree["solo"] = True
@@ -120,6 +124,8 @@ class TreeRun(AgentRun):
             try:
                 answer = await super().run()
                 break
+            except PrivateStopped:
+                raise  # The owner said no: the run stops, without the wait-and-retry below.
             except ValueError as exc:  # No model could answer the root.
                 if not self.work_done():
                     raise
@@ -131,7 +137,7 @@ class TreeRun(AgentRun):
             return None  # Paused for an approval.
         self.close_reviews("main")
         self.update("main", status="done")
-        unfinished = [node for node in self.tree["nodes"].values() if node["status"] in ("failed", "not_reviewed")]
+        unfinished = [node for node in self.tree["nodes"].values() if node["status"] in ("failed", "not_reviewed", "skipped")]
         if unfinished:
             answer += "\n\n**Not finished:**\n" + "\n".join(f"- {node['task']} ({node['status']})" for node in unfinished)
         own = [node for node in self.tree["nodes"].values() if node.get("self_reviewed")]
@@ -379,6 +385,8 @@ How to work:
                 self.update(node_id, status="planning")
                 report = await self.loop(node_id, system, node["task"], tools, "subagent", node["skill"], node["tier"], limit)
                 self.close_reviews(node_id)
+        except PrivateStopped:
+            raise  # The owner said no: that stops the whole run, not just this child.
         except ValueError as exc:  # No model left for it, or its allowance ran out: its siblings carry on.
             return self.fail(node_id, exc)
         self.update(node_id, status="in_review")
@@ -411,6 +419,7 @@ How to work:
             self.state["transcripts"][agent].append({"role": "user", "content": f"Your parent reviewed your work and sent it back:\n{feedback}"})
             self.state["steps"][agent] = 0
             # The last try goes to the next stronger model, with the same conversation.
+            node["idle_steps"], node["idle_nudged"] = 0, False  # A worker stopped for changing nothing gets a real retry.
             self.update(agent, attempt=attempt, status="retrying", tier=self.levels()[node["level"] - 1] if attempt == MAX_ATTEMPTS else node["tier"])
         elif verdict == "accept":
             return f"Accepted the work of {agent}."
@@ -447,6 +456,11 @@ How to work:
         return None
 
     async def tool_delegate(self, name, call, tasks=None, agent=None, task=None, kind="worker", size="normal"):
+        if isinstance(tasks, str):  # Some models send the list as JSON text.
+            try:
+                tasks = json.loads(tasks)
+            except ValueError:
+                return "Error: tasks must be a list of subtasks, not text that is not JSON."
         legacy = tasks is None
         if legacy:  # The single form, which transcripts saved before batches still contain.
             tasks = [{"id": None, "agent": agent, "task": task, "kind": kind, "size": size}]
@@ -458,7 +472,11 @@ How to work:
         new = [item for item in tasks if ids[item["id"]] not in self.tree["nodes"]]
         if new:
             left = self.requests_left()
-            if left is not None and left < QUOTA_FOR_A_CHILD * len(new):
+            if left is not None and QUOTA_FOR_A_CHILD <= left < QUOTA_FOR_A_CHILD * len(new):
+                room = left // QUOTA_FOR_A_CHILD  # Some children fit: ask for fewer instead of giving up on the tree.
+                return (f"Error: only about {left} requests are left today, room for about {room} "
+                        f"{'child' if room == 1 else 'children'}, not {len(new)}. Send fewer subtasks in one call.")
+            if left is not None and left < QUOTA_FOR_A_CHILD:
                 if name != "main":
                     return f"Error: only about {left} requests are left today, too few for {'another child' if len(new) == 1 else 'these children'}. Report what is not done."
                 self.tree["solo"] = True

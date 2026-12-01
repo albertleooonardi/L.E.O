@@ -186,6 +186,11 @@ def test_secrets_stay_out_of_commands():
     assert set(kept) == {'PATH', 'HOME', 'SSH_AUTH_SOCK', 'LC_ALL', 'NVM_DIR', 'DATABASE_URL', 'EDITOR'}
 
 
+def test_a_git_identity_is_not_a_secret():
+    env = {'GIT_AUTHOR_NAME': 'A', 'GIT_AUTHOR_EMAIL': 'a@x', 'GIT_COMMITTER_NAME': 'A', 'GIT_COMMITTER_EMAIL': 'a@x', 'GIT_ASKPASS_TOKEN': 't'}
+    assert set(scrubbed_environment(env)) == {'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'}
+
+
 async def test_a_command_cannot_print_a_key(tmp_path, monkeypatch):
     monkeypatch.setenv('OPENROUTER_API_KEY', 'sk-secret')
     workspace = LocalWorkspace(tmp_path)

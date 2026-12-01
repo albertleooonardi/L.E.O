@@ -16,7 +16,7 @@ import json
 from . import tools as web
 from .context import token_bound
 from .orchestrator import BudgetExceeded
-from .privacy import PrivateBlocked
+from .privacy import PrivateBlocked, PrivateStopped
 from .sandbox import MAX_FILE_BYTES, WORKSPACE, SandboxError, workspace_path
 from .schemas import GIT_REF
 
@@ -189,9 +189,10 @@ class AgentRun:
                 self.o.save()
                 return report
             tools = self.current_tools(name, tools)
-            await self.compact(name, t, tools)
+            self.private_answer(name)  # An owner who said no to trying again stops the run before any further call.
             stage = f"agent:{name}:{steps + 1}"
             try:
+                await self.compact(name, t, tools)  # A summary is a model call too: it gets the same answers below.
                 result = await self.o.call(stage, role, None, messages=t, tools=tools, skill=skill, difficulty=difficulty, stream=name == "main",
                                            **self.call_options(name))
             except BudgetExceeded as exc:
@@ -203,10 +204,8 @@ class AgentRun:
                 self.o.save()
                 continue
             except PrivateBlocked as exc:
-                if not self.try_again_privately(name, exc):
-                    raise ValueError("Stopped: no trusted model was available.") from None
+                self.ask_privately(name, exc)  # Pauses for the owner; returns only when they said to try again.
                 continue
-            self.state.get("private_pending", {}).pop(name, None)
             calls = self.unique_calls(result["tool_calls"], name, steps + 1)
             t.append({"role": "assistant", "content": result["text"], "tool_calls": calls})
             self.state["steps"][name] = steps + 1
@@ -295,6 +294,8 @@ class AgentRun:
             return "Error: the user declined this. Do not try it another way; continue without it, or explain what you need."
         try:
             return await handler(name, call, **args)
+        except PrivateStopped:
+            raise  # The owner stopped the run; it is not this tool's error to report.
         except (SandboxError, web.ToolError, ValueError, UnicodeDecodeError) as exc:
             return f"Error: {exc}"
 
@@ -474,20 +475,33 @@ When finished, reply without calling a tool, with a short report: what you did, 
             return answers[approval_id]
         raise NeedsApproval({"id": approval_id, "kind": kind, "message": message, "detail": detail})
 
-    def try_again_privately(self, name, exc):
-        """A private project's step found no trusted model: ask the owner whether to try again (True) or stop (False).
-        There is no answer that sends the work to another service; widening trust is a change to the setting."""
-        pending = self.state.setdefault("private_pending", {})
-        if name not in pending:
-            self.state["private_blocks"] = self.state.get("private_blocks", 0) + 1
-            pending[name] = f"private:{name}:{self.state['private_blocks']}"
-            self.o.save()
-        privacy = getattr(self.sandbox, "privacy", None) or {}
-        answer = self.approval(pending[name], "private", f"No trusted model answered ({exc}). Try again?",
-                               {"trusted": ", ".join(privacy.get("trusted") or []) or "local models only", "reason": str(exc)})
-        pending.pop(name, None)
+    def private_answer(self, name):
+        """Settle this agent's answered private question: no raises PrivateStopped, which ends the whole run; yes clears
+        it and returns True. None when nothing is waiting for an answer."""
+        pending = self.state.get("private_pending", {})
+        ident = pending.get(name)
+        answers = self.o.state.get("approvals", {})
+        if not ident or ident not in answers:
+            return None
+        pending.pop(name)
         self.o.save()
-        return answer
+        if not answers[ident]:
+            raise PrivateStopped()
+        return True
+
+    def ask_privately(self, name, exc):
+        """A private project's step found no trusted model: ask the owner whether to try again. Returns when they said
+        yes; pauses the run until they answer; stops it (PrivateStopped) when they said no. There is no answer that sends
+        the work to another service: widening trust is a change to the setting."""
+        if self.private_answer(name):
+            return
+        pending = self.state.setdefault("private_pending", {})
+        self.state["private_blocks"] = self.state.get("private_blocks", 0) + 1
+        pending[name] = f"private:{name}:{self.state['private_blocks']}"
+        self.o.save()
+        privacy = getattr(self.sandbox, "privacy", None) or {}
+        self.approval(pending[name], "private", f"No trusted model answered ({exc}). Try again?",
+                      {"trusted": ", ".join(privacy.get("trusted") or []) or "local models only", "reason": str(exc)})
 
     def steering(self, t):
         """Add messages the user sent while the agent worked; True if there were any."""

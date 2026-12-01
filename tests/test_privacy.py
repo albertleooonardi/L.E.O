@@ -19,3 +19,7 @@ def test_only_trusted_services_and_local_models_are_allowed():
     assert not allowed({'name': 'Google AI Studio · y', 'local': False}, private)
     assert allowed({'name': 'Ollama · z', 'local': True}, private)
     assert allowed({'name': 'Google AI Studio · y', 'local': False}, parse(None)) and allowed({'name': 'G · y', 'local': False}, None)
+
+
+def test_service_names_match_whatever_their_case():
+    assert allowed({'name': 'OpenRouter · x', 'local': False}, parse({'mode': 'private', 'trusted': ['openrouter']}))

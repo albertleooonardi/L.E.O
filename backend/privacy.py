@@ -12,6 +12,14 @@ class PrivateBlocked(ValueError):
     """No trusted model answered a private project's request; nothing was sent anywhere else."""
 
 
+class PrivateStopped(ValueError):
+    """The owner said no to trying again: the whole run stops. Code that turns a ValueError into one agent's failure
+    (a child, a tool result, the root's retry) must let this one through."""
+
+    def __init__(self):
+        super().__init__("Stopped: no trusted model was available.")
+
+
 def service(provider):
     """Where a connection sends its requests: the part of its name before " · ", or "local" for a local model."""
     if provider.get("local"):
@@ -37,4 +45,4 @@ def allowed(provider, privacy):
     """Whether a private project may send work to this connection."""
     if not private(privacy) or provider.get("local"):
         return True
-    return service(provider) in privacy.get("trusted", [])
+    return service(provider).casefold() in {name.casefold() for name in privacy.get("trusted", [])}

@@ -49,7 +49,7 @@ def find_bash():
 
 SECRET_NAME = re.compile(r"(?i)(KEY|TOKEN|SECRET|PASSW|CREDENTIAL|PRIVATE|COOKIE|SESSION|AUTH)")
 ALWAYS_KEPT = {"PATH", "HOME", "USER", "SHELL", "LANG", "TERM", "TMPDIR", "PWD", "VIRTUAL_ENV"}
-KEPT_PREFIXES = ("LC_", "NVM_", "PYENV_", "CONDA_")
+KEPT_PREFIXES = ("LC_", "NVM_", "PYENV_", "CONDA_", "GIT_AUTHOR_", "GIT_COMMITTER_")  # A git identity is not a secret.
 
 
 def scrubbed_environment(environ, allow=()):
