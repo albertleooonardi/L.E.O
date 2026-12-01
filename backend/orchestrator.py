@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from . import providers, tools
 from .context import parse_plan, parse_review, prepare_context, static_review, token_bound
+from .privacy import PrivateBlocked, allowed, private
 from .router import EFFORT, SEARCH_CUES, TIERS, call_cost, choose_mode, classify, rank, wants_review
 from .sandbox import SandboxError
 from .store import LostLease
@@ -119,6 +120,10 @@ class Orchestrator:
         now = time.time() if available_only else float("inf")
         choices = self.store.with_usage([{**p, "tools": live[p["id"]].get("tools")} for p in choices
                                          if p["id"] in live and live[p["id"]]["enabled"] and live[p["id"]]["cooldown_until"] <= now])
+        # A private project's work goes only to services its owner trusts, for every call: steps, retries, summaries.
+        privacy = getattr(self.sandbox, "privacy", None)
+        if private(privacy):
+            choices = [p for p in choices if allowed(p, privacy)]
         if tools:
             # Agents need native tool calling: models known not to support it are skipped, untried ones are tried last.
             choices = [p for p in choices if p.get("tools") is not False]
@@ -408,6 +413,15 @@ class Orchestrator:
                 self.store.event(self.id, "warning", {"message": f"{provider['name']}: {error.rstrip('.')}." + (" Trying the next eligible connection." if more else "")})
                 # Retain full reservations for failed/ambiguous requests: they may have been billed.
         blocked = self.store.blocked_quotas()
+        privacy = getattr(self.sandbox, "privacy", None)
+        if private(privacy):
+            # Fail closed: the trusted services are all there is. The agent asks the owner instead of going elsewhere.
+            if errors:
+                raise PrivateBlocked(short_errors(errors))
+            if privacy.get("unreadable"):
+                raise PrivateBlocked("this project's .leo-cli/settings.json could not be read, so it counts as private with only local models trusted")
+            raise PrivateBlocked(f"no enabled model is on a trusted service ({', '.join(privacy.get('trusted') or []) or 'local models only'})"
+                                 + (" that is not at its limit" if blocked else ""))
         if not errors and blocked:
             raise ValueError(f"All your models are at their limits; the first comes back in {wait_words(min(blocked.values()) - time.time())}.")
         raise ValueError(short_errors(errors) or "No eligible connection is available. Check enabled providers, paid usage, and rate-limit cooldowns.")

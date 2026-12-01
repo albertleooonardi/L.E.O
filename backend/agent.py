@@ -16,6 +16,7 @@ import json
 from . import tools as web
 from .context import token_bound
 from .orchestrator import BudgetExceeded
+from .privacy import PrivateBlocked
 from .sandbox import MAX_FILE_BYTES, WORKSPACE, SandboxError, workspace_path
 from .schemas import GIT_REF
 
@@ -201,6 +202,11 @@ class AgentRun:
                 self.o.state["budget_extensions"] = extensions + 1
                 self.o.save()
                 continue
+            except PrivateBlocked as exc:
+                if not self.try_again_privately(name, exc):
+                    raise ValueError("Stopped: no trusted model was available.") from None
+                continue
+            self.state.get("private_pending", {}).pop(name, None)
             calls = self.unique_calls(result["tool_calls"], name, steps + 1)
             t.append({"role": "assistant", "content": result["text"], "tool_calls": calls})
             self.state["steps"][name] = steps + 1
@@ -467,6 +473,21 @@ When finished, reply without calling a tool, with a short report: what you did, 
         if approval_id in answers:
             return answers[approval_id]
         raise NeedsApproval({"id": approval_id, "kind": kind, "message": message, "detail": detail})
+
+    def try_again_privately(self, name, exc):
+        """A private project's step found no trusted model: ask the owner whether to try again (True) or stop (False).
+        There is no answer that sends the work to another service; widening trust is a change to the setting."""
+        pending = self.state.setdefault("private_pending", {})
+        if name not in pending:
+            self.state["private_blocks"] = self.state.get("private_blocks", 0) + 1
+            pending[name] = f"private:{name}:{self.state['private_blocks']}"
+            self.o.save()
+        privacy = getattr(self.sandbox, "privacy", None) or {}
+        answer = self.approval(pending[name], "private", f"No trusted model answered ({exc}). Try again?",
+                               {"trusted": ", ".join(privacy.get("trusted") or []) or "local models only", "reason": str(exc)})
+        pending.pop(name, None)
+        self.o.save()
+        return answer
 
     def steering(self, t):
         """Add messages the user sent while the agent worked; True if there were any."""

@@ -8,6 +8,8 @@ import json
 import re
 from pathlib import Path
 
+from backend.privacy import UNREADABLE, parse
+
 GUARDED = {"write_file", "edit_file", "bash", "install_skill", "git_push"}
 RISKY = [re.compile(p) for p in (
     r"\bsudo\b",
@@ -45,6 +47,22 @@ class Policy:
         self.project_tools = list(saved.get("allow", {}).get("mcp", []))
         self.session_commands, self.session_edits, self.session_tools = [], False, []
         self.external = None  # name -> {server, tool, read_only, allowed} for MCP tools, set by the session's MCP servers.
+
+    @property
+    def privacy(self):
+        """This project's privacy setting, read fresh each time. A settings file that exists but cannot be read counts as
+        private with only local models trusted: a broken file must never quietly mean open."""
+        try:
+            text = self.settings_path.read_text()
+        except FileNotFoundError:
+            return parse(None)
+        except OSError:
+            return dict(UNREADABLE)
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return dict(UNREADABLE)
+        return parse(value.get("privacy")) if isinstance(value, dict) else dict(UNREADABLE)
 
     def load(self):
         try:

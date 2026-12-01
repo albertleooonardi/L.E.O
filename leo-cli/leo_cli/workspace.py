@@ -14,6 +14,7 @@ import stat
 import subprocess
 from pathlib import Path
 
+from backend.privacy import parse
 from backend.sandbox import SandboxError
 
 SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", ".leo-cli"}
@@ -73,6 +74,11 @@ class LocalWorkspace:
         self.place = f"the user's own computer, in the project folder {self.root}"
         self.environment = environment()
         self.policy, self.skills, self.on_write, self.mcp = policy, skills, on_write, mcp
+
+    @property
+    def privacy(self):
+        """The project's privacy setting, which the engine applies to every model request (backend/privacy.py)."""
+        return self.policy.privacy if self.policy else parse(None)
 
     def extra_tools(self):
         """The tools of the user's MCP servers, for the agent (empty until the session has started them)."""
