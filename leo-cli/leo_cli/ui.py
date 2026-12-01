@@ -67,6 +67,7 @@ HELP = [
     ("Models and account", [("/models [add]", "list your models, or add some (account sign-in or API key)"),
                             ("/sync", "fetch model changes made on the website"), ("/cost", "tokens and cost of this session"),
                             ("/usage", "calls, tokens, and cost of every model on this device"),
+                            ("/calls [all]", "which service and model saw each step of this session (all: this folder)"),
                             ("/context", "how full the agent's context window is, and with what"),
                             ("/mcp", "MCP servers: L.E.O Chat's connectors and the CLI's own"),
                             ("/login [server]", "sign in in the browser (another account or server)"),
@@ -1353,6 +1354,14 @@ class App:
         self.console.print(usage_view(self.sessions.store, self.sessions.uid, current.id if current else None,
                                       [c["id"] for c in self.sessions.history()], self.g,
                                       tree=tree_panel(current.run if current else None, self.sessions.store, self.g, self.console.width, always=True)))
+
+    async def cmd_calls(self, arguments):
+        from .panels import calls_view
+        current = self.sessions.current
+        ids = [c["id"] for c in self.sessions.history()] if arguments.strip() == "all" else [current.id] if current and current.id else []
+        store, uid = self.sessions.store, self.sessions.uid
+        local = {c["name"] for c in store.list_connections(uid) if c.get("local")}
+        self.console.print(calls_view(store.calls_of(ids, uid), self.g, local))
 
     async def cmd_tree(self, arguments):
         current = self.sessions.current

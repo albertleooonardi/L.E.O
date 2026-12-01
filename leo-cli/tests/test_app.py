@@ -360,6 +360,18 @@ async def test_autorun_in_a_private_project_says_nobody_approves(ui, project):
     assert 'without anyone approving them' in text_of(ui.console)
 
 
+async def test_calls_lists_every_call_with_its_service(ui, project):
+    ui.sessions.policy.set_autorun(True)
+    await ui.submit('Create hello.txt')
+    session = ui.sessions.current
+    await session.task
+    await ui.command('/calls')
+    out = text_of(ui.console)
+    assert 'root' in out and 'local' in out and 'ok' in out
+    await ui.command('/calls all')
+    assert text_of(ui.console).count('root') >= 2
+
+
 def test_the_private_question_shows_the_trusted_services():
     from leo_cli import theme
     console = theme.apply(Console(record=True, width=120, color_system=None))

@@ -12,8 +12,9 @@ from rich.text import Text
 
 from backend.agent import COMPACT_AT, SCHEMAS
 from backend.context import token_bound
+from backend.privacy import service
 
-from .treeview import money, tokens
+from .treeview import money, short_model, tokens
 
 
 def ago(stamp):
@@ -42,6 +43,31 @@ def summary(total):
     used = (total.get("input_tokens") or 0) + (total.get("output_tokens") or 0)
     return (f"{total.get('calls', 0)} calls · {'~' if total.get('estimated') else ''}{tokens(used)} tokens "
             f"({tokens(total.get('input_tokens'))} in, {tokens(total.get('output_tokens'))} out) · {money(total.get('cost'))}")
+
+
+def calls_view(rows, g=None, local=()):
+    """Every model call, oldest first: when, which agent, which service and model saw it, and whether it worked.
+    Summaries of an agent's older steps (compaction) say whose steps they were. `local`: names of local connections."""
+    if not rows:
+        return Text("No model calls here yet. Send a task, then /calls lists which service saw each step.", style="leo.muted")
+    table = Table(box=None, padding=(0, 2), show_header=True, header_style="leo.muted")
+    for column in ("time", "agent", "service", "model", "status", "tokens"):
+        table.add_column(column, no_wrap=column != "model")
+    for row in rows:
+        parts = str(row["stage"]).split(":")
+        compact = len(parts) > 1 and parts[0] == "agent" and parts[1] == "compact"
+        if compact:
+            agent = "compaction"
+        elif parts[0] == "agent" and len(parts) > 1:
+            agent = "root" if parts[1] == "main" else parts[1]
+        else:
+            agent = parts[0]
+        ok = row["status"] == "completed"
+        status = ("ok" if ok else row["status"]) + (f" (for {'root' if parts[2] == 'main' else parts[2]})" if compact and len(parts) > 3 else "")
+        table.add_row(time.strftime("%H:%M:%S", time.localtime(row["created_at"])), agent, service({"name": row["provider"], "local": row["provider"] in local}),
+                      short_model(row["model"]), Text(status, style="leo.ok" if ok else "leo.error"),
+                      f"{tokens(row['input_tokens'])} → {tokens(row['output_tokens'])}" if ok else "")
+    return table
 
 
 def usage_view(store, uid, session_id=None, folder_ids=(), g=None, tree=None):

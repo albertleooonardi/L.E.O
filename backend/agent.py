@@ -515,7 +515,7 @@ When finished, reply without calling a tool, with a short report: what you did, 
         log = "\n\n".join(f"[{m['role']}{' → ' + ', '.join(c['name'] + json.dumps(c['arguments'])[:300] for c in m['tool_calls']) if m.get('tool_calls') else ''}]\n"
                           f"{clip(m.get('content') or '', 2500)}" for m in t[1:start])
         self.state["compactions"] += 1
-        stage = f"agent:compact:{self.state['compactions']}"
+        stage = f"agent:compact:{name}:{self.state['compactions']}"  # The ledger says whose steps were summarized.
         text = await self.o.call(stage, "generator", "WORK LOG:\n" + clip(log, int(allowance * 1.5)), skill=None, difficulty="light", output_limit=2000,
                                  system="Summarize this AI agent's work log so it can continue without it. Keep: the task's requirements, "
                                         "decisions made, files created or changed (with paths), commands that work, test results, errors still open, "
