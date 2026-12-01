@@ -22,6 +22,8 @@ from .router import TIERS
 
 MAX_AGENTS = 12  # Children in one run, not counting the root or retries.
 MAX_BATCH = 6  # Subtasks in one delegate call.
+IDLE_NUDGE = 15  # Steps without a file change before a worker is reminded to report,
+IDLE_STOP = 25  # and before it is stopped with what it has.
 MAX_ATTEMPTS = 3
 MAX_REMINDERS = 2  # Replies to a parent that tries to finish with unreviewed children, before the run carries on without.
 # Requests a tree needs: a child costs at least a few, and a review more. Below these, there is no room for one.
@@ -150,7 +152,25 @@ class TreeRun(AgentRun):
             label = provider["name"].split(" · ")[-1]
             self.store.event(self.o.id, "warning", {"message": f"{name} is a {node['tier']} {node['kind']} but is running on a {tier} model ({label}): "
                                                                f"no {node['tier']} model was available."})
+        if node["kind"] == "worker":
+            node["idle_steps"] = node.get("idle_steps", 0) + 1  # A file change resets it (record).
         self.update(name, **changes)
+
+    def early_report(self, name, t):
+        """A worker that keeps going without changing a file is reminded once, then stopped with what it has, so its
+        parent can review or retry instead of waiting for the step limit."""
+        node = self.tree["nodes"][name]
+        idle = node.get("idle_steps", 0)
+        if node["kind"] != "worker" or idle < IDLE_NUDGE:
+            return None
+        if idle >= IDLE_STOP:
+            ran = [f"Ran `{run['command']}`: {run['exit']}" for run in node["commands"][-3:]]
+            return f"(Stopped after {IDLE_STOP} steps without changing a file.)" + ("\n" + "\n".join(ran) if ran else "")
+        if not node.get("idle_nudged"):
+            node["idle_nudged"] = True
+            t.append({"role": "user", "content": f"You have run {IDLE_NUDGE} steps without changing a file. Report what you found and what is blocking you."})
+            self.o.save()
+        return None
 
     def slot(self):
         return contextlib.nullcontext()  # A parent waiting for its children must not hold a worker's place.
@@ -182,6 +202,7 @@ class TreeRun(AgentRun):
             return
         node, args = self.tree["nodes"][name], call["arguments"]
         if call["name"] in ("write_file", "edit_file"):
+            node["idle_steps"], node["idle_nudged"] = 0, False
             path = os.path.relpath(self.where(args["path"]), self.root)
             if path not in node["files"]:
                 node["files"].append(path)

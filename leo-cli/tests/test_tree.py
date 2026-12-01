@@ -531,7 +531,7 @@ async def test_a_manager_stopped_by_its_step_limit_hides_nothing(members, projec
 
 
 async def test_the_evidence_cut_keeps_the_latest_commands(members, project):
-    noisy = [[('bash', {'command': f'echo {n} {"x" * 280}'})] for n in range(30)]
+    noisy = [[('bash', {'command': f'echo {n} {"x" * 280}'})] for n in range(20)]  # Under the 25-step stop, over the evidence limit.
     team = Team({'ROOT': [[delegate('child work')], [reject('child work', 'Run the tests')], [accept('child work')], 'Done.'],
                  'child work': [*noisy, 'Wrote it.', [write('a.txt'), ('bash', {'command': 'echo FINAL TEST RUN'})], 'Tests pass.']})
     await run(members(), project, team)
@@ -771,3 +771,12 @@ async def test_a_worker_on_another_levels_model_is_marked(members, project):
     assert node['tier'] == 'light' and node['fell_back_to'] == 'standard'
     warnings = [e['data']['message'] for e in sessions.events(session) if e['kind'] == 'warning']
     assert sum('is a light worker but is running on a standard model' in w for w in warnings) == 1
+
+
+async def test_a_worker_that_changes_nothing_reports_early(members, project):
+    team = Team({'ROOT': [[delegate('WORK-A')], 'done'], 'WORK-A': [[('bash', {'command': 'echo hi'})]] * 40})
+    _, session = await run(members(), project, team)
+    assert len(team.models_of('WORK-A')) == 25
+    later = [c for c in team.calls if 'WORK-A' in c['task']][15:]
+    assert any('You have run 15 steps without changing a file' in (m.get('content') or '') for c in later for m in c['body']['messages'])
+    assert by_task(session, 'WORK-A')['status'] in ('in_review', 'accepted', 'not_reviewed')

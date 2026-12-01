@@ -182,6 +182,11 @@ class AgentRun:
                 self.state["step_limit"] = limit + more
                 self.o.save()
                 continue
+            report = self.early_report(name, t)
+            if report is not None:
+                t.append({"role": "assistant", "content": report})  # So a resumed run returns it instead of going on.
+                self.o.save()
+                return report
             tools = self.current_tools(name, tools)
             await self.compact(name, t, tools)
             stage = f"agent:{name}:{steps + 1}"
@@ -230,6 +235,10 @@ class AgentRun:
 
     def after_step(self, name, result):
         pass
+
+    def early_report(self, name, t):
+        """A report that ends this agent before its next model call, or None to go on."""
+        return None
 
     def slot(self):
         return self.gate
