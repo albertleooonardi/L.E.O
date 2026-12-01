@@ -768,7 +768,7 @@ async def test_a_worker_on_another_levels_model_is_marked(members, project):
     team = Team({'ROOT': [[delegate('WORK-A', size='small')], 'done'], 'WORK-A': [[('list_files', {})], 'done A']}, fail_models=('light-m',))
     sessions, session = await run(members(), project, team)
     node = by_task(session, 'WORK-A')
-    assert node['tier'] == 'light' and node['fell_back_to'] == 'standard'
+    assert node['tier'] == 'light' and node['fell_back_to'] == 'standard' and node['service'] == 'standard-m'
     warnings = [e['data']['message'] for e in sessions.events(session) if e['kind'] == 'warning']
     assert sum('is a light worker but is running on a standard model' in w for w in warnings) == 1
 

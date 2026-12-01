@@ -182,6 +182,24 @@ def test_a_root_alone_has_one_live_line():
     assert treeview.live({}, {}, 100, 60, G, 0) == []
 
 
+def test_markers_show_fallback_self_review_and_skips():
+    nodes = tree({**node('a', status='working'), 'fell_back_to': 'standard'},
+                 {**node('b', status='accepted'), 'self_reviewed': True},
+                 {**node('c', status='skipped'), 'after': ['a']})
+    for g in (G, glyphs(unicode=False)):
+        console = theme.apply(Console(record=True, width=120, color_system=None))
+        console.print(treeview.full(nodes, {}, g))
+        out = console.export_text()
+        assert 'on standard' in out and 'self-reviewed' in out and 'skipped' in out and 'after a' in out
+    live = '\n'.join(lines(treeview.live(nodes, {}, 100, 60, G, 0)))
+    assert 'on standard' in live and 'skipped' in live
+
+
+def test_rows_name_the_service():
+    nodes = tree({**node('a', model='openrouter/x/yonder:free'), 'service': 'OpenRouter'})
+    assert 'OpenRouter · yonder' in full_text(nodes)
+
+
 def test_the_calls_view_names_agent_service_and_status():
     from leo_cli.panels import calls_view
 

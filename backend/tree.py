@@ -18,6 +18,7 @@ import os
 
 from .agent import EVENT_CHARS, SCHEMAS, STRING, SUB_MAX_STEPS, WORKSPACE, AgentRun, clip, schema
 from .orchestrator import BudgetExceeded
+from .privacy import service
 from .router import TIERS
 
 MAX_AGENTS = 12  # Children in one run, not counting the root or retries.
@@ -151,7 +152,7 @@ class TreeRun(AgentRun):
         node = self.tree["nodes"][name]
         provider = next((p for p in self.o.state["providers"] if p["model"] == result.get("model")), None)
         tier = provider.get("tier", "standard") if provider else node["tier"]
-        changes = {"model": result.get("model")}
+        changes = {"model": result.get("model"), **({"service": service(provider)} if provider else {})}
         if result.get("model") and result["model"] not in node.setdefault("models", []):
             node["models"].append(result["model"])
         if tier != node["tier"] and not node.get("fell_back_to"):
