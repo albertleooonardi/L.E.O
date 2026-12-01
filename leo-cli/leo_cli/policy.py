@@ -78,6 +78,13 @@ class Policy:
         self.settings_path.parent.mkdir(parents=True, exist_ok=True)
         self.settings_path.write_text(json.dumps(settings, indent=2) + "\n")
 
+    @property
+    def env_allow(self):
+        """Environment variables this project lets the agent's commands keep, though named like secrets."""
+        env = self.load().get("env")
+        allow = env.get("allow") if isinstance(env, dict) else None
+        return [str(name) for name in allow] if isinstance(allow, list) else []
+
     def set_privacy(self, mode, trusted):
         """Save this project's privacy setting, keeping everything else in its settings file."""
         settings = self.load()

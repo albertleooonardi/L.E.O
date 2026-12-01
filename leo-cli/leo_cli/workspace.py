@@ -8,6 +8,7 @@ import asyncio
 import functools
 import os
 import platform
+import re
 import shutil
 import signal
 import stat
@@ -46,13 +47,33 @@ def find_bash():
                        "or set LEO_CLI_BASH to a bash.exe")
 
 
+SECRET_NAME = re.compile(r"(?i)(KEY|TOKEN|SECRET|PASSW|CREDENTIAL|PRIVATE|COOKIE|SESSION|AUTH)")
+ALWAYS_KEPT = {"PATH", "HOME", "USER", "SHELL", "LANG", "TERM", "TMPDIR", "PWD", "VIRTUAL_ENV"}
+KEPT_PREFIXES = ("LC_", "NVM_", "PYENV_", "CONDA_")
+
+
+def scrubbed_environment(environ, allow=()):
+    """The environment the agent's commands get: the user's, without anything named like a secret (API keys, tokens,
+    passwords, sessions) or L.E.O.'s own settings. What a build needs always stays; a project can keep more with
+    {"env": {"allow": [...]}} in .leo-cli/settings.json."""
+    allow = set(allow)
+    kept = {}
+    for name, value in environ.items():
+        if name in allow or name in ALWAYS_KEPT or name.startswith(KEPT_PREFIXES):
+            kept[name] = value
+        elif not name.startswith("LEO_") and not SECRET_NAME.search(name):
+            kept[name] = value
+    return kept
+
+
 def environment():
     system = {"Darwin": "macOS"}.get(platform.system(), platform.system())
     shell = (" Commands run in Git Bash: use Unix commands and forward slashes; C:\\ is /c/ there. Prefer `python` over `python3`."
              if WINDOWS else "")
     return (f"Environment: the user's own computer ({system}, {platform.machine()}), as the user, with the tools installed there.{shell} "
             "There is no sandbox: changes are real. Edits and commands may need the user's approval first; if one is declined, "
-            "continue another way or ask the user.")
+            "continue another way or ask the user. Secrets such as API keys are not in the environment of your commands; "
+            "if a command needs one, ask the user.")
 
 
 def kill_tree(pid):
@@ -114,7 +135,8 @@ class LocalWorkspace:
         # Its own session (Unix) or process group (Windows), so a timeout can stop the whole tree.
         detach = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
         process = await asyncio.create_subprocess_exec(find_bash(), "-c", command, cwd=self.resolve(cwd or "."), stdin=asyncio.subprocess.DEVNULL,
-                                                       stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, **detach)
+                                                       stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                                       env=scrubbed_environment(os.environ, self.policy.env_allow if self.policy else ()), **detach)
         output = bytearray()
 
         async def collect():  # Read as it comes, so a command that times out still shows what it printed.
