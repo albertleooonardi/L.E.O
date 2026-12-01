@@ -105,7 +105,7 @@ class Orchestrator:
                 "review_passed": self.state.get("review_passed"), "static_checks": self.state.get("checks", []),
                 "route": self.state.get("route")}
 
-    def candidates(self, role, skill=None, difficulty=None, tools=False, tier=None, available_only=True):
+    def candidates(self, role, skill=None, difficulty=None, tools=False, tier=None, available_only=True, avoid=None):
         """Eligible connections in the order to try them, and why the first was chosen.
 
         With a `tier`, models of that strength come first, then stronger ones (nearest first), then weaker ones.
@@ -149,6 +149,9 @@ class Orchestrator:
                 return 0 if gap == 0 else gap if gap > 0 else len(TIERS) - gap
             broken = self.state.get("broken_models", [])  # Last resort: they refused this run's requests.
             ordered = sorted(ordered, key=lambda p: (p["id"] in broken, strength(p), tools and p.get("tools") is not True))
+        if avoid:
+            # A model that did the work under review goes last: never removed, so a review can still happen.
+            ordered = sorted(ordered, key=lambda p: p["model"] in avoid)
         if self.prefs["routing"] == "free_first" and not (selected and role != "generator"):
             # Paid models are a backup: after a few free attempts, before the call limit is spent on the rest.
             free, paid = [p for p in ordered if p["free"]], [p for p in ordered if not p["free"]]
@@ -266,7 +269,7 @@ class Orchestrator:
         return call_id
 
     async def call(self, stage, role, prompt, history=None, system=None, output_limit=None, visible=False, skill=None, difficulty=None,
-                   messages=None, tools=None, stream=False, tier=None):
+                   messages=None, tools=None, stream=False, tier=None, avoid=None):
         """One model call with fallback across eligible connections; completed stages are reused on recovery.
 
         Agents pass a whole transcript as `messages` and tool schemas as `tools`; the result is then
@@ -275,7 +278,7 @@ class Orchestrator:
         self.check()
         if stage in self.state["completed"]:
             return self.state["completed"][stage]
-        choices, reason = self.candidates(role, skill, difficulty, bool(tools), tier)
+        choices, reason = self.candidates(role, skill, difficulty, bool(tools), tier, avoid=avoid)
         tool_bytes = len(json.dumps(tools)) // 3 if tools else 0
         # Match thinking effort to the task: simple work should not run at full effort.
         effort = EFFORT.get(difficulty or "light") if self.prefs.get("smart_routing", True) else None

@@ -780,3 +780,21 @@ async def test_a_worker_that_changes_nothing_reports_early(members, project):
     later = [c for c in team.calls if 'WORK-A' in c['task']][15:]
     assert any('You have run 15 steps without changing a file' in (m.get('content') or '') for c in later for m in c['body']['messages'])
     assert by_task(session, 'WORK-A')['status'] in ('in_review', 'accepted', 'not_reviewed')
+
+
+async def test_a_review_goes_to_another_model(members, project):
+    # Two strong models and a light one that fails: the worker falls back onto a strong model, the root's own level.
+    team = Team({'ROOT': [[delegate('WORK-A', size='small')], [('review_work', {'agent': Child('WORK-A'), 'verdict': 'accept'})], 'done'],
+                 'WORK-A': ['done A']}, fail_models=('light-m',))
+    await run(members(models=('strong-m', 'strong-n', 'light-m')), project, team)
+    worker_model = team.models_of('WORK-A')[-1]
+    review_call = [c for c in team.calls if 'ROOT' in c['task']][1]
+    assert worker_model.startswith('strong') and review_call['model'] != worker_model
+
+
+async def test_a_self_review_is_marked(members, project):
+    team = Team({'ROOT': [[delegate('WORK-A')], [('review_work', {'agent': Child('WORK-A'), 'verdict': 'accept'})], 'done'],
+                 'WORK-A': ['done A']}, fail_models=('standard-m', 'light-m'))  # only strong-m answers
+    _, session = await run(members(), project, team)
+    assert by_task(session, 'WORK-A')['self_reviewed'] is True
+    assert 'Reviewed by its own model' in session.run['output']

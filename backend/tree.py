@@ -32,7 +32,7 @@ QUOTA_FOR_A_CHILD = 5
 ROOT_RETRY_SECONDS = 35  # A model that timed out cools down for 30 seconds; try the final message once more after that.
 EVIDENCE_CHARS = 4000
 EVIDENCE_CUT = "… (evidence cut; read the files to check more)"
-PRIVATE = {"files", "commands", "collisions", "reviews", "nudges"}  # A node's working notes, not for the display.
+PRIVATE = {"files", "commands", "collisions", "reviews", "nudges", "models", "idle_steps", "idle_nudged"}  # A node's working notes, not for the display.
 
 
 def batch_node_id(call_id, task_id):
@@ -133,10 +133,16 @@ class TreeRun(AgentRun):
         unfinished = [node for node in self.tree["nodes"].values() if node["status"] in ("failed", "not_reviewed")]
         if unfinished:
             answer += "\n\n**Not finished:**\n" + "\n".join(f"- {node['task']} ({node['status']})" for node in unfinished)
+        own = [node for node in self.tree["nodes"].values() if node.get("self_reviewed")]
+        if own:
+            answer += "\n\n**Reviewed by its own model:**\n" + "\n".join(f"- {node['task']} ({node.get('model') or 'unknown model'})" for node in own)
         return answer
 
     def call_options(self, name):
-        return {"tier": self.tree["nodes"][name]["tier"]}
+        # A parent with work to judge avoids the models that did that work, so a review is a second opinion.
+        avoid = sorted({model for child in self.tree["nodes"].values() if child["parent"] == name and child["status"] == "in_review"
+                        for model in child.get("models", [])})
+        return {"tier": self.tree["nodes"][name]["tier"], **({"avoid": avoid} if avoid else {})}
 
     def current_tools(self, name, tools):
         return self.toolset(name, lead=name == "main")  # Running low on requests can change them.
@@ -146,6 +152,8 @@ class TreeRun(AgentRun):
         provider = next((p for p in self.o.state["providers"] if p["model"] == result.get("model")), None)
         tier = provider.get("tier", "standard") if provider else node["tier"]
         changes = {"model": result.get("model")}
+        if result.get("model") and result["model"] not in node.setdefault("models", []):
+            node["models"].append(result["model"])
         if tier != node["tier"] and not node.get("fell_back_to"):
             # Fallback put this agent on another level's model: say so once, instead of letting the tree look as planned.
             changes["fell_back_to"] = tier
@@ -388,6 +396,10 @@ How to work:
             if verdict == "reject" and not str(feedback).strip():
                 return "Error: say what is wrong: a reject needs feedback."
             node["reviews"].append(call["id"])
+            reviewer = self.tree["nodes"][name].get("model")
+            if reviewer and reviewer in node.get("models", []) and not node.get("self_reviewed"):
+                node["self_reviewed"] = True
+                self.store.event(self.o.id, "warning", {"message": f"The work on \"{node['task'][:80]}\" was reviewed by the same model that did it."})
             if verdict == "accept":
                 self.update(agent, status="accepted")
                 return f"Accepted the work of {agent}."
