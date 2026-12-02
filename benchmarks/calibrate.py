@@ -26,7 +26,9 @@ CALIBRATION = {"coding": ["roman", "intervals", "ipv4"], "frontend": ["website",
 
 def grade(task: dict, output: str) -> int:
     if task.get("kind") == "page":
-        return round(page_rubric(extract_page(output) or "")[0] * 100)
+        page = extract_page(output)
+        # No page (a refusal, or advice instead of a page) is 0, not the rubric's vacuous checks on "".
+        return 0 if page is None else round(page_rubric(page)[0] * 100)
     return 100 if acceptance(output, task)[0] else 0
 
 

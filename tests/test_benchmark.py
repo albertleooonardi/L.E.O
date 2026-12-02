@@ -71,6 +71,7 @@ def test_grade_scores_code_and_pages():
     assert grade(tasks['intervals'], GOOD_INTERVALS) == 100
     assert grade(tasks['intervals'], "```python\ndef merge_intervals(iv):\n    return iv\n```") == 0
     assert 50 <= grade(tasks['landing'], FULL_PAGE) <= 100
+    assert grade(tasks['website'], "Sorry, I can't.") == 0
 
 
 def canned(monkeypatch, outputs, calls):
