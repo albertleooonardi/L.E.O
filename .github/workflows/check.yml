@@ -1,0 +1,48 @@
+# Run `make check` (backend and CLI tests, frontend type check) on every push and pull request.
+#
+# Regular tests use mocks and never call model providers. The live browser and Docker tests stay off because
+# LEO_BROWSER_TEST and LEO_DOCKER_BROWSER_TEST are not set, so this workflow spends no provider quota and needs no secrets.
+name: Check
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: make check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          uv sync --frozen
+          npm ci --prefix frontend
+
+      - name: make check
+        run: make check
