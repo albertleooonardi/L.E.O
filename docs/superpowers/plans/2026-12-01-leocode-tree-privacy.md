@@ -432,7 +432,7 @@ Match `exec`'s real return shape in `test_local.py`'s existing exec tests.
 - Produces: `calls_view(rows: list[dict], g) -> Table`: columns time (`%H:%M:%S`), agent (`root` for `main`, `compaction` for compact rows with `(for <node>)` after the status), service (`backend.privacy.service({"name": row["provider"], "local": False})`), model (`short_model`), status (`ok` / `failed`), tokens.
 - `/calls` shows the current session; `/calls all` every session on this folder (`sessions.history()`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_compaction_is_counted_apart_from_agents():
@@ -450,10 +450,10 @@ async def test_calls_lists_every_call_with_its_service(ui, project):
 
 Use the `ui` fixture's existing way of sending a prompt and waiting for it (see `test_a_skill_command_starts_a_task_and_cost_reports_it`).
 
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `leo-cli/tests/ tests/test_agent.py`: PASS.
-- [ ] **Step 5: Commit**: `"Leocode: /calls shows which service saw each step"`.
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `leo-cli/tests/ tests/test_agent.py`: PASS.
+- [x] **Step 5: Commit**: `"Leocode: /calls shows which service saw each step"`.
 
 ### Task 10: Tree view markers, then one live run
 
@@ -465,11 +465,13 @@ Use the `ui` fixture's existing way of sending a prompt and waiting for it (see 
 - Consumes: node fields `fell_back_to` (Task 3), `self_reviewed` (Task 7), status `skipped` and `after` (Task 1), the node's `model`.
 - Each row shows the service before the short model name (`OpenRouter · nemotron-3-ultra`); markers: `skipped` (a finished state, word "skipped"), `↓ on <tier>` for `fell_back_to` (ASCII `on <tier>`), `self-reviewed`. A node with `after` shows `after <ids>` in the full view.
 
-- [ ] **Step 1: Write the failing tests** in `test_treeview.py`, built with the file's existing node helper:
+- [x] **Step 1: Write the failing tests** in `test_treeview.py`, built with the file's existing node helper:
   - `test_markers_show_fallback_self_review_and_skips`: three nodes with `fell_back_to='standard'`, `self_reviewed=True`, status `skipped`; the rendered text contains `on standard`, `self-reviewed`, `skipped`, in ASCII and Unicode.
   - `test_rows_name_the_service`: a node with model `openrouter/x/y` and provider name `OpenRouter · Y` shows `OpenRouter`.
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `make test`. Expected: all pass.
-- [ ] **Step 5: Commit**: `"Leocode tree view: service, fallback, self-review and skipped markers"`.
-- [ ] **Step 6: Live check** (one run, real models, check the quota first with `/usage`): in a scratch folder, `leocode`, prompt "Create add.py and sub.py with one function each and a test for each; use separate workers." Pass when `/tree` shows two workers that overlapped in time (their first and last `agent_step` events interleave), and `/calls` lists every step with its service. Then `/privacy private OpenRouter` and repeat a one-line prompt: `/calls` shows only OpenRouter. Report the result, with the `/tree` and `/calls` output, to the owner.
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `make test`. Expected: all pass.
+- [x] **Step 5: Commit**: `"Leocode tree view: service, fallback, self-review and skipped markers"`.
+- [x] **Step 6: Live check** (one run, real models, check the quota first with `/usage`): in a scratch folder, `leocode`, prompt "Create add.py and sub.py with one function each and a test for each; use separate workers." Pass when `/tree` shows two workers that overlapped in time (their first and last `agent_step` events interleave), and `/calls` lists every step with its service. Then `/privacy private OpenRouter` and repeat a one-line prompt: `/calls` shows only OpenRouter. Report the result, with the `/tree` and `/calls` output, to the owner.
+
+**Verification on 2 December 2026 (WIB).** The backend and CLI suites passed 690 tests and skipped 64 integration tests. The two live workers' `agent_step` events interleaved, and all six generated arithmetic tests passed. `/calls` logged 15 successful Codex calls in the open project and one successful OpenRouter call in the private project. The open run used Codex to preserve the OpenRouter free quota.
