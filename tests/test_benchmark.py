@@ -189,8 +189,12 @@ async def test_unavailable_isolation_fails_before_a_provider_call(store, monkeyp
     def unavailable():
         raise calibrate.IsolationUnavailable("unavailable")
 
+    async def unexpected_call(*args, **kwargs):
+        pytest.fail("provider called before isolation was available")
+
     saved = add_provider(store)
     monkeypatch.setattr(calibrate, "require_isolation", unavailable)
+    monkeypatch.setattr(calibrate, "single", unexpected_call)
     with pytest.raises(calibrate.IsolationUnavailable, match="unavailable"):
         await calibrate.measure(store, saved, store.preferences())
     assert store.get_connection(saved["id"])["score_measured"] is None
