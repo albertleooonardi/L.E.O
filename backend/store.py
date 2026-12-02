@@ -18,6 +18,9 @@ from .scoring import tier_for
 from .schemas import Preferences
 
 
+# Connection fields written only by a measurement run, never by an edit.
+MEASUREMENT_FIELDS = ("score_measured", "skill_scores", "measured_at")
+
 metadata = MetaData()
 connections = Table("connections", metadata,
     Column("id", String(36), primary_key=True), Column("user_id", String(36), index=True), Column("config", JSON, nullable=False),
@@ -544,6 +547,14 @@ class Store:
         existing = self.get_connection(connection_id, user_id, True) if connection_id else None
         if connection_id and not existing:
             raise KeyError(connection_id)
+        if existing:
+            # Only save_measurement writes a measurement; an owner's chosen score stays unless the edit says otherwise.
+            for field in MEASUREMENT_FIELDS:
+                data.pop(field, None)
+                if field in existing:
+                    data[field] = existing[field]
+            if "score_override" not in data and "score_override" in existing:
+                data["score_override"] = existing["score_override"]
         secret = existing.get("secret") if existing else None
         if key is not None:
             secret = self.cipher.encrypt(key.encode()).decode() if key else None

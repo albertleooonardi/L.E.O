@@ -660,7 +660,9 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
     @app.put("/api/connections/{connection_id}")
     def edit_connection(connection_id: str, body: Connection, user: CurrentUser = Depends(current_user)):
         uid = user.owner_id
-        return store.save_connection(body.model_dump(), connection_id, user_id=uid)
+        # An edit that doesn't mention score_override keeps the stored one; an explicit null clears it.
+        value = body.model_dump(exclude=set() if "score_override" in body.model_fields_set else {"score_override"})
+        return store.save_connection(value, connection_id, user_id=uid)
 
     @app.delete("/api/connections/{connection_id}")
     def delete_connection(connection_id: str, user: CurrentUser = Depends(current_user)):
