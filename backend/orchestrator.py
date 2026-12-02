@@ -386,8 +386,11 @@ class Orchestrator:
                 self.save(usage=self.usage(), **({"output": text} if visible else {}))
                 return result
             except (providers.ProviderError, TimeoutError) as exc:
-                self.store.update_call(call_id, status="failed", elapsed_ms=int((time.monotonic() - started) * 1000))
                 error = str(exc) or "Provider timed out"
+                # A rate or quota limit says nothing about the model's quality, so it stays out of its live score. Not
+                # `retry_after` alone: check_status gives every HTTP error a default wait, a 500 included.
+                limited = isinstance(exc, providers.ProviderError) and bool(exc.shared_seconds or "HTTP 429" in error)
+                self.store.update_call(call_id, status="limited" if limited else "failed", elapsed_ms=int((time.monotonic() - started) * 1000))
                 if isinstance(exc, providers.ProviderError) and exc.shared_seconds:
                     errors.append(f"{provider['name'].split(' · ')[0]}: the limit for this account is used up")
                     queue = self.hit_shared_limit(provider, exc, queue)
