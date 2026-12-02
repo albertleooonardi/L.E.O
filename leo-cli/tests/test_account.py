@@ -13,6 +13,7 @@ from backend.api import create_app
 from backend.auth import Auth
 from backend.config import Config
 from backend.schemas import Connection, RunInput
+from backend.scoring import effective_score, tier_for
 from backend.store import Store, calls
 from leo_cli.account import Account, AccountError, SignedOut
 
@@ -78,6 +79,37 @@ async def test_login_syncs_models_keys_and_preferences(account, server):
         assert (account.home / 'secrets.json').stat().st_mode & 0o777 == 0o600
     database = (account.home / 'leo.db').read_bytes().decode('latin-1')
     assert 'sk-or-1' not in database and 'sk-9r' not in database, 'keys are encrypted at rest; the router key never comes down'
+
+
+async def test_synced_skill_uses_server_adjustment_until_five_local_calls(account, server):
+    def record(store, run_id, status):
+        store.add_call(dict(id=str(uuid.uuid4()), run_id=run_id, stage="answer", provider="OpenRouter",
+                            model="m-free", status=status, input_tokens=0, output_tokens=0, reserved_tokens=0,
+                            reserved_cost=0, cost=0, estimated=False, created_at=time.time()))
+
+    store, uid = server["store"], server["user"]["id"]
+    source = next(c for c in store.list_connections(uid) if c["model"] == "m-free")
+    # The overall score clamps at zero. The full adjustment still applies to the skill score.
+    store.save_measurement(source["id"], 5, {"coding": 72}, 1.0)
+    run = store.create_run(RunInput(prompt="Server history", request_id=str(uuid.uuid4())), uid)
+    for _ in range(5):
+        record(store, run["id"], "failed")
+
+    await account.login("http://testserver", show=approver(server), sleep=no_wait)
+    local, local_uid = account.store(), account.user_id
+
+    def synced():
+        return next(c for c in local.with_usage(local.list_connections(local_uid), local_uid) if c["model"] == "m-free")
+
+    assert effective_score(synced()) == (0, "measured+live")
+    assert effective_score(synced(), "coding") == (57, "measured+live")
+    run = local.create_run(RunInput(prompt="Laptop history", request_id=str(uuid.uuid4())), local_uid)
+    for _ in range(4):
+        record(local, run["id"], "completed")
+    assert effective_score(synced(), "coding") == (57, "measured+live")
+    record(local, run["id"], "completed")
+    score, source = effective_score(synced(), "coding")
+    assert (score, source, tier_for(score)) == (77, "measured+live", "strong")
 
 
 async def test_chat_connectors_come_down_and_run_through_the_server(tmp_path, monkeypatch, server):

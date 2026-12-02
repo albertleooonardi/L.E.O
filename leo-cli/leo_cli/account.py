@@ -104,7 +104,7 @@ class Secrets:
 
 def strength(item):
     """The server's strength score and its source for a synced model: not connection settings, but kept with it for /models."""
-    return {k: item[k] for k in ("score", "score_source", "score_base", "score_base_source") if item.get(k) is not None}
+    return {k: item[k] for k in ("score", "score_source", "score_base", "score_base_source", "score_server_adjustment") if item.get(k) is not None}
 
 
 class Account:

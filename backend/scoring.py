@@ -63,12 +63,13 @@ def effective_score(c: dict, skill: str | None = None) -> tuple[int, str]:
         return c["score_override"], "override"
     measured_skill = (c.get("skill_scores") or {}).get(skill) if skill else None
     ok, failed = c.get("ok") or 0, c.get("failed") or 0
+    use_server_adjustment = ok + failed < LIVE_MIN_CALLS
     if measured_skill is not None:
         score, source = measured_skill, "measured"
     elif c.get("score_base") is not None:
         # Sync reports server outcomes separately. Use its snapshot until the laptop has enough
         # finished calls, then apply only laptop outcomes to the server's unadjusted score.
-        if ok + failed < LIVE_MIN_CALLS and c.get("score") is not None:
+        if use_server_adjustment and c.get("score") is not None:
             return c["score"], c.get("score_source") or "guess"
         score, source = c["score_base"], c["score_base_source"]
     elif c.get("score_measured") is not None:
@@ -79,6 +80,6 @@ def effective_score(c: dict, skill: str | None = None) -> tuple[int, str]:
         score, source = ranked, "ranking"
     else:
         score, source = GUESS.get(c.get("score_guess_tier") or c.get("tier"), GUESS["standard"]), "guess"
-    adj = live_adjustment(ok, failed)
+    adj = c.get("score_server_adjustment", 0) if use_server_adjustment else live_adjustment(ok, failed)
     score = max(SCORE_MIN, min(SCORE_MAX, score + adj))
     return score, f"{source}+live" if adj else source

@@ -34,7 +34,7 @@ from .local_router import LocalRouters
 from .providers import ProviderError, list_models
 from .router import choose_mode, classify, rank
 from .sandbox import MAX_IMPORT_BYTES, Sandbox, SandboxError, tar_to_zip, workspace_path, zip_to_tar
-from .scoring import effective_score, tier_for
+from .scoring import effective_score, live_adjustment, tier_for
 from .schemas import (AccountSignIn, AdoptModels, ApprovalInput, CliAnswer, CliDeviceStart, CliTokenInput, CliUsageInput, Connection, ConnectorInput, ConnectorUpdate, Me, ModelProviderKey, ModelSelection, PasswordChange, Preferences, RouteInput, RunInput,
                       Score, Skill, SteerInput, UserLogin, UserRegister, User, WorkspaceInput)
 from .store import Conflict, Store, TERMINAL
@@ -950,13 +950,15 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         models, relayed = [], []
         mine = store.list_connections(user.id, private=True)
         # One usage query for all models, so each score includes its live adjustment.
-        scores = {c["id"]: (c["score"], c["score_source"]) for c in scored(store.with_usage(mine, user.id))}
+        usage = store.model_usage(user.id)
         for c in mine:
             if not c["enabled"]:
                 continue
             fields = {k: v for k, v in c.items() if k not in ("secret", "has_key", "cooldown_until")}
-            fields["score"], fields["score_source"] = scores[c["id"]]
+            outcomes = usage.get(c["model"], {})
+            fields["score"], fields["score_source"] = effective_score({**c, **outcomes})
             fields["score_base"], fields["score_base_source"] = effective_score(c)
+            fields["score_server_adjustment"] = live_adjustment(outcomes.get("ok", 0), outcomes.get("failed", 0))
             if router and c["base_url"].startswith(router["url"]):
                 # Per-user 9Router: reachable from the server only, so the CLI calls it through /api/cli/relay/<id>,
                 # with its device token instead of the router key, which never leaves the server.

@@ -586,7 +586,7 @@ class Store:
                         data[field] = {} if field == "skill_scores" else None
                     if field in old:
                         data[field] = old[field]
-            for field in ("score", "score_source", "score_base", "score_base_source"):
+            for field in ("score", "score_source", "score_base", "score_base_source", "score_server_adjustment"):
                 if field in old:
                     data.setdefault(field, old[field])
             if old and (old.get("score_override") is not None or data.get("tier") == old.get("tier", "standard")):
