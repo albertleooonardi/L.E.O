@@ -555,6 +555,8 @@ class Store:
                     data[field] = existing[field]
             if "score_override" not in data and "score_override" in existing:
                 data["score_override"] = existing["score_override"]
+            if data.get("score_override") is not None and existing.get("tier_before_override"):
+                data["tier_before_override"] = existing["tier_before_override"]  # What auto restores; edits don't carry it.
         secret = existing.get("secret") if existing else None
         if key is not None:
             secret = self.cipher.encrypt(key.encode()).decode() if key else None

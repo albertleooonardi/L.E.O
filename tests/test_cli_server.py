@@ -163,6 +163,39 @@ def test_score_auto_clears_the_override(client, store):
     assert stored.get('score_override') is None and stored['tier'] == 'light'
 
 
+def test_score_auto_restores_the_tier_from_before_the_override(client, store):
+    """Two overrides in a row, then auto: the model is back to the guess for the tier it had before either."""
+    sol = add_model(store, 'Sol', 'gpt-5.6-sol', tier='standard')
+    _, token = sign_in_device(client, store)
+    assert score(store, token, 'sol', 20).json()['score'] == 20
+    assert score(store, token, 'sol', 90).json()['score'] == 90
+    assert store.get_connection(sol['id'])['tier'] == 'strong'
+    answer = score(store, token, 'sol', None)
+    assert answer.status_code == 200 and answer.json() == {'model': 'gpt-5.6-sol', 'score': 55, 'score_source': 'guess'}
+    stored = store.get_connection(sol['id'])
+    assert stored['tier'] == 'standard' and stored.get('score_override') is None and stored.get('tier_before_override') is None
+
+
+def test_score_auto_on_a_measured_model_uses_the_measurement(client, store):
+    sol = add_model(store, 'Sol', 'gpt-5.6-sol', tier='standard')
+    store.save_measurement(sol['id'], 80, {}, 1.0)
+    _, token = sign_in_device(client, store)
+    score(store, token, 'sol', 10)
+    assert store.get_connection(sol['id'])['tier'] == 'light'
+    answer = score(store, token, 'sol', None)
+    assert answer.json() == {'model': 'gpt-5.6-sol', 'score': 80, 'score_source': 'measured'}
+    assert store.get_connection(sol['id'])['tier'] == 'strong'
+
+
+def test_editing_a_model_keeps_the_tier_from_before_its_override(client, store):
+    sol = add_model(store, 'Sol', 'gpt-5.6-sol', tier='standard')
+    _, token = sign_in_device(client, store)
+    score(store, token, 'sol', 20)
+    edited = {**store.get_connection(sol['id']), 'name': 'Sol 2'}
+    store.save_connection(Connection(**{k: v for k, v in edited.items() if k in Connection.model_fields}).model_dump(), sol['id'], store.user_id)
+    assert score(store, token, 'sol', None).json() == {'model': 'gpt-5.6-sol', 'score': 55, 'score_source': 'guess'}
+
+
 def test_score_needs_exactly_one_match(client, store):
     add_model(store, 'Sol', 'gpt-5.6-sol')
     add_model(store, 'Luna', 'gpt-5.6-luna')

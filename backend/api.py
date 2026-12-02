@@ -1087,9 +1087,16 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
             names = ", ".join(c["name"] for c in found[:5]) + (", …" if len(found) > 5 else "")
             raise HTTPException(409, f"{len(found)} models match '{body.search}': {names}. Be more specific.")
         [c] = found
-        tier = tier_for(body.score if body.score is not None else effective_score({**c, "score_override": None})[0])
-        store.rerank(c["id"], score_override=body.score, tier=tier)
-        score, source = effective_score({**c, "score_override": body.score, "tier": tier})
+        if body.score is not None:
+            # The tier before the first override comes back with auto; a second override must not replace it.
+            values = {"score_override": body.score, "tier": tier_for(body.score),
+                      "tier_before_override": c["tier"] if c.get("score_override") is None else c.get("tier_before_override")}
+        else:
+            tier = c.get("tier_before_override") or c["tier"]
+            values = {"score_override": None, "tier_before_override": None,
+                      "tier": tier_for(c["score_measured"]) if c.get("score_measured") is not None else tier}
+        store.rerank(c["id"], **values)
+        score, source = effective_score({**c, **values})
         return {"model": c["model"], "score": score, "score_source": source}
 
     @app.post("/api/cli/usage")
