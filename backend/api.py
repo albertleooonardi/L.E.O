@@ -34,6 +34,7 @@ from .local_router import LocalRouters
 from .providers import ProviderError, list_models
 from .router import choose_mode, classify, rank
 from .sandbox import MAX_IMPORT_BYTES, Sandbox, SandboxError, tar_to_zip, workspace_path, zip_to_tar
+from .scoring import effective_score
 from .schemas import (AccountSignIn, AdoptModels, ApprovalInput, CliAnswer, CliDeviceStart, CliTokenInput, CliUsageInput, Connection, ConnectorInput, ConnectorUpdate, Me, ModelProviderKey, ModelSelection, PasswordChange, Preferences, RouteInput, RunInput,
                       Skill, SteerInput, UserLogin, UserRegister, User, WorkspaceInput)
 from .store import Conflict, Store, TERMINAL
@@ -72,8 +73,14 @@ MAX_RELAY_BYTES = 32 * 1024 * 1024
 ROUTER_BOOT_SECONDS = 60
 ROUTER_UNREACHABLE = "Your 9Router is not reachable from the L.E.O. server"
 LEGACY_ROUTER = "http://9router:20128"  # The shared 9router service of earlier versions (one per server, not per user).
+
 # OAuth start and callback check the session themselves when linking.
 PUBLIC_API_PREFIXES = ("/api/auth/oauth/",)
+
+
+def scored(connections_list):
+    """Connections with their strength score and its source, for lists shown to people and the CLI."""
+    return [{**c, "score": score, "score_source": source} for c in connections_list for score, source in [effective_score(c)]]
 
 
 def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=None, relay_transport=None):
@@ -650,7 +657,7 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
 
     @app.get("/api/connections")
     def read_connections(user: CurrentUser = Depends(current_user)):
-        return store.with_usage(store.list_connections(user.owner_id))
+        return scored(store.with_usage(store.list_connections(user.owner_id)))
 
     @app.post("/api/connections", status_code=201)
     def create_connection(body: Connection, user: CurrentUser = Depends(current_user)):
@@ -939,10 +946,14 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         user, device = request.state.user, request.state.device
         router = store.get_router(user.id)
         models, relayed = [], []
-        for c in store.list_connections(user.id, private=True):
+        mine = store.list_connections(user.id, private=True)
+        # One usage query for all models, so each score includes its live adjustment.
+        scores = {c["id"]: (c["score"], c["score_source"]) for c in scored(store.with_usage(mine))}
+        for c in mine:
             if not c["enabled"]:
                 continue
             fields = {k: v for k, v in c.items() if k not in ("secret", "has_key", "cooldown_until")}
+            fields["score"], fields["score_source"] = scores[c["id"]]
             if router and c["base_url"].startswith(router["url"]):
                 # Per-user 9Router: reachable from the server only, so the CLI calls it through /api/cli/relay/<id>,
                 # with its device token instead of the router key, which never leaves the server.

@@ -5,6 +5,8 @@ with a skill and difficulty instead; those labels are validated against the same
 """
 import re
 
+from .scoring import effective_score, tier_for
+
 TIERS = {"light": 0, "standard": 1, "strong": 2}
 # Thinking effort sent to reasoning models by task difficulty; planning and review count as light.
 EFFORT = {"light": "low", "standard": "low", "strong": "medium"}
@@ -146,17 +148,21 @@ def choose_mode(route):
 def rank(connections, skill, difficulty, prefs, pinned=None):
     """Order eligible connections for a task, with a reason for the first choice.
 
-    Prefer a model strong enough for the task, then one that has the skill, then (for light work) one without hidden
-    reasoning, then the lightest sufficient tier (cheaper). Reasoning models also get a low effort setting on simple work
-    (see EFFORT). Ties follow the fallback order setting. With "auto", every enabled model competes: among models that
+    A model's tier comes from its strength score (scoring.effective_score). Prefer a model strong enough for the task, then
+    one that has the skill, then (for light work) one without hidden reasoning, then the lightest sufficient tier (cheaper).
+    Reasoning models also get a low effort setting on simple work (see EFFORT). Remaining ties go to the higher score, then
+    the fallback order setting. With "auto", every enabled model competes: among models that
     fit, the cheapest per call wins (free ones cost nothing; paid ones are priced from their own past token use).
     """
     need = TIERS.get(difficulty, 1)
     route = prefs.get("routing", "auto")
     auto = route == "auto"
 
+    scores = {c["id"]: effective_score(c, skill) for c in connections}
+
     def key(c):
-        tier = TIERS.get(c.get("tier", "standard"), 1)
+        score = scores[c["id"]][0]
+        tier = TIERS[tier_for(score)]
         # "General" is not a specialty: models listing it compete with generalists on tier and cost.
         has = skill != "general" and skill in c.get("skills", [])
         generalist = not c.get("skills") or "general" in c.get("skills", [])
@@ -170,6 +176,7 @@ def rank(connections, skill, difficulty, prefs, pinned=None):
             tier - need if enough else need - tier,
             bool(c.get("reasoning")) and need < 2,
             not c["local"] if route in ("local_first", "auto") else not c["free"] if route == "free_first" else False,
+            -score,  # Within everything above, the stronger model first.
             c["priority"], c["id"],
         )
 
@@ -188,8 +195,10 @@ def rank(connections, skill, difficulty, prefs, pinned=None):
         reasons.append(f"models with the {skill} skill are too light for {difficulty} work")
     else:
         reasons.append("no model lists this skill; best general fit")
-    tier = first.get("tier", "standard")
-    reasons.append(f"{tier} tier fits {difficulty} work" if TIERS.get(tier, 1) >= need else f"strongest available ({tier}) for {difficulty} work")
+    score, source = scores[first["id"]]
+    tier = tier_for(score)
+    reasons.append(f"{tier} tier (score {score}, {source}) fits {difficulty} work" if TIERS[tier] >= need
+                   else f"strongest available ({tier}, score {score}, {source}) for {difficulty} work")
     if first.get("reasoning"):
         reasons.append("reasoning model")
     if auto:

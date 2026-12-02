@@ -40,6 +40,7 @@ def test_device_login_allow_then_sync_models_with_keys(client, store):
         synced = cli.get('/api/cli/sync', headers={'Authorization': f'Bearer {token}'}).json()
     [model] = synced['connections']
     assert model['api_key'] == 'sk-local-test' and model['model'] == 'test-model' and 'secret' not in model
+    assert (model['score'], model['score_source']) == (55, 'guess')
     assert synced['device']['name'] == 'laptop' and synced['user']['username'] == 'testuser'
     assert synced['preferences']['routing'] and {s['id'] for s in synced['skills']} >= {'general', 'coding'}
     assert [d['name'] for d in client.get('/api/cli/devices').json()] == ['laptop']

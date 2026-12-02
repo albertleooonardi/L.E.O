@@ -64,10 +64,41 @@ def test_rank_prefers_capable_specialist_then_cheapest_tier():
     assert rank(models, 'backend', 'standard', PREFS)[0][0]['id'] == 'n', 'standard tier is enough; strong costs more'
     assert rank(models, 'backend', 'strong', PREFS)[0][0]['id'] == 'b'
     ordered, reason = rank(models, 'general', 'light', PREFS)
-    assert ordered[0]['id'] == 's' and 'light tier fits light work' in reason
+    assert ordered[0]['id'] == 's' and 'light tier (score 30, guess) fits light work' in reason
     assert rank(models, 'coding', 'light', PREFS)[0][0]['id'] != 'n', 'reasoning models are avoided for light work'
     assert rank([SMALL], 'frontend', 'strong', PREFS)[1].startswith('no model lists this skill')
     assert 'models with the frontend skill are too light for strong work' in rank([GEMINI, BIG], 'frontend', 'strong', PREFS)[1]
+
+
+def test_rank_prefers_higher_score_within_a_tier():
+    a = {**BIG, 'id': 'a', 'model': 'a', 'score_measured': 72, 'priority': 10}
+    b = {**BIG, 'id': 'b', 'model': 'b', 'score_measured': 91, 'priority': 10}
+    assert rank([a, b], 'coding', 'strong', PREFS)[0][0]['id'] == 'b'
+
+
+def test_measured_score_moves_a_model_across_tiers():
+    weak = {**BIG, 'id': 'w', 'model': 'w', 'skills': [], 'tier': 'strong', 'score_measured': 35, 'priority': 1}
+    standard = {**GEMINI, 'id': 'std', 'model': 'std', 'skills': [], 'tier': 'standard', 'priority': 50}
+    ordered, _ = rank([weak, standard], 'coding', 'standard', PREFS)
+    assert ordered[0]['id'] == 'std'
+    _, reason = rank([weak], 'coding', 'standard', PREFS)
+    assert 'score 35' in reason
+
+
+def test_existing_connections_rank_as_before():
+    models = [GEMINI, NEMOTRON, SMALL, BIG]
+    assert rank(models, 'frontend', 'standard', PREFS)[0][0]['id'] == 'g'
+    assert rank(models, 'backend', 'standard', PREFS)[0][0]['id'] == 'n'
+    assert rank(models, 'backend', 'strong', PREFS)[0][0]['id'] == 'b'
+    assert rank(models, 'general', 'light', PREFS)[0][0]['id'] == 's'
+    assert rank(models, 'coding', 'light', PREFS)[0][0]['id'] != 'n'
+    assert [c['id'] for c in rank(models, 'general', 'standard', PREFS)[0]] == ['g', 'n', 'b', 's']
+
+
+def test_connection_lists_include_score_and_source(client, store):
+    add_provider(store)
+    [listed] = client.get('/api/connections').json()
+    assert listed['score'] == 55 and listed['score_source'] == 'guess'
 
 
 async def test_deep_routes_each_subtask_to_its_specialist(store):
