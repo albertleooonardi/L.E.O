@@ -73,6 +73,7 @@ async def test_login_syncs_models_keys_and_preferences(account, server):
     assert store.decrypt(synced['cx/gpt']) == account.secrets.get('device-token')
     assert store.decrypt(synced['m-free']) == 'sk-or-1' and synced['m-free']['tools'] is True
     assert store.preferences()['planner_id'] == synced['m-strong']['id'], 'role choices follow the models to their local ids'
+    assert all((c['score'], c['score_source']) == (55, 'guess') for c in synced.values()), 'the server\'s score comes down, relayed too'
     if os.name != 'nt':  # Windows has no mode bits; the file sits in the user's own %APPDATA%.
         assert (account.home / 'secrets.json').stat().st_mode & 0o777 == 0o600
     database = (account.home / 'leo.db').read_bytes().decode('latin-1')

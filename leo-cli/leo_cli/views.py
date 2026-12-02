@@ -40,12 +40,14 @@ class ModelList:
                 tools = 'yes' if c.get('tools') else 'no' if c.get('tools') is False else 'untested'
                 cost = ('free' if c.get('free') or c.get('local') else
                         f"${c.get('input_price') or 0:g}/${c.get('output_price') or 0:g}" if c.get('input_price') is not None and c.get('output_price') is not None else 'price unknown')
+                # An older server sends no score; the tier word stands in for it.
+                strength = f"{c['score']} · {c.get('score_source') or 'guess'}" if c.get('score') is not None else c.get('tier', 'standard')
                 if width >= 72:
-                    table.add_row(name, Text(c.get('tier', 'standard'), style='leo.muted'),
+                    table.add_row(name, Text(strength, style='leo.muted'),
                                   Text(tools, style='leo.ok' if tools == 'yes' else 'leo.warn' if tools == 'no' else 'leo.muted'),
                                   Text(cost, style='leo.ok' if cost == 'free' else 'leo.muted'))
                 else:
-                    name.append(f"\n  {c.get('tier', 'standard')} · tools {tools} · {cost}", style='leo.muted')
+                    name.append(f"\n  {strength} · tools {tools} · {cost}", style='leo.muted')
                     table.add_row(name)
             yield table
         if any('/api/cli/relay/' in c['base_url'] for c in models):

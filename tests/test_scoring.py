@@ -54,6 +54,15 @@ def test_ranking_sits_between_measured_and_guess(rankings):
     assert effective_score({**c, "score_measured": 60}) == (60, "measured")
     assert effective_score({**c, "model": "other"}) == (GUESS["standard"], "guess")
 
+def test_rankings_skip_the_comment_and_values_that_are_not_scores(rankings):
+    rankings.write_text('{"_comment": "format", "low": -1, "high": 101, "half": 80.5, "word": "82", "flag": true, "edge": 100}')
+    assert ranking_score("_comment") is None
+    for model in ("low", "high", "half", "word", "flag"):
+        assert ranking_score(model) is None, model
+        assert effective_score({"model": model, "tier": "light"}) == (GUESS["light"], "guess")
+    assert ranking_score("edge") == 100
+
+
 @pytest.mark.parametrize("content", [None, "{not json", "[1, 2]"])
 def test_missing_or_malformed_rankings_give_none(rankings, content):
     if content is not None:

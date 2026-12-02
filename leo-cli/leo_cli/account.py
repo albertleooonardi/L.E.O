@@ -102,6 +102,11 @@ class Secrets:
             json.dump(data, handle)
 
 
+def strength(item):
+    """The server's strength score and its source for a synced model: not connection settings, but kept with it for /models."""
+    return {k: item[k] for k in ("score", "score_source") if item.get(k) is not None}
+
+
 class Account:
     def __init__(self, home=None, transport=None):
         self.home = Path(home or default_home())
@@ -252,15 +257,15 @@ class Account:
         ids = {}
         for item in data["connections"]:
             fields = {k: v for k, v in item.items() if k in known and k not in ("api_key", "key_from")}
-            saved = store.save_connection(Connection(**fields, api_key=item.get("api_key")).model_dump(), user_id=uid)
+            saved = store.save_connection({**Connection(**fields, api_key=item.get("api_key")).model_dump(), **strength(item)}, user_id=uid)
             ids[item["id"]] = saved["id"]
         relayed = data.get("relayed", [])
         for item in relayed:
             # Models on the user's 9Router, which only the server reaches: called through the server's relay, signed
             # with this device's token (the router key stays on the server).
             fields = {k: v for k, v in item.items() if k in known and k not in ("api_key", "key_from", "base_url")}
-            saved = store.save_connection(Connection(**fields, base_url=f"{self.server}/api/cli/relay/{item['id']}", api_key=token).model_dump(),
-                                          user_id=uid)
+            saved = store.save_connection({**Connection(**fields, base_url=f"{self.server}/api/cli/relay/{item['id']}", api_key=token).model_dump(),
+                                           **strength(item)}, user_id=uid)
             ids[item["id"]] = saved["id"]
         preferences = dict(data["preferences"])
         for role in ("generator_id", "planner_id", "reviewer_id"):

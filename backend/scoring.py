@@ -49,9 +49,12 @@ def _load_rankings() -> dict:
 
 
 def ranking_score(model_id: str) -> int | None:
-    """Published ranking score for a model id, ignoring a trailing suffix like `[1m]`."""
-    score = _load_rankings().get(_SUFFIX.sub("", model_id or ""))
-    return score if isinstance(score, int) and not isinstance(score, bool) else None
+    """Published ranking score for a model id, ignoring a trailing suffix like `[1m]`. The file's `_comment` key and any
+    value that is not a whole number from 0 to 100 count as no ranking, rather than being clamped into range."""
+    key = _SUFFIX.sub("", model_id or "")
+    score = None if key.startswith("_") else _load_rankings().get(key)
+    valid = isinstance(score, int) and not isinstance(score, bool) and SCORE_MIN <= score <= SCORE_MAX
+    return score if valid else None
 
 
 def effective_score(c: dict, skill: str | None = None) -> tuple[int, str]:
