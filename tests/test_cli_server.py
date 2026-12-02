@@ -131,3 +131,47 @@ def test_cli_rerank_skips_scored_models(client, store):
     assert answer.status_code == 200 and answer.json()['changed'] == 1
     tiers = {c['id']: c['tier'] for c in store.list_connections(store.user_id)}
     assert tiers[measured['id']] == 'light' and tiers[pinned['id']] == 'standard' and tiers[named['id']] == 'strong'
+
+
+def score(store, token, search, value):
+    with anonymous(store) as cli:
+        return cli.post('/api/cli/connections/score', json={'search': search, 'score': value}, headers={'Authorization': f'Bearer {token}'})
+
+
+def add_model(store, name, model, tier='standard', **extra):
+    return store.save_connection(Connection(name=name, base_url='http://example.test/v1', model=model, free=True, tier=tier, api_key='k',
+                                            **extra).model_dump(), user_id=store.user_id)
+
+
+def test_score_override_sets_and_reports(client, store):
+    sol = add_model(store, 'Sol', 'gpt-5.6-sol')
+    _, token = sign_in_device(client, store)
+    answer = score(store, token, 'SOL', 85)
+    assert answer.status_code == 200 and answer.json() == {'model': 'gpt-5.6-sol', 'score': 85, 'score_source': 'override'}
+    stored = store.get_connection(sol['id'])
+    assert stored['score_override'] == 85 and stored['tier'] == 'strong'
+    assert score(store, token, 'sol', 101).status_code == 422, 'out of range is refused, not clamped'
+
+
+def test_score_auto_clears_the_override(client, store):
+    sol = add_model(store, 'Sol', 'gpt-5.6-sol', tier='light')
+    _, token = sign_in_device(client, store)
+    assert score(store, token, 'sol', 20).json()['score'] == 20
+    answer = score(store, token, 'sol', None)
+    assert answer.status_code == 200 and answer.json() == {'model': 'gpt-5.6-sol', 'score': 30, 'score_source': 'guess'}
+    stored = store.get_connection(sol['id'])
+    assert stored.get('score_override') is None and stored['tier'] == 'light'
+
+
+def test_score_needs_exactly_one_match(client, store):
+    add_model(store, 'Sol', 'gpt-5.6-sol')
+    add_model(store, 'Luna', 'gpt-5.6-luna')
+    other = store.create_user('someone-else', 'x' * 12)
+    store.save_connection(Connection(name='Sun', base_url='http://example.test/v1', model='gpt-5.6-sun', free=True, api_key='k').model_dump(),
+                          user_id=other['id'])
+    _, token = sign_in_device(client, store)
+    both = score(store, token, 'gpt', 50)
+    assert both.status_code == 409 and 'Sol' in both.json()['detail'] and 'Luna' in both.json()['detail']
+    missing = score(store, token, 'nope', 50)
+    assert missing.status_code == 404 and missing.json()['detail'] == "No model matches 'nope'"
+    assert score(store, token, 'sun', 50).status_code == 404, "another user's models are not found"

@@ -24,8 +24,8 @@ from rich.table import Table
 from . import NAME, __version__, models, theme
 from .account import Account, AccountError, SignedOut
 from .mentions import attach
-from .ui import (ANSWERS, TERMINAL, App, Renderer, answers, approval_view, choose_theme, clip_left, glyphs, home_path,
-                 key_hint, models_table, parse_answer, pick, tree_panel)
+from .ui import (ANSWERS, SCORE_USAGE, TERMINAL, App, Renderer, answers, approval_view, choose_theme, clip_left, glyphs, home_path,
+                 key_hint, models_table, parse_answer, parse_score, pick, score_line, tree_panel)
 
 COMMANDS = ("login", "logout", "sync", "models", "resume", "update")
 DEFAULT_SERVER = "http://localhost:8000"
@@ -92,6 +92,13 @@ async def dispatch(args, account=None, transport=None):
             if args.command[1:] == ['rerank']:
                 summary = await account.rerank_models()
                 console.print(Text(f"Updated {summary['changed']} model profiles.", style='leo.ok'))
+                return 0
+            if args.command[1:2] == ['score']:
+                score = parse_score(args.command[-1]) if len(args.command) >= 4 else False
+                if score is False:
+                    console.print(Text(SCORE_USAGE, style='leo.error'))
+                    return 1
+                console.print(Text(score_line(await account.score_model(' '.join(args.command[2:-1]), score)), style='leo.ok'))
                 return 0
             if not account.store().list_connections(account.user_id):
                 console.print(SIGN_IN_FIRST)

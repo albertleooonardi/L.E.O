@@ -34,9 +34,9 @@ from .local_router import LocalRouters
 from .providers import ProviderError, list_models
 from .router import choose_mode, classify, rank
 from .sandbox import MAX_IMPORT_BYTES, Sandbox, SandboxError, tar_to_zip, workspace_path, zip_to_tar
-from .scoring import effective_score
+from .scoring import effective_score, tier_for
 from .schemas import (AccountSignIn, AdoptModels, ApprovalInput, CliAnswer, CliDeviceStart, CliTokenInput, CliUsageInput, Connection, ConnectorInput, ConnectorUpdate, Me, ModelProviderKey, ModelSelection, PasswordChange, Preferences, RouteInput, RunInput,
-                      Skill, SteerInput, UserLogin, UserRegister, User, WorkspaceInput)
+                      Score, Skill, SteerInput, UserLogin, UserRegister, User, WorkspaceInput)
 from .store import Conflict, Store, TERMINAL
 from .tools import ToolError, web_search
 from .discovery import check_access, discover, profile
@@ -59,7 +59,8 @@ PUBLIC_API_PATHS = {
     "/api/cli/token",
 }
 # Only these accept a L.E.O.C.O.D.E device token (Authorization: Bearer), and nothing else does.
-CLI_DEVICE_PATHS = {"/api/cli/sync", "/api/cli/usage", "/api/cli/logout", "/api/cli/connections", "/api/cli/connections/rerank"}
+CLI_DEVICE_PATHS = {"/api/cli/sync", "/api/cli/usage", "/api/cli/logout", "/api/cli/connections", "/api/cli/connections/rerank",
+                    "/api/cli/connections/score"}
 # The CLI reaches models on the user's 9Router (on the server's network only) through the server: model calls only.
 CLI_RELAY_PREFIX = "/api/cli/relay/"
 # The CLI calls the tools of the user's L.E.O Chat connectors through the server, which keeps their sign-ins.
@@ -1070,6 +1071,26 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
                     store.rerank(c["id"], tier=tier, **extra)
                     changed += 1
         return {"changed": changed}
+
+    class ScoreInput(BaseModel):
+        search: str = Field(min_length=1, max_length=160)
+        score: Score | None  # None hands the score back to L.E.O.: measured, ranking, or the guess from the tier.
+
+    @app.post("/api/cli/connections/score")
+    def cli_score_connection(body: ScoreInput, request: Request):
+        """The owner sets one model's strength, or clears it; the tier follows the score routing will use."""
+        needle = body.search.lower()
+        found = [c for c in store.list_connections(request.state.user.id) if needle in c["model"].lower() or needle in c["name"].lower()]
+        if not found:
+            raise HTTPException(404, f"No model matches '{body.search}'")
+        if len(found) > 1:
+            names = ", ".join(c["name"] for c in found[:5]) + (", …" if len(found) > 5 else "")
+            raise HTTPException(409, f"{len(found)} models match '{body.search}': {names}. Be more specific.")
+        [c] = found
+        tier = tier_for(body.score if body.score is not None else effective_score({**c, "score_override": None})[0])
+        store.rerank(c["id"], score_override=body.score, tier=tier)
+        score, source = effective_score({**c, "score_override": body.score, "tier": tier})
+        return {"model": c["model"], "score": score, "score_source": source}
 
     @app.post("/api/cli/usage")
     def cli_usage(body: CliUsageInput, request: Request):

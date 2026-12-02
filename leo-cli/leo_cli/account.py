@@ -323,6 +323,12 @@ class Account:
         await self.sync()
         return result
 
+    async def score_model(self, search, score):
+        """Set one model's strength (0-100) on the server, or clear it with None, and sync: {model, score, score_source}."""
+        result = await self.device_call("POST", "/api/cli/connections/score", json={"search": search, "score": score})
+        await self.sync()
+        return result
+
     async def model_accounts(self):
         """The subscription sign-ins the server offers: {available, error, providers, accounts}."""
         return await self.device_call("GET", "/api/cli/accounts")

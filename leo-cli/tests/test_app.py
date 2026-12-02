@@ -545,7 +545,7 @@ async def test_help_and_model_names_keep_their_brackets(ui, account):
     await ui.command('/help')
     await ui.command('/models')
     out = text_of(ui.console)
-    for usage in ('/models [add]', '/login [server]', '/new [--worktree]', '/theme [name]', '/autorun on|off [--save]'):
+    for usage in ('/models [add]', '/models score NAME 0-100|auto', '/login [server]', '/new [--worktree]', '/theme [name]', '/autorun on|off [--save]'):
         assert usage in out, usage
     assert 'Sessions' in out and 'Keys' in out, 'grouped'
     # /models groups by provider, so the name after " · " is what must keep its brackets.
@@ -587,7 +587,7 @@ def test_slash_commands_complete_with_what_they_do(ui, project):
         return [(c.text, c.display_meta_text) for c in SlashCompleter(ui).get_completions(Document(text), None)]
 
     assert ('/models', 'list your models, or add some (account sign-in or API key)') in complete('/mo')
-    assert [text for text, _ in complete('/models ')] == ['add', 'rerank'] and [text for text, _ in complete('/model a')] == ['add'], 'and what follows it'
+    assert [text for text, _ in complete('/models ')] == ['add', 'rerank', 'score'] and [text for text, _ in complete('/model a')] == ['add'], 'and what follows it'
     assert complete('/gr') == [('/greet', 'Say hello')], 'your skills complete too'
     assert complete('fix the tests') == [] and complete('/models add ') == [], 'only at the start of the message'
 
@@ -1002,6 +1002,54 @@ async def test_the_root_row_names_its_model_before_its_first_step_ends():
     renderer.event('tree', {'id': 'main', 'parent': None, 'kind': 'root', 'task': 'x', 'status': 'planning', 'model': None})
     renderer.event('model', {'stage': 'agent:main:1', 'model': 'vendor/strong-m:free'})
     assert renderer.tree['main']['model'] == 'vendor/strong-m:free'
+
+
+async def test_models_score_calls_the_server_then_syncs(ui, account, monkeypatch):
+    asked = []
+
+    async def score_model(search, score):
+        asked.append((search, score))
+        return {'model': 'gpt-5.6-sol', 'score': 85 if score is not None else 55, 'score_source': 'override' if score is not None else 'guess'}
+
+    monkeypatch.setattr(account, 'score_model', score_model)
+    await ui.command('/models score sol 85')
+    await ui.command('/models score sol auto')
+    await ui.command('/models score sol 101')
+    await ui.command('/models score sol')
+    out = text_of(ui.console)
+    assert asked == [('sol', 85), ('sol', None)], 'a bad value never reaches the server'
+    assert 'gpt-5.6-sol → 85 · override' in out and 'gpt-5.6-sol → 55 · guess' in out
+    assert out.count('Use a number from 0 to 100, or auto.') == 2
+
+
+async def test_leocode_models_score_works_without_the_prompt(account, monkeypatch, capsys):
+    asked = []
+
+    async def score_model(search, score):
+        asked.append((search, score))
+        return {'model': 'gpt-5.6-sol', 'score': 85, 'score_source': 'override'}
+
+    monkeypatch.setattr(account, 'score_model', score_model)
+    assert await app.dispatch(args('models', 'score', 'sol', '85'), account) == 0
+    assert await app.dispatch(args('models', 'score', 'sol', 'high'), account) == 1
+    out = capsys.readouterr().out
+    assert asked == [('sol', 85)] and 'gpt-5.6-sol → 85 · override' in out and 'Use a number from 0 to 100, or auto.' in out
+
+
+async def test_models_score_syncs_after_the_server_answers(account, monkeypatch):
+    calls = []
+
+    async def device_call(method, path, **kwargs):
+        calls.append((method, path, kwargs.get('json')))
+        return {'model': 'm', 'score': 40, 'score_source': 'override'}
+
+    async def sync():
+        calls.append('sync')
+
+    monkeypatch.setattr(account, 'device_call', device_call)
+    monkeypatch.setattr(account, 'sync', sync)
+    assert (await account.score_model('m', 40))['score'] == 40
+    assert calls == [('POST', '/api/cli/connections/score', {'search': 'm', 'score': 40}), 'sync']
 
 
 async def test_models_rerank_asks_the_server_then_syncs(ui, account, monkeypatch):
