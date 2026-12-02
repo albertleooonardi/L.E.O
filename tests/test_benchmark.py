@@ -52,3 +52,90 @@ let balance = 0, income = 0, expense = 0; if (isNaN(x)) {}
     cdn = app.replace('<canvas id="chart"></canvas>', '<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>')
     passed, detail = acceptance(cdn, task)
     assert 'chart without libraries' in detail and 'no external libraries' in detail
+
+
+GOOD_INTERVALS = "```python\ndef merge_intervals(iv):\n    out = []\n    for s, e in sorted(list(i) for i in iv):\n        if out and s <= out[-1][1]:\n            out[-1][1] = max(out[-1][1], e)\n        else:\n            out.append([s, e])\n    return out\n```"
+FULL_PAGE = """```html
+<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width"><title>Bean</title>
+<style>@media (max-width: 600px) { nav { display: none; } }</style></head>
+<body><header><nav><a href="#menu">Menu</a></nav><h1>Bean</h1><button id="o">Order now</button></header>
+<main><section id="menu"><p>Latte $4.00</p><p>Mocha $4.50</p><p>Tea $3.00</p></section>
+<section><h2>Hours</h2><p>Open daily 7–5. Address: 1 Main St</p></section></main>
+<footer>Bean</footer><script>document.getElementById('o').addEventListener('click', () => {})</script></body></html>
+```"""
+
+
+def test_grade_scores_code_and_pages():
+    from benchmarks.calibrate import grade
+    tasks = {t['id']: t for t in TASKS}
+    assert grade(tasks['intervals'], GOOD_INTERVALS) == 100
+    assert grade(tasks['intervals'], "```python\ndef merge_intervals(iv):\n    return iv\n```") == 0
+    assert 50 <= grade(tasks['landing'], FULL_PAGE) <= 100
+
+
+def canned(monkeypatch, outputs, calls):
+    """Replace the model call with canned outputs and the grader with the score each output names."""
+    from benchmarks import calibrate
+
+    async def fake_single(store, connection, prompt, prefs, retries=2):
+        calls.append(retries)
+        result = outputs[len(calls) - 1]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(calibrate, 'single', fake_single)
+    monkeypatch.setattr(calibrate, 'grade', lambda task, output: int(output))
+
+
+def ok(score):
+    return {'status': 'completed', 'output': str(score)}
+
+
+async def test_measure_averages_skills_and_saves(store, monkeypatch):
+    from benchmarks.calibrate import measure
+    from tests.conftest import add_provider
+    saved = add_provider(store)
+    calls = []
+    canned(monkeypatch, [ok(100), ok(100), ok(0), ok(80), ok(60)], calls)
+    result = await measure(store, saved, store.preferences())
+    assert result == {'overall': 68, 'skills': {'coding': 67, 'frontend': 70}}
+    stored = store.get_connection(saved['id'])
+    assert stored['score_measured'] == 68
+    assert stored['skill_scores'] == {'coding': 67, 'frontend': 70}
+    assert calls == [0] * 5  # One attempt per task: a retry would spend more of the daily allowance.
+
+
+async def test_measure_saves_nothing_when_a_call_errors(store, monkeypatch):
+    from benchmarks.calibrate import measure
+    from tests.conftest import add_provider
+    saved = add_provider(store)
+    calls = []
+    canned(monkeypatch, [ok(100), ok(100), {'status': 'error', 'error': 'rate limited', 'output': ''}, ok(80), ok(60)], calls)
+    assert await measure(store, saved, store.preferences()) is None
+    assert store.get_connection(saved['id'])['score_measured'] is None
+    assert len(calls) == 3  # Stops at the first error instead of spending the rest.
+
+
+async def test_measure_saves_nothing_when_a_call_raises(store, monkeypatch):
+    import pytest
+    from benchmarks.calibrate import measure
+    from tests.conftest import add_provider
+    saved = add_provider(store)
+    calls = []
+    canned(monkeypatch, [ok(100), RuntimeError('connection reset'), ok(0), ok(80), ok(60)], calls)
+    with pytest.raises(RuntimeError):
+        await measure(store, saved, store.preferences())
+    assert store.get_connection(saved['id'])['score_measured'] is None
+    assert len(calls) == 2
+
+
+async def test_measure_uses_at_most_six_requests(store, monkeypatch):
+    from benchmarks.calibrate import CALIBRATION, measure
+    from tests.conftest import add_provider
+    saved = add_provider(store)
+    calls = []
+    canned(monkeypatch, [ok(50)] * 10, calls)
+    await measure(store, saved, store.preferences())
+    assert len(calls) <= 6
+    assert len(calls) == sum(len(ids) for ids in CALIBRATION.values())
