@@ -263,7 +263,8 @@ async def test_models_shows_score_and_source(tmp_path, monkeypatch):
         return {'id': f's{n}', 'name': f'OpenRouter · Model {n}', 'base_url': 'https://openrouter.example/v1', 'model': f'm-{n}',
                 'api_key': 'sk-1', 'free': True, 'tools': True, 'tier': 'light', **extra}
 
-    payload = {'connections': [model(0, score=82, score_source='measured'), model(1, score=100, score_source='measured+live'), model(2)],
+    payload = {'connections': [model(0, score=82, score_source='ranking', score_base=82, score_base_source='ranking'),
+                               model(1, score=100, score_source='measured+live'), model(2)],
                'relayed': [], 'skills': [], 'preferences': {}, 'user': {'username': 'ann'}, 'device': {'name': 'laptop'}}
 
     def server(request):
@@ -279,9 +280,30 @@ async def test_models_shows_score_and_source(tmp_path, monkeypatch):
         console = theme.apply(Console(record=True, width=width, color_system=None))
         console.print(models_table(account.store(), account.user_id, glyphs(unicode=True)))
         text = console.export_text()
-        assert '82 · measured' in text and '100 · measured+live' in text, text
+        assert '82 · ranking' in text and '100 · measured+live' in text, text
         assert re.search(r'Model 2\s+light\b' if width == 80 else r'\n\s+light · tools', text), text
         assert all(len(line) <= width for line in text.splitlines())
+
+    import uuid
+    from backend.schemas import RunInput
+
+    store = account.store()
+    run = store.create_run(RunInput(prompt="Test model history", request_id=str(uuid.uuid4())), account.user_id)
+    for _ in range(5):
+        store.add_call(dict(id=str(uuid.uuid4()), run_id=run["id"], stage="answer", provider="Mock", model="m-0",
+                            status="failed", input_tokens=0, output_tokens=0, reserved_tokens=0, reserved_cost=0,
+                            cost=0, estimated=False, created_at=1.0))
+    console = theme.apply(Console(record=True, width=80, color_system=None))
+    console.print(models_table(store, account.user_id, glyphs(unicode=True)))
+    assert "67 · ranking+live" in console.export_text()
+
+
+def test_parse_score_handles_long_inputs():
+    from leo_cli.ui import parse_score
+
+    assert parse_score("9" * 5000) is False
+    assert parse_score("0" * 5000 + "50") == 50
+    assert parse_score("0") == 0 and parse_score("auto") is None
 
 
 async def test_one_shot_prints_the_answer_and_exit_code(account, project, capsys):

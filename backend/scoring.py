@@ -59,17 +59,26 @@ def ranking_score(model_id: str) -> int | None:
 
 def effective_score(c: dict, skill: str | None = None) -> tuple[int, str]:
     """Score and source label for a connection, optionally for one skill."""
-    measured = (c.get("skill_scores") or {}).get(skill) if skill else None
-    if measured is None:
-        measured = c.get("score_measured")
     if c.get("score_override") is not None:
         return c["score_override"], "override"
-    if measured is not None:
-        score, source = measured, "measured"
+    measured_skill = (c.get("skill_scores") or {}).get(skill) if skill else None
+    ok, failed = c.get("ok") or 0, c.get("failed") or 0
+    if measured_skill is not None:
+        score, source = measured_skill, "measured"
+    elif c.get("score_base") is not None:
+        # Sync reports server outcomes separately. Use its snapshot until the laptop has enough
+        # finished calls, then apply only laptop outcomes to the server's unadjusted score.
+        if ok + failed < LIVE_MIN_CALLS and c.get("score") is not None:
+            return c["score"], c.get("score_source") or "guess"
+        score, source = c["score_base"], c["score_base_source"]
+    elif c.get("score_measured") is not None:
+        score, source = c["score_measured"], "measured"
+    elif c.get("score") is not None:  # Compatibility with older sync responses.
+        return c["score"], c.get("score_source") or "guess"
     elif (ranked := ranking_score(c.get("model", ""))) is not None:
         score, source = ranked, "ranking"
     else:
-        score, source = GUESS.get(c.get("tier"), GUESS["standard"]), "guess"
-    adj = live_adjustment(c.get("ok", 0), c.get("failed", 0))
+        score, source = GUESS.get(c.get("score_guess_tier") or c.get("tier"), GUESS["standard"]), "guess"
+    adj = live_adjustment(ok, failed)
     score = max(SCORE_MIN, min(SCORE_MAX, score + adj))
     return score, f"{source}+live" if adj else source

@@ -131,6 +131,11 @@ def test_connection_rejects_out_of_range_scores(client):
     assert client.put('/api/connections/' + saved['id'], json={**body, 'score_override': 101}).status_code == 422
     assert client.put('/api/connections/' + saved['id'], json={**body, 'score_override': -1}).status_code == 422
     assert client.put('/api/connections/' + saved['id'], json={**body, 'skill_scores': {'coding': 101}}).status_code == 422
+    for bad in (True, 42.0, "42"):
+        assert client.put('/api/connections/' + saved['id'], json={**body, 'score_override': bad}).status_code == 422
+        assert client.put('/api/connections/' + saved['id'], json={**body, 'skill_scores': {'coding': bad}}).status_code == 422
+    forged = client.post('/api/connections', json={**body, 'score_measured': 90, 'skill_scores': {'coding': 70}, 'measured_at': 1}).json()
+    assert (forged['score_measured'], forged['skill_scores'], forged['measured_at']) == (None, {}, None)
     accepted = client.put('/api/connections/' + saved['id'], json={**body, 'score_override': 80, 'skill_scores': {'coding': 70}})
     assert accepted.status_code == 200 and accepted.json()['score_override'] == 80
 

@@ -126,7 +126,10 @@ def parse_score(value):
     """The score typed after /models score NAME: a whole number 0-100, None for auto, or False if it is neither."""
     if value.lower() == "auto":
         return None
-    return int(value) if value.isascii() and value.isdigit() and int(value) <= 100 else False
+    if not value.isascii() or not value.isdigit():
+        return False
+    digits = value.lstrip("0") or "0"
+    return int(digits) if len(digits) <= 3 and int(digits) <= 100 else False
 
 
 def score_line(result):
@@ -1404,4 +1407,4 @@ def tree_panel(run, store, g, width, always=False):
 
 def models_table(store, uid, g=None, query=''):
     from .views import ModelList
-    return ModelList(store.list_connections(uid), g or glyphs(), query)
+    return ModelList(store.with_usage(store.list_connections(uid), uid), g or glyphs(), query)

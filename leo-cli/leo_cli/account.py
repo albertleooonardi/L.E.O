@@ -104,7 +104,7 @@ class Secrets:
 
 def strength(item):
     """The server's strength score and its source for a synced model: not connection settings, but kept with it for /models."""
-    return {k: item[k] for k in ("score", "score_source") if item.get(k) is not None}
+    return {k: item[k] for k in ("score", "score_source", "score_base", "score_base_source") if item.get(k) is not None}
 
 
 class Account:
@@ -405,7 +405,7 @@ class Account:
         """Totals per session and model for calls made since the last report (no prompts or output)."""
         since = self.config().get("usage_reported_at") or 0
         query = select(calls, runs.c.conversation_id).join(runs, runs.c.id == calls.c.run_id).where(
-            calls.c.created_at > since, calls.c.status.in_(("completed", "failed")))
+            runs.c.user_id == self.user_id, calls.c.created_at > since, calls.c.status.in_(("completed", "failed", "limited")))
         groups, latest = {}, since
         with self.store().engine.connect() as db:
             for row in db.execute(query).mappings():

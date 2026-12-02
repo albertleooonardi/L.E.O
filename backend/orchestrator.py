@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from . import providers, tools
 from .context import parse_plan, parse_review, prepare_context, static_review, token_bound
+from .scoring import effective_score, tier_for
 from .router import EFFORT, SEARCH_CUES, TIERS, call_cost, choose_mode, classify, rank, wants_review
 from .sandbox import SandboxError
 from .store import LostLease
@@ -116,10 +117,12 @@ class Orchestrator:
         # Live disabled/deleted connections are never used, even by queued snapshots.
         live = {p["id"]: p for p in self.store.list_connections(self.user_id)}
         choices = self.store.with_usage([{**p, "tools": live[p["id"]].get("tools")} for p in choices
-                                         if p["id"] in live and live[p["id"]]["enabled"] and live[p["id"]]["cooldown_until"] <= time.time()])
+                                         if p["id"] in live and live[p["id"]]["enabled"] and live[p["id"]]["cooldown_until"] <= time.time()], self.user_id)
         if tools:
             # Agents need native tool calling: models known not to support it are skipped, untried ones are tried last.
             choices = [p for p in choices if p.get("tools") is not False]
+        if role in ("reviewer", "planner", "agent") or tier:
+            scores = {p["id"]: effective_score(p, skill) for p in choices}
         if role in ("generator", "subagent") and skill and self.prefs.get("smart_routing", True):
             # The routing head picks the generator for each task; planner/reviewer assignments still apply.
             ordered, reason = rank(choices, skill, difficulty or "standard", self.prefs)
@@ -128,20 +131,25 @@ class Orchestrator:
             ordered = sorted(choices, key=lambda p: (p["id"] != selected if selected else False,
                              round(call_cost(p), 6) if route == "auto" else 0,
                              not p["local"] if route in ("local_first", "auto") else not p["free"] if route == "free_first" else False,
-                             p["priority"], p["id"]))
+                             -scores[p["id"]][0] if tier else 0, p["priority"], p["id"]))
             reason = "assigned in Settings" if selected and ordered and ordered[0]["id"] == selected else "fallback order"
         if role in ("reviewer", "planner", "agent"):
-            # Judging, planning, and leading an agent run need the strongest model available; a reviewer never grades its own answer.
+            # A reviewer never grades its own answer. Among comparable models, keep the cheaper choice first.
             writer = self.state.get("last_generator")
-            ordered = sorted(ordered, key=lambda p: (p["id"] != selected if selected else False, p["model"] == writer and role == "reviewer",
-                                                     -TIERS.get(p.get("tier", "standard"), 1), round(call_cost(p), 6), p["priority"], p["id"]))
+            def role_order(p):
+                score = scores[p["id"]][0]
+                return (p["id"] != selected if selected else False, p["model"] == writer and role == "reviewer",
+                        -TIERS[tier_for(score)], round(call_cost(p), 6), -score, p["priority"], p["id"])
+            ordered = sorted(ordered, key=role_order)
             reason = "assigned in Settings" if selected and ordered and ordered[0]["id"] == selected else "strongest available, not the answer's author"
         if tier:
-            def strength(p):
-                gap = TIERS.get(p.get("tier", "standard"), 1) - TIERS.get(tier, 1)
-                return 0 if gap == 0 else gap if gap > 0 else len(TIERS) - gap
             broken = self.state.get("broken_models", [])  # Last resort: they refused this run's requests.
-            ordered = sorted(ordered, key=lambda p: (p["id"] in broken, strength(p), tools and p.get("tools") is not True))
+            def strength(p):
+                score = scores[p["id"]][0]
+                gap = TIERS[tier_for(score)] - TIERS.get(tier, 1)
+                distance = gap if gap >= 0 else len(TIERS) - gap
+                return p["id"] in broken, distance, tools and p.get("tools") is not True
+            ordered = sorted(ordered, key=strength)
         if self.prefs["routing"] == "free_first" and not (selected and role != "generator"):
             # Paid models are a backup: after a few free attempts, before the call limit is spent on the rest.
             free, paid = [p for p in ordered if p["free"]], [p for p in ordered if not p["free"]]
@@ -150,6 +158,9 @@ class Orchestrator:
                 reason += "; no free model available, using a paid backup"
         if tools and not tier:
             ordered = sorted(ordered, key=lambda p: p.get("tools") is not True)
+        if ordered and (role in ("reviewer", "planner", "agent") or tier):
+            score, source = scores[ordered[0]["id"]]
+            reason += f"; {tier_for(score)} tier (score {score}, {source})"
         if pin and any(p["id"] == pin for p in ordered):
             ordered = sorted(ordered, key=lambda p: p["id"] != pin)  # Last, so no other ordering can override it.
             reason = "kept for this agent"

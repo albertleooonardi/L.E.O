@@ -95,7 +95,7 @@ def app_features(html, features):
     return 1 - len(missing) / len(features), missing
 
 
-def acceptance(text, task, timeout=10):
+def acceptance(text, task, timeout=10, *, isolated_runner=None):
     if task.get("kind") == "app":
         page = extract_page(text)
         if page is None:
@@ -116,6 +116,9 @@ def acceptance(text, task, timeout=10):
     try:
         (workdir / "solution.py").write_text(code)
         (workdir / "check.py").write_text(task["tests"])
+        if isolated_runner is not None:
+            passed = isolated_runner(workdir, "check.py", timeout)
+            return passed, "passed" if passed else "isolated acceptance checks failed"
         command = [sys.executable, "-B", "-s", "-E", "check.py"]
         if shutil.which("sandbox-exec"):
             profile = (f'(version 1)(allow default)(deny network*)(deny file-write*)'
@@ -176,13 +179,21 @@ async def leo(client, prompt, mode):
             "models": [f"{c['stage']}:{c['model']}:{c['status']}" for c in run["calls"]]}
 
 
-def find_connection(store, fragment):
-    matches = [c for c in store.list_connections(True) if fragment.lower() in (c["name"] + " " + c["model"]).lower()]
+def find_connection(store, fragment, username=None):
+    if username:
+        user = store.get_user_by_username(username)
+        if user is None:
+            raise SystemExit(f"Unknown account: {username}")
+        owner = user["id"]
+    else:
+        owner = store.admin_user_id()
+    matches = [c for c in store.list_connections(owner, private=True)
+               if fragment.lower() in (c["name"] + " " + c["model"]).lower()]
     exact = [c for c in matches if c["model"].lower() == fragment.lower()]
     if len(exact) == 1:
         return exact[0]
     if len(matches) != 1:
-        raise SystemExit(f"--single '{fragment}' must match exactly one saved connection; found {len(matches)}")
+        raise SystemExit(f"Model '{fragment}' must match exactly one saved connection; found {len(matches)}")
     return matches[0]
 
 
@@ -235,6 +246,7 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--api", default="http://127.0.0.1:8000")
     parser.add_argument("--single", action="append", default=[], help="Model ID or name of a saved connection to call directly (repeatable)")
+    parser.add_argument("--user", help="Account owning saved models (defaults to the first account)")
     parser.add_argument("--leo", default="auto", help=f"Comma-separated L.E.O. modes to run: {', '.join(LEO_MODES)}")
     parser.add_argument("--tasks", default=",".join(t["id"] for t in TASKS))
     parser.add_argument("--deep-tasks", default=None, help="Subset of tasks for leo-deep (it makes the most calls)")
@@ -249,7 +261,7 @@ async def main():
 
     store = Store(Config())
     prefs = store.preferences()
-    singles = {f"single:{c['model']}": c for c in (find_connection(store, f) for f in args.single)}
+    singles = {f"single:{c['model']}": c for c in (find_connection(store, f, args.user) for f in args.single)}
     arms = [*singles, *(f"leo-{m}" for m in modes)]
     names = {c["id"]: c["model"] for c in store.list_connections()}
     meta = {"started": time.strftime("%Y-%m-%d %H:%M"), "singles": [c["model"] for c in singles.values()],

@@ -1,4 +1,7 @@
 import json
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import httpx
 
@@ -243,10 +246,11 @@ def test_a_pin_on_an_ineligible_connection_is_ignored(store):
 def test_rerank_keeps_measured_and_override_scores(store):
     saved = store.save_connection(Connection(name='Scored', base_url='http://local.test/v1', model='scored-model').model_dump(), user_id=store.user_id)
     store.save_measurement(saved['id'], 64, {'coding': 70}, 1.0)
+    store.set_score_override(saved['id'], 77, store.user_id)
     store.rerank(saved['id'], tier='strong')
     kept = store.get_connection(saved['id'])
     assert kept['score_measured'] == 64 and kept['skill_scores'] == {'coding': 70} and kept['measured_at'] == 1.0
-    assert kept['tier'] == 'strong'
+    assert kept['tier'] == 'strong' and kept['score_override'] == 77
 
 
 def test_save_measurement_sets_the_tier_unless_overridden(store):
@@ -260,7 +264,6 @@ def test_save_measurement_sets_the_tier_unless_overridden(store):
 
 
 def test_model_usage_counts_ok_and_failed_but_not_limited(store):
-    import uuid
     add_provider(store)
     run = make_run(store)
     for status, tokens in (('completed', 100), ('failed', 900), ('limited', 900)):
@@ -278,3 +281,45 @@ def test_with_usage_gives_zero_counts_for_unused_models(store):
     saved = store.save_connection(Connection(name='Unused', base_url='http://local.test/v1', model='unused').model_dump(), user_id=store.user_id)
     [c] = [c for c in store.with_usage(store.list_connections(store.user_id)) if c['id'] == saved['id']]
     assert c['ok'] == 0 and c['failed'] == 0
+
+
+def test_planner_and_explicit_tier_use_effective_skill_strength(store):
+    from backend.orchestrator import Orchestrator
+
+    weak = add_provider(store, tier="strong", score_measured=82, skill_scores={"coding": 30})
+    strong = store.save_connection(Connection(name="Stronger", base_url="http://other.test/v1", model="m",
+                                             free=True, tier="light", score_measured=80).model_dump(), user_id=store.user_id)
+    run = make_run(store)
+    engine = Orchestrator(store, store.get_run(run["id"], store.user_id, True), "test-worker")
+    ordered, reason = engine.candidates("planner", skill="coding")
+    assert [c["id"] for c in ordered] == [strong["id"], weak["id"]]
+    assert "score 80, measured" in reason
+    ordered, _ = engine.candidates("subagent", skill="coding", tier="strong")
+    assert ordered[0]["id"] == strong["id"]
+
+
+def test_concurrent_connection_changes_preserve_independent_scores(store):
+    body = dict(name="Concurrent", model="same", base_url="https://example.test/v1")
+    saved = store.save_connection(Connection(**body).model_dump(), user_id=store.user_id)
+    cid = saved["id"]
+    barrier = Barrier(3)
+
+    def measure():
+        barrier.wait(timeout=5)
+        store.save_measurement(cid, 62, {"coding": 67}, 1.0)
+
+    def override():
+        barrier.wait(timeout=5)
+        store.set_score_override(cid, 85, store.user_id)
+
+    def edit():
+        barrier.wait(timeout=5)
+        store.save_connection({**body, "name": "Edited"}, cid, store.user_id)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(work) for work in (measure, override, edit)]
+        for future in futures:
+            future.result(timeout=10)
+    result = store.get_connection(cid)
+    assert (result["name"], result["score_measured"], result["skill_scores"], result["score_override"], result["tier"]) == (
+        "Edited", 62, {"coding": 67}, 85, "strong")

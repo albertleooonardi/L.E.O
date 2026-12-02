@@ -658,19 +658,20 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
 
     @app.get("/api/connections")
     def read_connections(user: CurrentUser = Depends(current_user)):
-        return scored(store.with_usage(store.list_connections(user.owner_id)))
+        return scored(store.with_usage(store.list_connections(user.owner_id), user.owner_id))
 
     @app.post("/api/connections", status_code=201)
     def create_connection(body: Connection, user: CurrentUser = Depends(current_user)):
         uid = user.owner_id
-        return store.save_connection(body.model_dump(), user_id=uid)
+        return store.save_connection(body.model_dump(), user_id=uid, trusted_measurement=False)
 
     @app.put("/api/connections/{connection_id}")
     def edit_connection(connection_id: str, body: Connection, user: CurrentUser = Depends(current_user)):
         uid = user.owner_id
         # An edit that doesn't mention score_override keeps the stored one; an explicit null clears it.
         value = body.model_dump(exclude=set() if "score_override" in body.model_fields_set else {"score_override"})
-        return store.save_connection(value, connection_id, user_id=uid)
+        saved = store.save_connection(value, connection_id, user_id=uid, trusted_measurement=False)
+        return scored(store.with_usage([saved], uid))[0]
 
     @app.delete("/api/connections/{connection_id}")
     def delete_connection(connection_id: str, user: CurrentUser = Depends(current_user)):
@@ -727,11 +728,11 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         mode = body.mode or prefs.get("mode", "auto")
         mode = choose_mode(route) if mode == "auto" else mode
         uid = user.owner_id
-        eligible = store.with_usage([c for c in store.list_connections(uid) if c["enabled"] and (c["free"] or prefs["allow_paid"])])
+        eligible = store.with_usage([c for c in store.list_connections(uid) if c["enabled"] and (c["free"] or prefs["allow_paid"])], uid)
         ordered, reason = rank(eligible, route["skill"], route["difficulty"], prefs) if prefs.get("smart_routing", True) else (eligible, "smart routing is off")
         return {**route, "mode": mode, "reason": reason,
                 "note": "Deep mode asks the planner to label each subtask; those subtasks are routed the same way." if mode == "deep" else "",
-                "candidates": [{"id": c["id"], "name": c["name"], "model": c["model"], "tier": c["tier"], "skills": c["skills"],
+                "candidates": [{"id": c["id"], "name": c["name"], "model": c["model"], "tier": tier_for(effective_score(c, route["skill"])[0]), "skills": c["skills"],
                                 "reasoning": c["reasoning"]} for c in ordered]}
 
     @app.post("/api/connections/{connection_id}/discover")
@@ -949,12 +950,13 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         models, relayed = [], []
         mine = store.list_connections(user.id, private=True)
         # One usage query for all models, so each score includes its live adjustment.
-        scores = {c["id"]: (c["score"], c["score_source"]) for c in scored(store.with_usage(mine))}
+        scores = {c["id"]: (c["score"], c["score_source"]) for c in scored(store.with_usage(mine, user.id))}
         for c in mine:
             if not c["enabled"]:
                 continue
             fields = {k: v for k, v in c.items() if k not in ("secret", "has_key", "cooldown_until")}
             fields["score"], fields["score_source"] = scores[c["id"]]
+            fields["score_base"], fields["score_base_source"] = effective_score(c)
             if router and c["base_url"].startswith(router["url"]):
                 # Per-user 9Router: reachable from the server only, so the CLI calls it through /api/cli/relay/<id>,
                 # with its device token instead of the router key, which never leaves the server.
@@ -1051,7 +1053,7 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
     @app.post("/api/cli/connections", status_code=201)
     def cli_add_connection(body: Connection, request: Request):
         """A model added from the CLI is saved on the account, like one added in Settings → Models."""
-        saved = store.save_connection(body.model_dump(), user_id=request.state.user.id)
+        saved = store.save_connection(body.model_dump(), user_id=request.state.user.id, trusted_measurement=False)
         return {k: v for k, v in saved.items() if k != "secret"}
 
     @app.post("/api/cli/connections/rerank")
@@ -1068,7 +1070,7 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
                     # Say that a strong model can call tools, or known ones would stay ahead of it; newer versions go first.
                     version = re.search(r"gpt-(\d+(?:\.\d+)?)", c["model"])
                     extra = {"tools": True, "priority": max(0, 9 - round((float(version.group(1)) - 5) * 5))} if tier == "strong" and version else {}
-                    store.rerank(c["id"], tier=tier, **extra)
+                    store.rerank(c["id"], only_unscored=True, tier=tier, **extra)
                     changed += 1
         return {"changed": changed}
 
@@ -1091,17 +1093,9 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
             names = ", ".join(c["name"] for c in found[:5]) + (", …" if len(found) > 5 else "")
             raise HTTPException(409, f"{len(found)} models match '{body.search}': {names}. Be more specific.")
         [c] = found
-        if body.score is not None:
-            # The tier before the first override comes back with auto; a second override must not replace it.
-            values = {"score_override": body.score, "tier": tier_for(body.score),
-                      "tier_before_override": c["tier"] if c.get("score_override") is None else c.get("tier_before_override")}
-        else:
-            tier = c.get("tier_before_override") or c["tier"]
-            values = {"score_override": None, "tier_before_override": None,
-                      "tier": tier_for(c["score_measured"]) if c.get("score_measured") is not None else tier}
-        store.rerank(c["id"], **values)
-        score, source = effective_score({**c, **values})
-        return {"model": c["model"], "score": score, "score_source": source}
+        saved = store.set_score_override(c["id"], body.score, request.state.user.id)
+        score, source = effective_score(saved)
+        return {"model": saved["model"], "score": score, "score_source": source}
 
     @app.post("/api/cli/usage")
     def cli_usage(body: CliUsageInput, request: Request):

@@ -1,3 +1,7 @@
+import sys
+
+import pytest
+
 from benchmarks.run import acceptance, extract_code
 from benchmarks.tasks import TASKS
 
@@ -65,11 +69,21 @@ FULL_PAGE = """```html
 ```"""
 
 
-def test_grade_scores_code_and_pages():
+def test_grade_scores_code_in_the_calibration_sandbox():
     from benchmarks.calibrate import grade
+    from benchmarks.isolation import IsolationUnavailable, require_isolation
+    try:
+        require_isolation()
+    except IsolationUnavailable as exc:
+        pytest.skip(str(exc))
     tasks = {t['id']: t for t in TASKS}
     assert grade(tasks['intervals'], GOOD_INTERVALS) == 100
     assert grade(tasks['intervals'], "```python\ndef merge_intervals(iv):\n    return iv\n```") == 0
+
+
+def test_grade_scores_pages():
+    from benchmarks.calibrate import grade
+    tasks = {t['id']: t for t in TASKS}
     assert 50 <= grade(tasks['landing'], FULL_PAGE) <= 100
     assert grade(tasks['website'], "Sorry, I can't.") == 0
 
@@ -85,6 +99,7 @@ def canned(monkeypatch, outputs, calls):
             raise result
         return result
 
+    monkeypatch.setattr(calibrate, 'require_isolation', lambda: None)
     monkeypatch.setattr(calibrate, 'single', fake_single)
     monkeypatch.setattr(calibrate, 'grade', lambda task, output: int(output))
 
@@ -119,7 +134,6 @@ async def test_measure_saves_nothing_when_a_call_errors(store, monkeypatch):
 
 
 async def test_measure_saves_nothing_when_a_call_raises(store, monkeypatch):
-    import pytest
     from benchmarks.calibrate import measure
     from tests.conftest import add_provider
     saved = add_provider(store)
@@ -140,3 +154,43 @@ async def test_measure_uses_at_most_six_requests(store, monkeypatch):
     await measure(store, saved, store.preferences())
     assert len(calls) <= 6
     assert len(calls) == sum(len(ids) for ids in CALIBRATION.values())
+
+
+async def test_calibrate_command_uses_an_owner_and_decrypts_the_connection(store, monkeypatch):
+    from backend import providers
+    from backend.schemas import Connection
+    from benchmarks import calibrate
+
+    other = store.create_user("other", "")
+    model = dict(name="Same", base_url="https://provider.test/v1", model="same", free=True)
+    saved = store.save_connection(Connection(**model, api_key="fake-test-key").model_dump(), user_id=store.user_id)
+    store.save_connection(Connection(**model, api_key="unrelated-key").model_dump(), user_id=other["id"])
+    requests = []
+
+    async def stream(connection, key, *_):
+        requests.append(connection["id"])
+        assert key == "fake-test-key"
+        yield providers.Chunk(text="fixture")
+
+    monkeypatch.setattr(providers, "stream", stream)
+    monkeypatch.setattr(calibrate, "require_isolation", lambda: None)
+    monkeypatch.setattr(calibrate, "grade", lambda *_: 75)
+    monkeypatch.setattr(calibrate, "Config", lambda: store.config)
+    monkeypatch.setattr(sys, "argv", ["calibrate", "same"])
+    await calibrate.main()
+    assert requests == [saved["id"]] * 5
+    assert store.get_connection(saved["id"])["score_measured"] == 75
+
+
+async def test_unavailable_isolation_fails_before_a_provider_call(store, monkeypatch):
+    from tests.conftest import add_provider
+    from benchmarks import calibrate
+
+    def unavailable():
+        raise calibrate.IsolationUnavailable("unavailable")
+
+    saved = add_provider(store)
+    monkeypatch.setattr(calibrate, "require_isolation", unavailable)
+    with pytest.raises(calibrate.IsolationUnavailable, match="unavailable"):
+        await calibrate.measure(store, saved, store.preferences())
+    assert store.get_connection(saved["id"])["score_measured"] is None

@@ -10,7 +10,7 @@ class StrictModel(BaseModel):
 
 
 # Model strength from 0 to 100; anything outside is rejected, never clamped.
-Score = Annotated[int, Field(ge=0, le=100)]
+Score = Annotated[int, Field(strict=True, ge=0, le=100)]
 
 
 class Connection(StrictModel):

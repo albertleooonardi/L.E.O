@@ -6,6 +6,8 @@ pass and 0 otherwise; page tasks score the static page rubric as a percentage. A
 of its tasks, and the overall score is the mean of the skills. If any request fails, nothing is saved, so
 a rate limit never records a model as weak.
 
+Calibration requires a working macOS sandbox for its Python tests.
+
 Only coding and frontend are scored. The design skill isn't: page_rubric checks a page's structure, not
 its visual quality, so a "design" score taken from it would be misleading.
 
@@ -18,6 +20,7 @@ import time
 
 from backend.config import Config
 from backend.store import Store
+from .isolation import IsolationUnavailable, require_isolation, run_isolated
 from .run import acceptance, extract_page, find_connection, page_rubric, single
 from .tasks import TASKS
 
@@ -29,7 +32,7 @@ def grade(task: dict, output: str) -> int:
         page = extract_page(output)
         # No page (a refusal, or advice instead of a page) is 0, not the rubric's vacuous checks on "".
         return 0 if page is None else round(page_rubric(page)[0] * 100)
-    return 100 if acceptance(output, task)[0] else 0
+    return 100 if acceptance(output, task, isolated_runner=run_isolated)[0] else 0
 
 
 async def measure(store, connection: dict, prefs: dict, on_task=None) -> dict | None:
@@ -37,6 +40,7 @@ async def measure(store, connection: dict, prefs: dict, on_task=None) -> dict | 
 
     on_task(task_id, result, score) is called after each request; score is None for a failed one.
     """
+    require_isolation()
     tasks = {t["id"]: t for t in TASKS}
     means = {}
     for skill, ids in CALIBRATION.items():
@@ -68,11 +72,14 @@ def print_task(task_id, result, score):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("model", help="Model ID or name of one saved connection")
+    parser.add_argument("--user", help="Account owning the saved model (defaults to the first account)")
     args = parser.parse_args()
     store = Store(Config())
     try:
-        connection = find_connection(store, args.model)
+        connection = find_connection(store, args.model, args.user)
         result = await measure(store, connection, store.preferences(), print_task)
+    except IsolationUnavailable as exc:
+        raise SystemExit(str(exc)) from exc
     finally:
         store.engine.dispose()
     if result is None:

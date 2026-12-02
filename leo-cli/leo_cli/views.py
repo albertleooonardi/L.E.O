@@ -5,6 +5,8 @@ from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 
+from backend.scoring import effective_score
+
 
 class ModelList:
     def __init__(self, connections, glyphs, query=''):
@@ -41,7 +43,11 @@ class ModelList:
                 cost = ('free' if c.get('free') or c.get('local') else
                         f"${c.get('input_price') or 0:g}/${c.get('output_price') or 0:g}" if c.get('input_price') is not None and c.get('output_price') is not None else 'price unknown')
                 # An older server sends no score; the tier word stands in for it.
-                strength = f"{c['score']} · {c.get('score_source') or 'guess'}" if c.get('score') is not None else c.get('tier', 'standard')
+                if c.get("score") is None:
+                    strength = c.get("tier", "standard")
+                else:
+                    score, source = effective_score(c)
+                    strength = f"{score} · {source}"
                 if width >= 72:
                     table.add_row(name, Text(strength, style='leo.muted'),
                                   Text(tools, style='leo.ok' if tools == 'yes' else 'leo.warn' if tools == 'no' else 'leo.muted'),

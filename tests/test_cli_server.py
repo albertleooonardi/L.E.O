@@ -1,10 +1,11 @@
 """The server side of L.E.O.C.O.D.E: device login, model sync, usage reports, and device revocation."""
 import time
+import uuid
 
 from fastapi.testclient import TestClient
 
 from backend.api import create_app
-from backend.schemas import Connection
+from backend.schemas import Connection, RunInput
 from .conftest import add_provider
 
 
@@ -126,11 +127,14 @@ def test_cli_rerank_skips_scored_models(client, store):
     named = store.save_connection(Connection(name='Named', base_url='http://leo-router-x:20128/v1', model='cx/gpt-6-max', free=True,
                                              tier='standard', api_key='k').model_dump(), user_id=store.user_id)
     _, token = sign_in_device(client, store)
+    score(store, token, 'cx/gpt-6-max', 10)
+    score(store, token, 'cx/gpt-6-max', None)
     with anonymous(store) as cli:
         answer = cli.post('/api/cli/connections/rerank', headers={'Authorization': f'Bearer {token}'})
     assert answer.status_code == 200 and answer.json()['changed'] == 1
     tiers = {c['id']: c['tier'] for c in store.list_connections(store.user_id)}
     assert tiers[measured['id']] == 'light' and tiers[pinned['id']] == 'standard' and tiers[named['id']] == 'strong'
+    assert score(store, token, 'cx/gpt-6-max', None).json()['score'] == 75
 
 
 def score(store, token, search, value):
@@ -221,3 +225,33 @@ def test_score_needs_exactly_one_match(client, store):
     missing = score(store, token, 'nope', 50)
     assert missing.status_code == 404 and missing.json()['detail'] == "No model matches 'nope'"
     assert score(store, token, 'sun', 50).status_code == 404, "another user's models are not found"
+
+
+def test_auto_and_settings_share_owner_scoped_live_scoring(client, store, monkeypatch):
+    from backend import scoring
+
+    model = "ranked-model"
+    body = dict(name="Ranked", model=model, base_url="http://example.test/v1", free=True, tier="strong")
+    saved = client.post("/api/connections", json=body).json()
+    path = "/api/connections/" + saved["id"]
+    other = store.create_user("other", "")
+    store.save_connection(Connection(**body).model_dump(), user_id=other["id"])
+    for uid, status in ((store.user_id, "failed"), (other["id"], "completed")):
+        run = store.create_run(RunInput(prompt="Example", request_id=str(uuid.uuid4())), uid)
+        for _ in range(5):
+            store.add_call(dict(id=str(uuid.uuid4()), run_id=run["id"], stage="answer", provider="Ranked", model=model,
+                                status=status, input_tokens=0, output_tokens=0, reserved_tokens=0, reserved_cost=0, cost=0,
+                                estimated=False, created_at=1.0))
+    monkeypatch.setattr(scoring, "_rankings", {model: 50})
+    assert client.put(path, json={**body, "score_override": 90}).json()["tier"] == "strong"
+    _, token = sign_in_device(client, store)
+    assert score(store, token, model, None).json() == {"model": model, "score": 35, "score_source": "ranking+live"}
+    assert store.get_connection(saved["id"])["tier"] == "light"
+    scoped = client.get("/api/connections").json()[0]
+    assert (scoped["ok"], scoped["failed"], scoped["score"]) == (0, 5, 35)
+    preview = client.post("/api/route", json={"prompt": "What is an API?"}).json()
+    assert preview["candidates"][0]["tier"] == "light"
+    monkeypatch.setattr(scoring, "_rankings", {})
+    cleared = client.put(path, json={**body, "tier": "light", "score_override": None}).json()
+    assert (cleared["tier"], cleared["score"], cleared["score_source"]) == ("standard", 60, "guess+live")
+    assert score(store, token, model, None).json()["score"] == 60

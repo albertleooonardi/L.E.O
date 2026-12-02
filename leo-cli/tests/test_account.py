@@ -277,14 +277,16 @@ async def test_usage_is_reported_once_with_totals_only(account, server):
     store = account.store()
     run = store.create_run(RunInput(prompt='secret plan', mode='quick', request_id=str(uuid.uuid4())), account.user_id)
     with store.engine.begin() as db:
-        for tokens in (100, 300):
+        for status, tokens in (("completed", 100), ("completed", 300), ("limited", 0)):
             db.execute(calls.insert().values(id=str(uuid.uuid4()), run_id=run['id'], stage='generating', provider='OpenRouter · free', model='m-free',
-                                             status='completed', input_tokens=tokens, output_tokens=10, reserved_tokens=0, reserved_cost=0,
-                                             cost=0.001, estimated=False, created_at=time.time(), elapsed_ms=5))
+                                             status=status, input_tokens=tokens, output_tokens=10 if tokens else 0, reserved_tokens=0,
+                                             reserved_cost=0, cost=0.001 if tokens else 0, estimated=False, created_at=time.time(), elapsed_ms=5))
     assert await account.report_usage() == 1
     assert await account.report_usage() == 0, 'nothing is sent twice'
     report = server['browser'].get('/api/usage').json()['cli']
-    assert report['totals'] == {'calls': 2, 'input_tokens': 400, 'output_tokens': 20, 'cost': 0.002}
+    assert report['totals'] == {'calls': 3, 'input_tokens': 400, 'output_tokens': 20, 'cost': 0.002}
+    usage = store.model_usage(account.user_id)['m-free']
+    assert (usage['ok'], usage['failed']) == (2, 0)
 
 
 async def test_logout_revokes_the_device_and_removes_local_keys(account, server):
