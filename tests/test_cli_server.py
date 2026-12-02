@@ -112,3 +112,21 @@ def test_revoking_a_device_signs_it_out(client, store):
         assert cli.post('/api/cli/logout', headers={'Authorization': f'Bearer {second}'}).status_code == 200
         assert cli.get('/api/cli/sync', headers={'Authorization': f'Bearer {second}'}).status_code == 401
     assert client.get('/api/cli/devices').json() == []
+
+
+def test_cli_rerank_skips_scored_models(client, store):
+    """A model with a measured or chosen score keeps the tier that score gives, whatever its name suggests."""
+    store.save_router(store.user_id, 'http://leo-router-x:20128', 'p' * 24)
+    measured = store.save_connection(Connection(name='Measured', base_url='http://leo-router-x:20128/v1', model='cx/gpt-6-sol', free=True,
+                                                tier='standard', api_key='k').model_dump(), user_id=store.user_id)
+    store.save_measurement(measured['id'], 35, {}, 1.0)
+    pinned = store.save_connection(Connection(name='Pinned', base_url='http://leo-router-x:20128/v1', model='cx/gpt-6-pro', free=True,
+                                              tier='standard', score_override=50, api_key='k').model_dump(), user_id=store.user_id)
+    named = store.save_connection(Connection(name='Named', base_url='http://leo-router-x:20128/v1', model='cx/gpt-6-max', free=True,
+                                             tier='standard', api_key='k').model_dump(), user_id=store.user_id)
+    _, token = sign_in_device(client, store)
+    with anonymous(store) as cli:
+        answer = cli.post('/api/cli/connections/rerank', headers={'Authorization': f'Bearer {token}'})
+    assert answer.status_code == 200 and answer.json()['changed'] == 1
+    tiers = {c['id']: c['tier'] for c in store.list_connections(store.user_id)}
+    assert tiers[measured['id']] == 'light' and tiers[pinned['id']] == 'standard' and tiers[named['id']] == 'strong'

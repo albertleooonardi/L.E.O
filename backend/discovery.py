@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import providers
+from .scoring import GUESS
 
 # Anthropic list prices (USD per million input/output tokens) as of 2026-10-06. Suggestions only: L.E.O. never
 # reads live billing, and the owner edits prices per connection. Haiku 5.5 doubles above 100K-token prompts.
@@ -67,7 +68,7 @@ def profile(model_id, description="", thinking=False, context=None, free=None, n
     elif model_id.startswith("gemini-") and tier != "light":
         skills = ["frontend", "design", "general"]  # Gemini's strength, as in the Gemini preset.
     # Everything else is a generalist: it can take any task and loses ties to a specialist.
-    return {"model": model_id, "name": name or model_id, "tier": tier, "skills": skills, "reasoning": bool(thinking), "tools": tools,
+    return {"model": model_id, "name": name or model_id, "tier": tier, "score_guess": GUESS[tier], "skills": skills, "reasoning": bool(thinking), "tools": tools,
             "context_window": max(1024, min(int(context or 32768), 2000000)), "free": free, "description": (description or "")[:240]}
 
 
@@ -136,7 +137,7 @@ async def discover(connection, key, transport=None):
             tier = {"opus": "strong", "fable": "strong", "mythos": "strong", "sonnet": "standard", "haiku": "light"}[family.group(1)]
             skills = {"strong": ["coding", "backend", "frontend", "design", "reasoning"], "standard": ["coding", "backend", "frontend"], "light": []}[tier]
             price = CLAUDE_PRICES.get(re.sub(r"-\d{8}$", "", model_id))  # Dated snapshots share their family's price.
-            models.append({"model": model_id, "name": item.get("display_name") or model_id, "tier": tier, "skills": skills,
+            models.append({"model": model_id, "name": item.get("display_name") or model_id, "tier": tier, "score_guess": GUESS[tier], "skills": skills,
                            # Effort control exists from 4.6 on; earlier models reject it.
                            "reasoning": number >= 4.6, "tools": True,
                            "context_window": max(1024, min(int(item.get("max_input_tokens") or 200000), 2000000)),

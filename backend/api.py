@@ -1047,7 +1047,8 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         uid, changed = request.state.user.id, 0
         router = store.get_router(uid)
         for c in store.list_connections(uid) if router else []:
-            if c["base_url"].startswith(router["url"]):
+            # A model with a chosen or measured score takes its tier from that score, not from its name.
+            if c["base_url"].startswith(router["url"]) and c.get("score_override") is None and c.get("score_measured") is None:
                 tier = profile(c["model"])["tier"]
                 if tier != c["tier"]:
                     # Say that a strong model can call tools, or known ones would stay ahead of it; newer versions go first.

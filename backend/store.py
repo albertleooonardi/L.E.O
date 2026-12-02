@@ -9,11 +9,12 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from sqlalchemy import (JSON, Boolean, Column, Float, Integer, MetaData, String, Table, Text, UniqueConstraint,
-                        and_, create_engine, delete, event, func, insert, inspect, or_, select, text, update)
+                        and_, case, create_engine, delete, event, func, insert, inspect, or_, select, text, update)
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 
 from .config import Config
 from .router import STARTER_SKILLS
+from .scoring import tier_for
 from .schemas import Preferences
 
 
@@ -505,15 +506,20 @@ class Store:
                  "cooldown_until": row["cooldown_until"], **({"secret": row["secret"]} if private else {})} for row in rows]
 
     def model_usage(self):
-        """Per model: completed calls and their average input and output tokens, for cost-aware routing."""
-        query = select(calls.c.model, func.count(), func.avg(calls.c.input_tokens), func.avg(calls.c.output_tokens)).where(
-            calls.c.status == "completed").group_by(calls.c.model)
+        """Per model: completed calls and their average input and output tokens, for cost-aware routing, and how many calls
+        completed (ok) or failed, for the live score adjustment. Calls stopped by a rate or quota limit count in neither."""
+        done = calls.c.status == "completed"
+        query = select(calls.c.model, func.sum(case((done, 1), else_=0)), func.sum(case((calls.c.status == "failed", 1), else_=0)),
+                       func.avg(case((done, calls.c.input_tokens))), func.avg(case((done, calls.c.output_tokens)))).where(
+            calls.c.status.in_(("completed", "failed"))).group_by(calls.c.model)
         with self.engine.connect() as db:
-            return {model: {"calls": n, "avg_input_tokens": round(a or 0), "avg_output_tokens": round(b or 0)} for model, n, a, b in db.execute(query)}
+            return {model: {"calls": int(ok), "ok": int(ok), "failed": int(failed), "avg_input_tokens": None if a is None else round(a),
+                            "avg_output_tokens": None if b is None else round(b)} for model, ok, failed, a, b in db.execute(query)}
 
     def with_usage(self, connections_list):
         usage = self.model_usage()
-        return [{**c, "calls": 0, "avg_input_tokens": None, "avg_output_tokens": None, **usage.get(c["model"], {})} for c in connections_list]
+        return [{**c, "calls": 0, "ok": 0, "failed": 0, "avg_input_tokens": None, "avg_output_tokens": None, **usage.get(c["model"], {})}
+                for c in connections_list]
 
     def get_connection(self, connection_id: str, user_id: str | None = None, private=False):
         query = select(connections).where(connections.c.id == connection_id)
@@ -606,6 +612,17 @@ class Store:
         """Change a connection's routing profile (tier, tools, priority), and nothing else."""
         with self.engine.begin() as db:
             config = db.execute(select(connections.c.config).where(connections.c.id == connection_id)).scalar()
+            db.execute(update(connections).where(connections.c.id == connection_id).values(config={**config, **values}))
+
+    def save_measurement(self, connection_id: str, overall: int, skill_scores: dict[str, int], measured_at: float) -> None:
+        """Record a measured score; the tier follows it unless the owner chose a score themselves."""
+        with self.engine.begin() as db:
+            config = db.execute(select(connections.c.config).where(connections.c.id == connection_id)).scalar()
+            if config is None:
+                raise KeyError(connection_id)
+            values = {"score_measured": overall, "skill_scores": dict(skill_scores), "measured_at": measured_at}
+            if config.get("score_override") is None:
+                values["tier"] = tier_for(overall)
             db.execute(update(connections).where(connections.c.id == connection_id).values(config={**config, **values}))
 
     def mark_reasoning(self, connection_id):

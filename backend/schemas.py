@@ -1,5 +1,5 @@
 import re
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
@@ -7,6 +7,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator, field_valida
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+# Model strength from 0 to 100; anything outside is rejected, never clamped.
+Score = Annotated[int, Field(ge=0, le=100)]
 
 
 class Connection(StrictModel):
@@ -31,6 +35,11 @@ class Connection(StrictModel):
     reasoning: bool = False
     # Native tool calling, which agent mode needs: True/False when known, None until the first agent call finds out.
     tools: bool | None = None
+    # Strength 0-100: one the owner chose, one measured by a test run (overall and per skill), and when it was measured.
+    score_override: Score | None = None
+    score_measured: Score | None = None
+    skill_scores: dict[str, Score] = Field(default_factory=dict, max_length=40)
+    measured_at: float | None = Field(default=None, allow_inf_nan=False)
 
     @field_validator("base_url")
     @classmethod
@@ -183,6 +192,11 @@ class DiscoveredModel(BaseModel):
     free: bool | None = None
     input_price: float | None = Field(default=None, ge=0, le=10000, allow_inf_nan=False)
     output_price: float | None = Field(default=None, ge=0, le=10000, allow_inf_nan=False)
+    # Strength 0-100: one the owner chose, one measured by a test run (overall and per skill), and when it was measured.
+    score_override: Score | None = None
+    score_measured: Score | None = None
+    skill_scores: dict[str, Score] = Field(default_factory=dict, max_length=40)
+    measured_at: float | None = Field(default=None, allow_inf_nan=False)
 
 
 class AdoptModels(StrictModel):

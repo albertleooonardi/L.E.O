@@ -123,3 +123,13 @@ def test_search_test_explains_missing_setup_and_settings_validate_url(client):
     assert bad.status_code == 422
     good = client.put('/api/settings', json={**client.get('/api/settings').json(), 'search_url': 'http://localhost:8888/'})
     assert good.status_code == 200 and good.json()['search_url'] == 'http://localhost:8888'
+
+
+def test_connection_rejects_out_of_range_scores(client):
+    body = Connection(name='Scored', base_url='https://example.test/v1', model='test').model_dump()
+    saved = client.post('/api/connections', json=body).json()
+    assert client.put('/api/connections/' + saved['id'], json={**body, 'score_override': 101}).status_code == 422
+    assert client.put('/api/connections/' + saved['id'], json={**body, 'score_override': -1}).status_code == 422
+    assert client.put('/api/connections/' + saved['id'], json={**body, 'skill_scores': {'coding': 101}}).status_code == 422
+    accepted = client.put('/api/connections/' + saved['id'], json={**body, 'score_override': 80, 'skill_scores': {'coding': 70}})
+    assert accepted.status_code == 200 and accepted.json()['score_override'] == 80 and accepted.json()['skill_scores'] == {'coding': 70}

@@ -4,7 +4,7 @@ import httpx
 
 from backend.router import STARTER_SKILLS, choose_mode, classify, rank
 from backend.schemas import Connection
-from .conftest import make_run, sse_response
+from .conftest import add_provider, make_run, sse_response
 from .test_orchestrator import execute
 
 SKILLS = [{**s, "enabled": True} for s in STARTER_SKILLS]
@@ -207,3 +207,43 @@ def test_a_pin_on_an_ineligible_connection_is_ignored(store):
     assert names(tier='strong', pin='no-such-id') == ['strong-a', 'standard-a', 'light-a']
     store.cooldown(ids['light-a'], 600)
     assert names(tier='strong', pin=ids['light-a']) == ['strong-a', 'standard-a']
+
+
+def test_rerank_keeps_measured_and_override_scores(store):
+    saved = store.save_connection(Connection(name='Scored', base_url='http://local.test/v1', model='scored-model').model_dump(), user_id=store.user_id)
+    store.save_measurement(saved['id'], 64, {'coding': 70}, 1.0)
+    store.rerank(saved['id'], tier='strong')
+    kept = store.get_connection(saved['id'])
+    assert kept['score_measured'] == 64 and kept['skill_scores'] == {'coding': 70} and kept['measured_at'] == 1.0
+    assert kept['tier'] == 'strong'
+
+
+def test_save_measurement_sets_the_tier_unless_overridden(store):
+    plain = store.save_connection(Connection(name='Plain', base_url='http://local.test/v1', model='plain', tier='strong').model_dump(), user_id=store.user_id)
+    pinned = store.save_connection(Connection(name='Pinned', base_url='http://local.test/v1', model='pinned', tier='strong', score_override=80).model_dump(),
+                                   user_id=store.user_id)
+    store.save_measurement(plain['id'], 35, {}, 2.0)
+    store.save_measurement(pinned['id'], 35, {}, 2.0)
+    assert store.get_connection(plain['id'])['tier'] == 'light'
+    assert store.get_connection(pinned['id'])['tier'] == 'strong' and store.get_connection(pinned['id'])['score_measured'] == 35
+
+
+def test_model_usage_counts_ok_and_failed_but_not_limited(store):
+    import uuid
+    add_provider(store)
+    run = make_run(store)
+    for status, tokens in (('completed', 100), ('failed', 900), ('limited', 900)):
+        store.add_call(dict(id=str(uuid.uuid4()), run_id=run['id'], stage='answer', provider='p', model='m', status=status, input_tokens=tokens,
+                            output_tokens=tokens, reserved_tokens=0, reserved_cost=0, cost=0, estimated=False, created_at=1.0))
+    usage = store.model_usage()['m']
+    assert usage['ok'] == 1 and usage['failed'] == 1
+    assert usage['calls'] == 1 and usage['avg_input_tokens'] == 100 and usage['avg_output_tokens'] == 100, 'averages stay over completed calls'
+    store.add_call(dict(id=str(uuid.uuid4()), run_id=run['id'], stage='answer', provider='p', model='only-failed', status='failed', input_tokens=5,
+                        output_tokens=5, reserved_tokens=0, reserved_cost=0, cost=0, estimated=False, created_at=1.0))
+    assert store.model_usage()['only-failed'] == {'calls': 0, 'ok': 0, 'failed': 1, 'avg_input_tokens': None, 'avg_output_tokens': None}
+
+
+def test_with_usage_gives_zero_counts_for_unused_models(store):
+    saved = store.save_connection(Connection(name='Unused', base_url='http://local.test/v1', model='unused').model_dump(), user_id=store.user_id)
+    [c] = [c for c in store.with_usage(store.list_connections(store.user_id)) if c['id'] == saved['id']]
+    assert c['ok'] == 0 and c['failed'] == 0
