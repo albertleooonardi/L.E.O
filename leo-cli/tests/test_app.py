@@ -1016,10 +1016,11 @@ async def test_models_score_calls_the_server_then_syncs(ui, account, monkeypatch
     await ui.command('/models score sol auto')
     await ui.command('/models score sol 101')
     await ui.command('/models score sol')
+    await ui.command('/models score sol ²')
     out = text_of(ui.console)
     assert asked == [('sol', 85), ('sol', None)], 'a bad value never reaches the server'
     assert 'gpt-5.6-sol → 85 · override' in out and 'gpt-5.6-sol → 55 · guess' in out
-    assert out.count('Use a number from 0 to 100, or auto.') == 2
+    assert out.count('Use a number from 0 to 100, or auto.') == 3, 'a superscript digit is not a number either'
 
 
 async def test_leocode_models_score_works_without_the_prompt(account, monkeypatch, capsys):

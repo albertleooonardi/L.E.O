@@ -126,7 +126,7 @@ def parse_score(value):
     """The score typed after /models score NAME: a whole number 0-100, None for auto, or False if it is neither."""
     if value.lower() == "auto":
         return None
-    return int(value) if value.isdigit() and int(value) <= 100 else False
+    return int(value) if value.isascii() and value.isdigit() and int(value) <= 100 else False
 
 
 def score_line(result):

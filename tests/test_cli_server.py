@@ -163,6 +163,19 @@ def test_score_auto_clears_the_override(client, store):
     assert stored.get('score_override') is None and stored['tier'] == 'light'
 
 
+def test_score_prefers_an_exact_match_over_longer_names(client, store):
+    """The full id picks the plain model even though its variants contain it; a part shared by all three is still ambiguous."""
+    plain = add_model(store, 'Codex · gpt-5.6-sol', 'cx/gpt-5.6-sol')
+    long = add_model(store, 'Codex · gpt-5.6-sol[1m]', 'cx/gpt-5.6-sol[1m]')
+    add_model(store, 'Codex · gpt-5.6-sol-review', 'cx/gpt-5.6-sol-review')
+    _, token = sign_in_device(client, store)
+    assert score(store, token, 'gpt-5.6-sol', 80).json()['model'] == 'cx/gpt-5.6-sol'
+    assert score(store, token, 'CX/GPT-5.6-SOL', 81).json()['model'] == 'cx/gpt-5.6-sol', 'the whole id, any case'
+    assert score(store, token, 'sol[1m]', 60).json()['model'] == 'cx/gpt-5.6-sol[1m]'
+    assert score(store, token, 'sol', 50).status_code == 409
+    assert store.get_connection(plain['id'])['score_override'] == 81 and store.get_connection(long['id'])['score_override'] == 60
+
+
 def test_score_auto_restores_the_tier_from_before_the_override(client, store):
     """Two overrides in a row, then auto: the model is back to the guess for the tier it had before either."""
     sol = add_model(store, 'Sol', 'gpt-5.6-sol', tier='standard')

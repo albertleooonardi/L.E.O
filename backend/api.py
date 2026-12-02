@@ -1083,6 +1083,10 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         found = [c for c in store.list_connections(request.state.user.id) if needle in c["model"].lower() or needle in c["name"].lower()]
         if not found:
             raise HTTPException(404, f"No model matches '{body.search}'")
+        # A name contained in other names (gpt-5.6-sol in gpt-5.6-sol-review) is chosen when typed in full.
+        exact = [c for c in found if needle in {c["model"].lower(), c["model"].lower().rsplit("/", 1)[-1], c["name"].lower(),
+                                                c["name"].lower().split(" · ")[-1]}]
+        found = exact if len(exact) == 1 else found
         if len(found) > 1:
             names = ", ".join(c["name"] for c in found[:5]) + (", …" if len(found) > 5 else "")
             raise HTTPException(409, f"{len(found)} models match '{body.search}': {names}. Be more specific.")
