@@ -64,8 +64,8 @@ models by fit and cost. Failed calls fall back to the next model.
 </td>
 <td width="50%" valign="top">
 
-**A coding agent in your terminal.** `leocode` plans, delegates to a tree of agents, edits files, runs tests, and asks
-before each change.
+**A coding agent in your terminal.** `leocode` works like a small software house: a strong lead plans and reviews,
+cheaper developers edit files and run tests, and each keeps one model for its whole task. It asks before each change.
 
 </td>
 </tr>
@@ -689,11 +689,7 @@ one-command install checked on macOS, Linux, and Windows **29 November 2026**.
 | Failure cascade | Gemma was rate-limited; Nemotron took over and returned `QA_OK`. |
 | Budget resume | Completed on call 15 after one extension, with no repeated worker calls. |
 
-**Two policy defects remain:** a pinned reviewer can review its own answer, and an insufficient light specialist can
-outrank a stronger fallback model. The audit reproduces both. Against Codex on the same model, leocode used about half
-the tokens (see [Benchmarks](#benchmarks-leocode-against-codex-and-hermes)); a multi-level tree against one strong model
-is still to be measured. WSL2 on a real Windows PC (its install, the restart, and
-the first Ubuntu launch) and the nine sign-in connectors have not been verified yet.
+What is still open is listed under [Not done yet](#not-done-yet).
 
 [Full QA report](docs/qa/algorithm-verification-2026-11-11.md) ·
 [Personal-install verification](docs/qa/personal-install-2026-11-11.md) ·
