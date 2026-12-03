@@ -216,11 +216,12 @@ over a standard generalist and produce an inaccurate “strongest available” r
 ```text
 if this stage completed before (a resumed run):  return the saved result
 queue = ranked candidates − disabled − cooling down − accounts at their shared limit
+if the calling agent has a model of its own (its pin) and it is still in the queue:  move it to the front
 for model in queue:
     fit the context: keep system + request, drop the oldest whole turns that do not fit
     reserve: input bound (UTF-8 bytes / 3) + output cap; stop if calls, tokens, or cost would exceed the run's budget
     stream the response (text, tool calls, usage), publishing tokens as events
-    on success: replace the reservation with provider-reported usage, checkpoint, return
+    on success: replace the reservation with provider-reported usage (cache reads and writes included), checkpoint, return
     on failure:
         429 with a short wait (≤ 20 s) on the first choice  → wait once and retry it, rather than use a weaker model
         account-wide limit (e.g. OpenRouter free requests a day) → skip every model on that account until it resets
@@ -261,6 +262,13 @@ three free models before a paid backup.
 - **Approvals are checkpoints.** A question (an edit, a command, a push, a budget extension) raises `NeedsApproval`.
   The run is saved as `waiting` and resumes from the transcript once you answer, so nothing runs twice.
 - **Steering.** Messages you send while it works are added to the lead agent's transcript.
+- **One model per agent.** Routing picks an agent's model on its first step, and every later step goes back to it
+  (`pin` in `Orchestrator.call`). If that model fails and a fallback answers, the agent keeps the fallback only when it
+  is as strong, not paid where the old one was free, and not replacing a model you assigned in Settings; otherwise the
+  fallback covers that one step. Pins are saved in the run, so a resumed run keeps them. A switch is shown as a warning.
+- **Prompt caching.** An agent's transcript only grows, so a stable model can reuse it. Anthropic agent calls mark the
+  last tool and the last message for caching; OpenAI-style APIs cache stable prefixes on their own. Cached input tokens
+  are counted per run, and Anthropic cache writes are priced at 1.25× input. One-off calls are not marked.
 - **Compaction.** At 60% of the context allowance, older steps are summarized by a light model. The task and recent
   steps are kept, and tool results stay with their calls.
 - **Limits:** 80 steps for the lead agent (extendable on approval) and 40 for a sub-agent per attempt. The whole run
@@ -294,8 +302,10 @@ flowchart TB
   instead of doing it on the expensive model.
 - **Review on evidence.** When a child reports, the parent also gets what the engine **saw** it do: files written, and
   commands with their exit codes and last lines, cut to 4,000 characters. Parents can compare a child's claims against the recorded execution evidence.
+- **Each node keeps its model.** A child is routed once at its level's strength and keeps that model for every step and
+  for a same-level retry, like a developer fixing their own work.
 - **Retry ladder.** After a reject, the same child gets one more try with the feedback. Then the next stronger model
-  takes over the same conversation for one try. After that the subtask counts as failed, and the final answer ends with
+  takes over the same conversation for one try (the node's pin is cleared so it can move). After that the subtask counts as failed, and the final answer ends with
   a **Not finished** list.
 - **Nothing skips review.** A parent that tries to finish with unreviewed children is reminded up to twice. After that,
   the work is marked *not reviewed* and stays visible.
