@@ -314,7 +314,7 @@ class Orchestrator:
                 streamed = False
             started, text, pending = time.monotonic(), "", ""
             last_flush = started
-            input_tokens = output_tokens = None
+            input_tokens = output_tokens = cached_tokens = None
             finish = None
             calls = providers.ToolCalls()
             try:
@@ -329,6 +329,8 @@ class Orchestrator:
                             input_tokens = chunk.input_tokens
                         if chunk.output_tokens is not None:
                             output_tokens = chunk.output_tokens
+                        if chunk.cached_tokens is not None:
+                            cached_tokens = chunk.cached_tokens
                         if chunk.finish and not (finish and chunk.finish == "stop"):
                             finish = chunk.finish  # Keep a specific reason (refusal, length) over a trailing generic stop.
                         if (visible or stream) and pending and time.monotonic() - last_flush >= 0.12:
@@ -372,8 +374,10 @@ class Orchestrator:
                     self.state["last_generator"] = provider["model"]
                 if tool_calls and provider.get("tools") is not True:
                     self.store.mark_tools(provider["id"], True)
+                if cached_tokens:
+                    self.state["cached_tokens"] = self.state.get("cached_tokens", 0) + cached_tokens
                 result = ({"text": text, "tool_calls": tool_calls, "model": provider["model"], "provider_id": provider["id"],
-                           "cached_tokens": None} if tools else text)
+                           "cached_tokens": cached_tokens} if tools else text)
                 self.state["completed"][stage] = result
                 self.save(usage=self.usage(), **({"output": text} if visible else {}))
                 return result

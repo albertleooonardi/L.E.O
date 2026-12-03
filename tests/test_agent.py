@@ -442,3 +442,16 @@ async def test_after_a_fallback_the_agent_stays_on_the_model_that_answered(store
     assert hosts == ['local.test', 'local.test', 'b.test', 'b.test', 'b.test']
     messages = [json.loads(e['data'])['message'] if isinstance(e['data'], str) else e['data']['message'] for e in store.events_of(run['id'], 'warning')]
     assert any('main: moved from test-model to backup after a failed call.' in m for m in messages)
+
+
+async def test_cached_input_tokens_are_added_up_for_the_run(store):
+    add_provider(store)
+
+    def handler(request):
+        done = bool(results(json.loads(request.content)))
+        reply = tool_reply(text='Done') if done else tool_reply([('w', 'write_file', {'path': 'a.py', 'content': '1'})])
+        return httpx.Response(200, text=reply.text.replace('"prompt_tokens": 100', '"prompt_tokens": 100, "prompt_tokens_details": {"cached_tokens": 60}'),
+                              headers={'content-type': 'text/event-stream'})
+
+    _, result = await run_agent(store, FakeSandbox(), handler)
+    assert result['status'] == 'completed' and result['state']['cached_tokens'] == 120
