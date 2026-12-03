@@ -180,3 +180,30 @@ def test_a_tier_orders_candidates_by_strength_then_stronger_then_weaker(store):
     assert names(tier='standard') == ['standard-a', 'standard-untried', 'strong-a', 'light-a']
     assert names(tier='light') == ['light-a', 'standard-a', 'standard-untried', 'strong-a']
     assert names(tier='strong') == ['strong-a', 'standard-a', 'standard-untried', 'light-a']
+
+
+def pinned_engine(store):
+    from backend.orchestrator import Orchestrator
+    ids = {}
+    for name, tier in (('strong-a', 'strong'), ('standard-a', 'standard'), ('light-a', 'light')):
+        ids[name] = store.save_connection(Connection(name=name, base_url=f'http://{name}.test/v1', model=name, free=True, tier=tier, tools=True).model_dump(),
+                                          user_id=store.user_id)['id']
+    run = make_run(store)
+    engine = Orchestrator(store, store.get_run(run['id'], store.user_id, True), 'test-worker')
+
+    def names(tier=None, pin=None):
+        return [c['model'] for c in engine.candidates('subagent', tools=True, tier=tier, pin=pin)[0]]
+    return engine, ids, names
+
+
+def test_a_pin_puts_that_connection_first_whatever_the_ranking(store):
+    engine, ids, names = pinned_engine(store)
+    assert names(tier='strong', pin=ids['light-a']) == ['light-a', 'strong-a', 'standard-a']  # The rest keep their order.
+    assert engine.candidates('agent', tools=True, pin=ids['light-a'])[1] == 'kept for this agent'
+
+
+def test_a_pin_on_an_ineligible_connection_is_ignored(store):
+    engine, ids, names = pinned_engine(store)
+    assert names(tier='strong', pin='no-such-id') == ['strong-a', 'standard-a', 'light-a']
+    store.cooldown(ids['light-a'], 600)
+    assert names(tier='strong', pin=ids['light-a']) == ['strong-a', 'standard-a']

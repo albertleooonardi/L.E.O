@@ -104,10 +104,11 @@ class Orchestrator:
                 "review_passed": self.state.get("review_passed"), "static_checks": self.state.get("checks", []),
                 "route": self.state.get("route")}
 
-    def candidates(self, role, skill=None, difficulty=None, tools=False, tier=None):
+    def candidates(self, role, skill=None, difficulty=None, tools=False, tier=None, pin=None):
         """Eligible connections in the order to try them, and why the first was chosen.
 
-        With a `tier`, models of that strength come first, then stronger ones (nearest first), then weaker ones."""
+        With a `tier`, models of that strength come first, then stronger ones (nearest first), then weaker ones.
+        A `pin` (a connection ID) goes first while it is still eligible: an agent keeps the model it started with."""
         selected = self.prefs.get(f"{role}_id")
         blocked = self.store.blocked_quotas()
         choices = [{"skills": [], "tier": "standard", "reasoning": False, **p} for p in self.state["providers"]
@@ -149,6 +150,9 @@ class Orchestrator:
                 reason += "; no free model available, using a paid backup"
         if tools and not tier:
             ordered = sorted(ordered, key=lambda p: p.get("tools") is not True)
+        if pin and any(p["id"] == pin for p in ordered):
+            ordered = sorted(ordered, key=lambda p: p["id"] != pin)  # Last, so no other ordering can override it.
+            reason = "kept for this agent"
         return ordered, reason
 
     def requests_left(self, provider):
@@ -258,7 +262,7 @@ class Orchestrator:
         return call_id
 
     async def call(self, stage, role, prompt, history=None, system=None, output_limit=None, visible=False, skill=None, difficulty=None,
-                   messages=None, tools=None, stream=False, tier=None):
+                   messages=None, tools=None, stream=False, tier=None, pin=None):
         """One model call with fallback across eligible connections; completed stages are reused on recovery.
 
         Agents pass a whole transcript as `messages` and tool schemas as `tools`; the result is then
@@ -267,7 +271,7 @@ class Orchestrator:
         self.check()
         if stage in self.state["completed"]:
             return self.state["completed"][stage]
-        choices, reason = self.candidates(role, skill, difficulty, bool(tools), tier)
+        choices, reason = self.candidates(role, skill, difficulty, bool(tools), tier, pin)
         tool_bytes = len(json.dumps(tools)) // 3 if tools else 0
         # Match thinking effort to the task: simple work should not run at full effort.
         effort = EFFORT.get(difficulty or "light") if self.prefs.get("smart_routing", True) else None
@@ -368,7 +372,8 @@ class Orchestrator:
                     self.state["last_generator"] = provider["model"]
                 if tool_calls and provider.get("tools") is not True:
                     self.store.mark_tools(provider["id"], True)
-                result = {"text": text, "tool_calls": tool_calls, "model": provider["model"]} if tools else text
+                result = ({"text": text, "tool_calls": tool_calls, "model": provider["model"], "provider_id": provider["id"],
+                           "cached_tokens": None} if tools else text)
                 self.state["completed"][stage] = result
                 self.save(usage=self.usage(), **({"output": text} if visible else {}))
                 return result
