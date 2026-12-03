@@ -2,8 +2,9 @@
 
 1. build  - build a small app from an empty workspace, with tests.
 2. fix    - make a project's failing tests pass without breaking the passing ones.
-3. long   - add authentication to an app and document it: a long run that should delegate to a research and a
-            testing sub-agent and survive a worker restart.
+3. long   - add authentication to an app and document it: several parts (choose an approach, code, tests, docs).
+
+Prompts name no agent features (sub-agents, trees), so any coding agent gets the same task; only the outcome is graded.
 
 `files` are uploaded before the run. `hidden` files are written only after the run, then `check` runs in the
 sandbox; a non-zero exit code fails the task. The model never sees the hidden files.
@@ -122,9 +123,12 @@ sys.path.insert(0, "/workspace")
 os.chdir("/tmp")
 from fastapi.testclient import TestClient
 import app as module
-client = TestClient(module.app)
 
 def test_contract():
+    with TestClient(module.app) as client:  # Runs startup, where apps usually create their tables.
+        contract(client)
+
+def contract(client):
     created = client.post("/todos", json={"title": "Write tests"})
     assert created.status_code == 201
     todo = created.json()
@@ -158,8 +162,8 @@ def test_more_cases():
     },
     {
         "id": "long",
-        "prompt": "Add authentication to this notes API and document it. Use a research sub-agent to compare token-based options for "
-                  "FastAPI and recommend one, and a testing sub-agent to write the tests. Requirements: POST /auth/register "
+        "prompt": "Add authentication to this notes API and document it. Compare token-based options for FastAPI and pick one, "
+                  "and write tests for it. Requirements: POST /auth/register "
                   "{username, password} -> 201; POST /auth/login {username, password} -> 200 {access_token, token_type: \"bearer\"}; "
                   "every /notes endpoint requires 'Authorization: Bearer <token>' and returns 401 without a valid one; notes belong "
                   "to the user who created them (other users get 404); passwords are hashed, never stored in plain text; /health "
@@ -189,6 +193,5 @@ def test_auth_contract():
 '''},
         "check": "cd /workspace && python -m pytest -q tests hidden_test_auth.py && grep -qi 'auth' README.md && "
                  "! grep -rq 's3cret-pass' --include='*.db' --include='*.json' . 2>/dev/null",
-        "expect": {"subagent_skills": ["research", "coding"], "min_steps": 50},
     },
 ]
