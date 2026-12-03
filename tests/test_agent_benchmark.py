@@ -66,5 +66,5 @@ def test_run_summary_counts_steps_subagents_and_recovery():
     summary = summarize_events(events)
     assert summary["steps"] == 2 and summary["lead_steps"] == 1 and summary["subagent_skills"] == ["research"]
     assert summary["resumed"] and summary["approvals"] == ["budget"] and summary["models"] == ["m1", "m2"]
-    long = next(t for t in AGENT_TASKS if t["id"] == "long")
-    assert expectations(long, summary) == ["no coding sub-agent", "2 steps, expected at least 50"]
+    delegating = {"expect": {"subagent_skills": ["research", "coding"], "min_steps": 50}}  # Task prompts no longer ask for sub-agents.
+    assert expectations(delegating, summary) == ["no coding sub-agent", "2 steps, expected at least 50"]

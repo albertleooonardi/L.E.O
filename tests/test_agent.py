@@ -262,7 +262,7 @@ async def test_steering_message_reaches_the_agent(store, client):
 
 
 async def test_worker_crash_resumes_from_the_saved_transcript(store):
-    add_provider(store)
+    provider = add_provider(store)
     from sqlalchemy import update
     from backend.store import runs
     sandbox = FakeSandbox()
@@ -287,6 +287,7 @@ async def test_worker_crash_resumes_from_the_saved_transcript(store):
     await process_one(store, 'w2', httpx.MockTransport(handler), sandbox)
     result = store.get_run(run['id'], store.user_id)
     assert first['state']['agent']['transcripts']['main'][-1]['role'] == 'tool'
+    assert first['state']['agent']['models'] == {'main': provider['id']}  # The pin survives the crash.
     assert result['status'] == 'completed' and result['output'] == 'Resumed and finished.'
     assert seen.count(0) == 1  # The write step ran once.
 
@@ -419,3 +420,59 @@ def test_old_agent_chats_stay_readable_but_take_no_new_messages(store):
         assert client.get(f"/api/conversations/{run['conversation_id']}").status_code == 200
         later = client.post('/api/runs', json={'prompt': 'and now?', 'conversation_id': run['conversation_id'], 'request_id': 'agent-old-2'})
         assert later.status_code == 409 and 'L.E.O.C.O.D.E' in later.json()['detail']
+
+
+async def test_after_a_fallback_the_agent_stays_on_the_model_that_answered(store, monkeypatch):
+    from backend.store import Store
+    monkeypatch.setattr(Store, 'cooldown', lambda *a, **k: None)  # The first model is eligible again right away.
+    add_provider(store, priority=1)
+    store.save_connection(Connection(name='Backup', base_url='http://b.test/v1', model='backup', free=True, priority=50).model_dump(), user_id=store.user_id)
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.url.host)
+        if request.url.host == 'local.test' and hosts.count('local.test') == 2:
+            return httpx.Response(500, text='overloaded')
+        if len(results(json.loads(request.content))) < 3:
+            return tool_reply([(f'w{len(hosts)}', 'write_file', {'path': f'f{len(hosts)}.py', 'content': '1'})])
+        return tool_reply(text='Done')
+
+    run, result = await run_agent(store, FakeSandbox(), handler)
+    assert result['status'] == 'completed'
+    assert hosts == ['local.test', 'local.test', 'b.test', 'b.test', 'b.test']
+    messages = [json.loads(e['data'])['message'] if isinstance(e['data'], str) else e['data']['message'] for e in store.events_of(run['id'], 'warning')]
+    assert any('main: moved from test-model to backup after a failed call.' in m for m in messages)
+
+
+async def test_cached_input_tokens_are_added_up_for_the_run(store):
+    add_provider(store)
+
+    def handler(request):
+        done = bool(results(json.loads(request.content)))
+        reply = tool_reply(text='Done') if done else tool_reply([('w', 'write_file', {'path': 'a.py', 'content': '1'})])
+        return httpx.Response(200, text=reply.text.replace('"prompt_tokens": 100', '"prompt_tokens": 100, "prompt_tokens_details": {"cached_tokens": 60}'),
+                              headers={'content-type': 'text/event-stream'})
+
+    _, result = await run_agent(store, FakeSandbox(), handler)
+    assert result['status'] == 'completed' and result['state']['cached_tokens'] == 120
+
+
+async def test_a_weaker_fallback_does_not_replace_the_agents_model(store, monkeypatch):
+    from backend.store import Store
+    monkeypatch.setattr(Store, 'cooldown', lambda *a, **k: None)  # The strong model is eligible again right away.
+    strong = add_provider(store, tier='strong')
+    store.save_connection(Connection(name='Weaker', base_url='http://b.test/v1', model='weaker', free=True, tier='standard').model_dump(), user_id=store.user_id)
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.url.host)
+        if request.url.host == 'local.test' and hosts.count('local.test') == 2:
+            return httpx.Response(500, text='overloaded')
+        if len(results(json.loads(request.content))) < 3:
+            return tool_reply([(f'w{len(hosts)}', 'write_file', {'path': f'f{len(hosts)}.py', 'content': '1'})])
+        return tool_reply(text='Done')
+
+    run, result = await run_agent(store, FakeSandbox(), handler)
+    assert result['status'] == 'completed'
+    assert hosts == ['local.test', 'local.test', 'b.test', 'local.test', 'local.test']  # The weaker model only covered one step.
+    assert result['state']['agent']['models']['main'] == strong['id']

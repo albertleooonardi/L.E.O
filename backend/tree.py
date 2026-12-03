@@ -127,7 +127,7 @@ class TreeRun(AgentRun):
         return answer
 
     def call_options(self, name):
-        return {"tier": self.tree["nodes"][name]["tier"]}
+        return {**super().call_options(name), "tier": self.tree["nodes"][name]["tier"]}
 
     def current_tools(self, name, tools):
         return self.toolset(name, lead=name == "main")  # Running low on requests can change them.
@@ -354,6 +354,8 @@ How to work:
             self.state["transcripts"][agent].append({"role": "user", "content": f"Your parent reviewed your work and sent it back:\n{feedback}"})
             self.state["steps"][agent] = 0
             # The last try goes to the next stronger model, with the same conversation.
+            if attempt == MAX_ATTEMPTS and self.state["models"].pop(agent, None):
+                self.store.event(self.o.id, "warning", {"message": f"{agent}: moves to a new model for its last attempt at a stronger tier."})
             self.update(agent, attempt=attempt, status="retrying", tier=self.levels()[node["level"] - 1] if attempt == MAX_ATTEMPTS else node["tier"])
         elif verdict == "accept":
             return f"Accepted the work of {agent}."

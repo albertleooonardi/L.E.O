@@ -32,11 +32,11 @@ class Team:
     """Answers each request by its task: a script is a list of turns. A string is a final message; a list of
     (tool, arguments) is a turn of tool calls. When a script runs out, the agent reports `finished`."""
 
-    def __init__(self, scripts, fail_models=(), fail_tasks=(), hook=None, plain_ids=False, fail_status=500, limited=()):
+    def __init__(self, scripts, fail_models=(), fail_tasks=(), hook=None, plain_ids=False, fail_status=500, limited=(), fail_once=()):
         self.scripts, self.hook, self.limited = {key: list(steps) for key, steps in scripts.items()}, hook, set(limited)
         self.plain_ids, self.fail_status = plain_ids, fail_status  # plain_ids: every turn's first call is call_0, as without provider IDs.
         self.fail_models, self.fail_tasks, self.calls, self.ids = fail_models, fail_tasks, [], itertools.count(1)
-        self.children = {}
+        self.children, self.fail_once = {}, set(fail_once)  # fail_once: models that fail their first call only.
         self.transport = httpx.MockTransport(self)
 
     def resolve(self, value, body=None):
@@ -53,6 +53,9 @@ class Team:
         if model in self.limited:
             return httpx.Response(429, json={'error': {'message': 'Rate limit exceeded: free-models-per-day.'}},
                                   headers={'x-ratelimit-limit': '50', 'x-ratelimit-reset': str(int((time.time() + 3600) * 1000))})
+        if model in self.fail_once:
+            self.fail_once.discard(model)
+            return httpx.Response(500, text='briefly broken')
         if model in self.fail_models:
             return httpx.Response(self.fail_status, text='this model is broken')
         if any(key in task for key in self.fail_tasks):
@@ -312,10 +315,21 @@ async def test_a_reject_retries_with_the_feedback(members, project):
 async def test_a_second_reject_moves_to_a_stronger_model(members, project):
     team = Team({'ROOT': [[delegate('child work')], [reject('child work')], [reject('child work')], [accept('child work')], 'Done.'],
                  'child work': ['one', 'two', 'three']})
-    _, session = await run(members(), project, team)
+    sessions, session = await run(members(), project, team)
     assert team.models_of('child work') == ['standard-m', 'standard-m', 'strong-m']
     assert [m['content'] for m in messages(team, 'child work') if m['role'] == 'assistant'] == ['one', 'two'], 'it keeps the conversation'
     assert by_task(session, 'child work')['attempt'] == 3
+    warnings = [e['data'] for e in sessions.store.events_of(session.run['id'], 'warning')]
+    assert any('moves to a new model for its last attempt at a stronger tier' in json.dumps(w) for w in warnings)
+
+
+async def test_a_child_keeps_its_model_after_a_fallback(members, project, monkeypatch):
+    from backend.store import Store
+    monkeypatch.setattr(Store, 'cooldown', lambda *a, **k: None)  # standard-m is eligible again right away.
+    team = Team({'ROOT': [[delegate('child work')], 'Done.'], 'child work': [[write('a.txt')], [write('b.txt')], 'done']}, fail_once={'standard-m'})
+    _, session = await run(members(), project, team)
+    assert session.status == 'completed'
+    assert team.models_of('child work') == ['standard-m', 'strong-m', 'strong-m', 'strong-m']
 
 
 async def test_a_third_reject_fails_and_reaches_the_answer(members, project):

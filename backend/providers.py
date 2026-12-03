@@ -50,6 +50,8 @@ class Chunk:
     text: str = ""
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cached_tokens: int | None = None  # Input tokens read from the provider's prompt cache (part of input_tokens).
+    cache_write_tokens: int | None = None  # Input tokens written to Anthropic's cache (part of input_tokens, billed at 1.25x).
     finish: str | None = None
     # Tool-call fragments: {"index", "id", "name", "arguments"}; assemble them with ToolCalls.
     calls: list | None = None
@@ -149,6 +151,23 @@ def headers(provider, key):
     return result
 
 
+CACHE = {"type": "ephemeral"}
+
+
+def mark_for_cache(messages):
+    """Anthropic caches a prompt up to a marked block. Marking the last message caches everything before it (tools, system,
+    the transcript so far), and the next request reads that back: an agent's transcript only grows."""
+    if not messages:
+        return
+    last = messages[-1]
+    if isinstance(last["content"], str):
+        if not last["content"]:
+            return  # Empty text blocks are refused.
+        last["content"] = [{"type": "text", "text": last["content"]}]
+    if last["content"]:
+        last["content"][-1] = {**last["content"][-1], "cache_control": CACHE}
+
+
 def make_request(provider, messages, max_tokens, effort=None, tools=None):
     """Build the request. `effort` (low/medium/high) is sent only to reasoning models, in each API's own form.
 
@@ -165,6 +184,8 @@ def make_request(provider, messages, max_tokens, effort=None, tools=None):
             payload["output_config"] = {"effort": effort}  # Thinking depth on current Claude models.
         if tools:
             payload["tools"] = [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]} for t in tools]
+            payload["tools"][-1]["cache_control"] = CACHE
+            mark_for_cache(payload["messages"])  # Only agent transcripts are read back; a one-off call would pay the write for nothing.
         return "/messages", payload
     if protocol == "responses":
         payload.update(input=_responses_input(messages), max_output_tokens=max_tokens, store=False)
@@ -236,11 +257,28 @@ def usage_chunk(usage):
         return value if type(value) is int and value >= 0 else None
     input_tokens = count(usage.get("input_tokens", usage.get("prompt_tokens")))
     output_tokens = count(usage.get("output_tokens", usage.get("completion_tokens")))
+    # Anthropic counts cache reads and writes apart from input_tokens; the others count cached tokens inside it.
+    read, written = count(usage.get("cache_read_input_tokens")), count(usage.get("cache_creation_input_tokens"))
+    if input_tokens is not None and (read is not None or written is not None):
+        input_tokens += (read or 0) + (written or 0)
+    details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
+    cached = read if read is not None else count(details.get("cached_tokens"))
     total = count(usage.get("total_tokens"))
     # Some APIs (Gemini) leave billed thinking tokens out of the output count but include them in the total.
     if total is not None and input_tokens is not None and output_tokens is not None:
         output_tokens = max(output_tokens, total - input_tokens)
-    return Chunk(input_tokens=input_tokens, output_tokens=output_tokens)
+    return Chunk(input_tokens=input_tokens, output_tokens=output_tokens, cached_tokens=cached, cache_write_tokens=written)
+
+
+CACHE_WRITE_EXTRA = 0.25  # Anthropic bills a cache write at 1.25x the input price.
+
+
+def price_of(provider, input_tokens, output_tokens, cache_write_tokens=0):
+    """What a call cost in USD. Cache reads are priced as ordinary input (an overestimate); cache writes cost more."""
+    if provider["free"]:
+        return 0
+    extra = (cache_write_tokens or 0) * provider["input_price"] * CACHE_WRITE_EXTRA
+    return (input_tokens * provider["input_price"] + extra + output_tokens * provider["output_price"]) / 1_000_000
 
 
 def decode_chunk(protocol, data):

@@ -169,3 +169,48 @@ async def test_nothing_answering_at_an_address_is_unreachable():
     with pytest.raises(providers.ProviderError) as found:
         [c async for c in stream(provider, 'k', [{'role': 'user', 'content': 'Hi'}], 64, 10, httpx.MockTransport(refuse))]
     assert found.value.unreachable and found.value.retryable
+
+
+CLAUDE = {'protocol': 'anthropic', 'base_url': 'https://api.anthropic.com/v1', 'model': 'claude-haiku-5-5'}
+TOOLS = [{'name': n, 'description': n, 'parameters': {'type': 'object', 'properties': {}}} for n in ('read_file', 'bash')]
+AGENT_MESSAGES = [{'role': 'system', 'content': 'S'}, {'role': 'user', 'content': 'Fix it'},
+                  {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'c1', 'name': 'bash', 'arguments': {}}]},
+                  {'role': 'tool', 'tool_call_id': 'c1', 'name': 'bash', 'content': 'ok'}]
+
+
+def test_anthropic_requests_mark_the_last_tool_and_the_last_message_for_caching():
+    payload = make_request(CLAUDE, AGENT_MESSAGES, 1000, tools=TOOLS)[1]
+    assert payload['tools'][-1]['cache_control'] == {'type': 'ephemeral'} and 'cache_control' not in payload['tools'][0]
+    assert payload['messages'][-1]['content'][-1]['cache_control'] == {'type': 'ephemeral'}
+    assert json.dumps(payload).count('cache_control') == 2 and payload['system'] == 'S'  # Anthropic allows 4.
+    chat = make_request(CLAUDE, [{'role': 'user', 'content': 'Hi'}], 100)[1]
+    assert 'cache_control' not in json.dumps(chat)  # One-off calls are never read back: a cache write would only cost 25% more.
+
+
+def test_openai_requests_carry_no_cache_markers():
+    openai = {'protocol': 'openai', 'base_url': 'https://api.openai.com/v1', 'model': 'gpt'}
+    assert 'cache_control' not in json.dumps(make_request(openai, AGENT_MESSAGES, 1000, tools=TOOLS)[1])
+
+
+def test_anthropic_cached_tokens_count_as_input():
+    from backend.providers import usage_chunk
+    chunk = usage_chunk({'input_tokens': 10, 'cache_read_input_tokens': 900, 'cache_creation_input_tokens': 90, 'output_tokens': 5})
+    assert (chunk.input_tokens, chunk.cached_tokens, chunk.output_tokens) == (1000, 900, 5)
+
+
+def test_openai_and_responses_cached_tokens_are_read():
+    from backend.providers import usage_chunk
+    assert usage_chunk({'prompt_tokens': 1000, 'completion_tokens': 5, 'prompt_tokens_details': {'cached_tokens': 800}}).cached_tokens == 800
+    responses = usage_chunk({'input_tokens': 1000, 'output_tokens': 5, 'input_tokens_details': {'cached_tokens': 700}})
+    assert (responses.input_tokens, responses.cached_tokens) == (1000, 700)
+    assert usage_chunk({'prompt_tokens': 10, 'completion_tokens': 5}).cached_tokens is None
+
+
+def test_cache_writes_are_counted_and_priced_above_input():
+    from backend.providers import price_of, usage_chunk
+    assert usage_chunk({'input_tokens': 10, 'cache_read_input_tokens': 900, 'cache_creation_input_tokens': 90, 'output_tokens': 5}).cache_write_tokens == 90
+    assert usage_chunk({'prompt_tokens': 10, 'completion_tokens': 5}).cache_write_tokens is None
+    paid = {'free': False, 'input_price': 3.0, 'output_price': 15.0}
+    assert price_of(paid, 1000, 100, 400) == (1000 * 3.0 + 400 * 3.0 * 0.25 + 100 * 15.0) / 1_000_000
+    assert price_of(paid, 1000, 100) == (1000 * 3.0 + 100 * 15.0) / 1_000_000
+    assert price_of({**paid, 'free': True}, 1000, 100, 400) == 0

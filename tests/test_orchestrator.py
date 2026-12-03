@@ -479,3 +479,35 @@ async def test_an_unreachable_server_is_skipped_with_all_its_models(store):
         assert store.get_connection(connection['id'], store.user_id)['cooldown_until'] > time.time() + 50
     [warning] = [e['data']['message'] for e in store.get_events(result['id']) if e['kind'] == 'warning']
     assert warning.startswith('ChatGPT (Codex): Cannot reach the provider') and 'Skipping it and 2 other models there for a minute' in warning
+
+
+def trickle(parts, gap):
+    """An OpenAI-style stream that sends one part every `gap` seconds."""
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for part in parts:
+                await asyncio.sleep(gap)
+                yield ('data: ' + json.dumps({'choices': [{'delta': {'content': part}, 'finish_reason': None}]}) + '\n\n').encode()
+            yield ('data: ' + json.dumps({'choices': [{'delta': {}, 'finish_reason': 'stop'}]}) + '\n\n').encode()
+            yield b'data: [DONE]\n\n'
+    return httpx.Response(200, stream=Body(), headers={'content-type': 'text/event-stream'})
+
+
+def slow_engine(store, handler, timeout):
+    add_provider(store)
+    run = make_run(store)
+    engine = Orchestrator(store, store.claim('test-worker', run_id=run['id']), 'test-worker', transport=httpx.MockTransport(handler))
+    engine.prefs['timeout_seconds'] = timeout
+    return engine
+
+
+async def test_a_model_still_writing_is_not_cut_off_by_the_time_limit(store):
+    # Writing a long file can take minutes; the limit is for a model that stops sending, not for a long answer.
+    engine = slow_engine(store, lambda request: trickle(['a'] * 8, 0.1), timeout=0.4)
+    assert await engine.call('generate', 'generator', 'Write a long file') == 'a' * 8
+
+
+async def test_a_model_that_goes_silent_still_times_out(store):
+    engine = slow_engine(store, lambda request: trickle(['a', 'b'], 0.6), timeout=0.3)
+    with pytest.raises(Exception, match='timed out|No model|could not'):
+        await engine.call('generate', 'generator', 'Write a long file')
