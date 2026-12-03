@@ -117,7 +117,8 @@ class AgentRun:
         self.ws = orchestrator.run["conversation_id"]
         self.prefs = orchestrator.prefs
         self.state = orchestrator.state.setdefault("agent", {"transcripts": {}, "tasks": {}, "steps": {}, "todos": [], "steer_cursor": 0,
-                                                             "step_limit": self.prefs["agent_max_steps"], "compactions": 0})
+                                                             "step_limit": self.prefs["agent_max_steps"], "compactions": 0, "models": {}})
+        self.state.setdefault("models", {})  # Runs saved before agents kept their model.
         self.skills = [s for s in orchestrator.state.get("skills", []) if s.get("enabled", True)]
         self.gate = asyncio.Semaphore(self.prefs["agent_parallel"])
         self.allowed = {}
@@ -204,7 +205,22 @@ class AgentRun:
             self.store.event(self.o.id, "agent_step", {"agent": name, "step": steps + 1, "model": result.get("model"),
                                                        "text": clip(result["text"], EVENT_CHARS),
                                                        "tools": [{"id": c["id"], "name": c["name"], "summary": summary(c)} for c in calls]})
+            self.keep_model(name, result)
             self.after_step(name, result)
+
+    def keep_model(self, name, result):
+        """An agent keeps the model that answered its last step. It moves only when that model fails and another answers."""
+        models = self.state["models"]
+        before = models.get(name)
+        if result.get("provider_id") in (None, before):
+            return
+        if before:
+            self.store.event(self.o.id, "warning", {"message": f"{name}: moved from {self.model_name(before)} to {result['model']} after a failed call."})
+        models[name] = result["provider_id"]
+        self.o.save()
+
+    def model_name(self, connection_id):
+        return next((p["model"] for p in self.o.state["providers"] if p["id"] == connection_id), connection_id)
 
     def unique_calls(self, calls, name, step):
         """Tool calls with IDs unique in the run. Some providers send none, which makes every turn's first call `call_0`, and
@@ -220,7 +236,7 @@ class AgentRun:
     # What a tree of agents (backend/tree.py) changes about the loop; here, nothing.
 
     def call_options(self, name):
-        return {}
+        return {"pin": self.state["models"].get(name)}
 
     def current_tools(self, name, tools):
         return tools
