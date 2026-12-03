@@ -318,9 +318,11 @@ class Orchestrator:
             finish = None
             calls = providers.ToolCalls()
             try:
-                async with asyncio.timeout(self.prefs["timeout_seconds"]):
+                # The limit is for a model that stops sending, not for a long answer: each chunk moves the deadline.
+                async with asyncio.timeout(self.prefs["timeout_seconds"]) as deadline:
                     async for chunk in providers.stream(provider, self.store.decrypt(provider), context, output_limit_for_call,
                                                           self.prefs["timeout_seconds"], self.transport, effort, tools):
+                        deadline.reschedule(asyncio.get_running_loop().time() + self.prefs["timeout_seconds"])
                         self.check()
                         text += chunk.text
                         calls.add(chunk.calls)
