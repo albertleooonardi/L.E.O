@@ -72,3 +72,38 @@ async def test_local_router_rejects_paths_outside_its_data_directory(runtime):
     manager = LocalRouters(home, entry)
     with pytest.raises(RouterError, match='user ID'):
         await manager.ensure_router('../escape', 'a')
+
+
+async def test_a_router_that_exits_at_once_fails_without_waiting_for_the_boot_timeout(tmp_path, monkeypatch):
+    entry = tmp_path / 'crash.py'
+    entry.write_text('import sys\nsys.exit(3)\n')
+    monkeypatch.setattr('backend.local_router.shutil.which', lambda name: sys.executable)
+    manager = LocalRouters(tmp_path, entry)
+    with pytest.raises(RouterError, match='could not start'):
+        await asyncio.wait_for(manager.ensure_router('alice', 'a'), 10)
+    assert manager.processes == {} and manager.watchers == {}
+
+
+async def test_a_router_that_crashes_later_is_started_again(runtime, monkeypatch):
+    home, entry = runtime
+    manager = LocalRouters(home, entry)
+    monkeypatch.setattr(manager, 'crash_loop_delay', 0)
+    try:
+        url = await manager.ensure_router('alice', 'a')
+        first = manager.processes['alice']
+        first.kill()
+        for _ in range(200):
+            current = manager.processes.get('alice')
+            if current is not None and current is not first and current.returncode is None:
+                break
+            await asyncio.sleep(.05)
+        else:
+            pytest.fail('the crashed router was not started again')
+        async with httpx.AsyncClient(trust_env=False) as client:
+            assert (await client.get(url + '/api/health')).is_success
+        # Stopping on purpose (last account disconnected) is not a crash.
+        await manager.delete_router('alice')
+        await asyncio.sleep(.2)
+        assert 'alice' not in manager.processes
+    finally:
+        await manager.close()

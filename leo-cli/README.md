@@ -13,7 +13,7 @@ locally with a key in the OS keychain. Transcripts stay on this computer. Usage 
 
 ## Use with a personal L.E.O. install
 
-Clone the repository, then run `./start.sh` (Node.js 24 LTS and uv required). First launch installs the app, a local
+Install L.E.O. with one command (see [Personal use](../README.md#get-started)), or clone the repository and run `./start.sh` (Node.js 24 LTS and uv required). First launch installs the app, a local
 9Router runtime, and the CLI. Create your account at `http://localhost:8000`, connect your models, and leave the app
 running. In another terminal, enter your project and run `leocode`. If it is not on PATH, use the checkout's
 `/path/to/L.E.O/leocode` launcher. Approve device login on your own local website. No Docker, hosted L.E.O. account,
@@ -160,6 +160,7 @@ to filter by model, provider, or skill. To remove a model or turn it off, use th
 **MCP servers.** `/mcp` lists two kinds:
 - **From L.E.O Chat:** the connectors under Settings → Connectors on the website. Sync brings their names, state, and
   tools down; their sign-ins and tokens stay on the server, which makes each call for leocode. Tools denied there stay off.
+  On a personal install this includes the built-in **Browser**; each leocode process gets its own browser session.
 - **Set up for the CLI:** servers in `~/.config/leo-cli/mcp.json` (yours everywhere), `.leo-cli/mcp.json`, or
   `.mcp.json` (this project; it wins on a name clash). Local servers start in the project folder when the first task
   begins and run until leocode closes; `/mcp` checks each one and lists its tools.

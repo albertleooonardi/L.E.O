@@ -1,0 +1,139 @@
+# Run the Windows one-command install (install.ps1) on a real Windows machine.
+#
+# GitHub's Windows runners cannot run WSL2 (no nested virtualization), only WSL1, and Node.js 24 cannot run on WSL1.
+# So this checks install.ps1 under Windows PowerShell 5.1 and PowerShell 7, how it reads WSL, that on WSL1 both
+# installers stop at once with the command that converts to WSL2, and that leocode and leo-start work from cmd. The install inside Linux itself is the same
+# install.sh that runs on Ubuntu; it is not repeated here. Not covered: WSL2, its install, the restart, and the
+# first Ubuntu launch.
+name: Windows install
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - install.ps1
+      - install.sh
+      - setup.sh
+      - start.sh
+      - deploy/lib.sh
+      - .github/workflows/install-windows.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  script-checks:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse install.ps1 (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Host $_.ToString() }; throw 'install.ps1 does not parse' }
+          # Windows PowerShell 5.1 misreads UTF-8 files without a byte order mark, so the script must stay ASCII.
+          $bytes = [IO.File]::ReadAllBytes("$PWD\install.ps1")
+          if (@($bytes | Where-Object { $_ -gt 127 }).Count) { throw 'install.ps1 must be plain ASCII' }
+          "install.ps1 parses under PowerShell $($PSVersionTable.PSVersion)"
+
+      - name: Parse install.ps1 (PowerShell 7)
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Host $_.ToString() }; throw 'install.ps1 does not parse' }
+          "install.ps1 parses under PowerShell $($PSVersionTable.PSVersion)"
+
+      - name: Reading WSL with no Linux installed finds none
+        shell: powershell
+        run: |
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$null)
+          $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false) |
+            ForEach-Object { Invoke-Expression $_.Extent.Text }
+          if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
+            $found = @(Get-LeoWslDistros)
+            "Distributions found: $($found.Count)"
+            if ($found.Count -ne 0) { $found | Format-Table | Out-String | Write-Host; throw 'expected none on a fresh runner' }
+          } else {
+            'wsl.exe is not on this runner; install.ps1 then installs WSL'
+          }
+          exit 0  # wsl.exe leaves a non-zero exit code when there is no distribution; that is the expected case here.
+
+  wsl1-refused:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: Vampire/setup-wsl@v5
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 1
+          set-as-default: 'true'
+
+      - name: The one-line command stops on WSL1 and gives the WSL2 command (Windows PowerShell 5.1)
+        shell: powershell
+        env:
+          LEO_BRANCH: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $url = "https://raw.githubusercontent.com/albertleooonardi/L.E.O/$env:LEO_BRANCH/install.ps1"
+          $out = powershell -NoProfile -NonInteractive -Command "irm '$url' | iex" 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -eq 0) { throw 'install.ps1 should stop on WSL1' }
+          if ($out -notmatch [regex]::Escape('wsl --set-version Ubuntu-24.04 2')) { throw 'the message should give the WSL2 command' }
+          exit 0
+
+      - name: install.sh inside WSL1 stops before downloading anything
+        shell: powershell
+        env:
+          LEO_BRANCH: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $command = "curl -fsSL https://raw.githubusercontent.com/albertleooonardi/L.E.O/$env:LEO_BRANCH/install.sh | bash"
+          $out = wsl.exe --exec bash -lc $command 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -eq 0) { throw 'install.sh should stop on WSL1' }
+          if ($out -notmatch 'needs WSL2') { throw 'the message should say L.E.O. needs WSL2' }
+          wsl.exe --exec test -e /root/L.E.O
+          if ($LASTEXITCODE -eq 0) { throw 'install.sh downloaded L.E.O. before stopping' }
+          exit 0
+
+  windows-commands:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up leocode and leo-start for cmd, then use them from cmd (Windows PowerShell 5.1)
+        shell: powershell
+        env:
+          LEO_BRANCH: ${{ github.ref_name }}
+        run: |
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$null)
+          $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false) |
+            ForEach-Object { Invoke-Expression $_.Extent.Text }
+          Install-LeoWindowsCommands -Branch $env:LEO_BRANCH -Distro 'Ubuntu'
+          $ErrorActionPreference = 'Continue'
+
+          cmd /c "leocode --version"
+          if ($LASTEXITCODE -ne 0) { throw 'leocode does not run from cmd' }
+          cmd /c "where leo-start"
+          if ($LASTEXITCODE -ne 0) { throw 'leo-start is not found from cmd' }
+          Get-Content (Get-Command leo-start.cmd).Source
+
+          # New windows read PATH from the registry: the folder with both commands must be saved there.
+          $bin = (& (Find-LeoUv) tool dir --bin | Select-Object -First 1).Trim()
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($userPath -split ';') -notcontains $bin) { throw "$bin is not on the saved user PATH: $userPath" }
+          "Saved on the user PATH: $bin"
+          if (-not (Find-LeoGitRoot)) { throw 'Git Bash, which leocode runs commands in, was not found' }
+          "Git Bash: $(Join-Path (Find-LeoGitRoot) 'bin\bash.exe')"
+          exit 0

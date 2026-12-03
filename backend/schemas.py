@@ -78,6 +78,15 @@ class Preferences(StrictModel):
     agent_command_timeout: int = Field(default=300, ge=10, le=3600)
     system_prompt: str = Field(default="You are L.E.O., a helpful assistant. Answer accurately and concisely. State uncertainty. For code, provide complete usable examples and explain assumptions.", max_length=4000)
 
+    @model_validator(mode="before")
+    @classmethod
+    def without_default_search_url(cls, value):
+        """GET /api/settings adds the read-only built-in search address; a page that sends it back (an older cached one)
+        is not refused for it, and it is dropped here so it is never saved."""
+        if isinstance(value, dict) and "default_search_url" in value:
+            value = {key: item for key, item in value.items() if key != "default_search_url"}
+        return value
+
     @field_validator("search_url")
     @classmethod
     def valid_search_url(cls, value):

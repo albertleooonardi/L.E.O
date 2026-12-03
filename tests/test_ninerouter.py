@@ -178,6 +178,47 @@ def test_personal_install_connects_without_docker_and_restores_routers(store, fa
     assert manager.close.await_count == 2
 
 
+def test_one_router_that_cannot_start_does_not_stop_the_app(store, fake, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    class Manager(FakeSandbox):
+        async def ensure_router(self, user_id, password, adopt_legacy=False):
+            if user_id == 'broken':
+                raise RouterError('Local model router port 50123 is busy')
+            return await super().ensure_router(user_id, password, adopt_legacy)
+
+    manager = Manager(fake)
+    manager.close = AsyncMock()
+    monkeypatch.setattr(api_module, 'LocalRouters', lambda *args: manager)
+    store.config.local_router_entry = 'local-runtime/server.js'
+    store.config.router9_callback_port = 0
+    store.save_router('broken', 'http://leo-router-broken:20128', 'secret')
+    store.save_router(store.user_id, f'http://leo-router-{store.user_id}:20128', 'secret')
+    with TestClient(create_app(store.config, store)) as client:
+        client.cookies.set('leo_session', store.user_session_token)
+        assert (store.user_id, 'secret') in manager.ensured, 'the other users still get their routers'
+        assert client.get('/api/health').status_code == 200
+
+
+def test_a_router_that_comes_back_at_a_new_address_keeps_its_models(store, fake, monkeypatch):
+    from unittest.mock import AsyncMock
+    from backend.schemas import Connection
+    manager = FakeSandbox(fake)
+    manager.close = AsyncMock()
+    monkeypatch.setattr(api_module, 'LocalRouters', lambda *args: manager)
+    store.config.local_router_entry = 'local-runtime/server.js'
+    store.config.router9_callback_port = 0
+    old = 'http://127.0.0.1:50123'
+    store.save_router(store.user_id, old, 'secret')
+    store.save_connection(Connection(name='OpenRouter · free', base_url=old + '/v1', model='openrouter/x:free', free=True,
+                                     api_key='sk-9r').model_dump(), user_id=store.user_id)
+    with TestClient(create_app(store.config, store)):
+        pass
+    new = f'http://leo-router-{store.user_id}:20128'
+    assert store.get_router(store.user_id)['url'] == new
+    assert [c['base_url'] for c in store.list_connections(store.user_id)] == [new + '/v1']
+
+
 @pytest.mark.parametrize('path', ['/api/accounts', '/api/cli/accounts'])
 def test_account_list_restores_a_missing_router(router_client, store, fake, sandbox, monkeypatch, path):
     from backend.ninerouter import RouterUnavailable

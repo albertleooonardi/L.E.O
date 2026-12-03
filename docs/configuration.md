@@ -23,6 +23,10 @@ accounts, providers, tools, limits, and data protection.
 - **Agent sandboxes (server).** One container per workspace, non-root, every capability dropped, `no-new-privileges`,
   CPU, memory, and process limits, on an internal network whose only exit is an egress proxy for package registries.
   Git tokens stay outside the sandbox, and a push needs your approval. Set `LEO_SANDBOX_RUNTIME=runsc` for gVisor.
+- **Agent browser (personal installs).** A headless Chromium whose traffic all goes through L.E.O.'s egress proxy,
+  which opens public addresses only. Its MCP endpoint answers only at a secret address that changes each launch, and
+  it never offers running code on your computer or handing your files to a page. See
+  [Personal installation](#personal-installation).
 - **L.E.O.C.O.D.E (your machine).** There is no sandbox: the agent works as you. Paths are confined to the project,
   edits and commands ask first, and `sudo`, `rm -rf /` or `~`, `curl | sh`, `git push`, and skill installs always ask,
   even with `--autorun`.
@@ -115,9 +119,14 @@ can take any task but loses ties to a specialist. Turn off **Match tasks to skil
   checked. Up to four go to the model with their author and licence; it must credit what it uses and may not invent
   other image URLs.
 
-SearXNG needs JSON output (`deploy/searxng/settings.yml`). `./start.sh` starts it from `<workspace>/searxng` when
-installed there, or uses one on port 8888; with Docker, `docker compose up searxng`. Then set **Settings → Web search**
-to `http://localhost:8888` and click **Test search**.
+**Personal installs need no setup.** `./setup.sh` downloads a pinned SearXNG into `deploy/searxng/runtime/`, and
+`./start.sh` runs it on `127.0.0.1:8888` (`LEO_SEARCH_PORT`). While **Settings → Web search** is empty, L.E.O. uses
+that built-in search and says so under the field; **Test search** checks it. `LEO_SEARCH=0` skips the download and
+the start. If a SearXNG already answers on the port, `./start.sh` uses it instead of starting its own.
+
+**Your own SearXNG:** enter its address in **Settings → Web search**; a saved address always wins over the built-in
+one. It needs JSON output enabled, as in `deploy/searxng/settings.yml`. With Docker, Compose runs SearXNG for you and
+L.E.O. uses it (`http://searxng:8080`) with no setting.
 
 </details>
 
@@ -178,8 +187,24 @@ Set `LEO_API_URL` if the API is not at `http://127.0.0.1:8000`, and `LEO_API_TOK
 2. **Per chat:** the composer's **Connectors** menu chooses which ones a chat may use.
 3. **Who calls tools:** only the sub-agent writing the answer, or in Deep mode the tasks the planner assigned a connector
    to. Planner and reviewer never call tools.
-4. **Permissions:** every tool starts at **Ask** (Allow once, Always allow, Deny). Completed tool results are reused on resume; provider requests interrupted mid-call can be retried.
+4. **Permissions:** every tool starts at **Ask** (Allow once, Always allow, Deny), except the built-in Browser's
+   look-only tools, which start at **Allow** (see **Browser** below). Completed tool results are reused on resume; provider requests interrupted mid-call can be retried.
 5. **Addresses** must be public HTTPS unless `LEO_MCP_ALLOW_PRIVATE=1`.
+
+**Suggested.** The **Suggested** list adds a well-known server in one click, on personal and Docker installs alike.
+Context7, DeepWiki, Microsoft Learn, Cloudflare Docs, and Hugging Face need no account and were checked by listing
+their tools. Notion, Linear, Sentry, Atlassian, Vercel, Supabase, Stripe, Canva, and Figma go straight to their sign-in
+after **Add**; they show **not tested yet** because nobody has yet signed in and called a tool from L.E.O. GitHub and
+Asana are left out because they need a client ID you register yourself; add them by URL.
+
+**Browser (personal installs).** When `./start.sh` started the agent browser, every account sees a built-in
+**Browser** connector. It can be switched off but not removed, and it is hidden when the browser is not running.
+Its 22 tools split in two. The ones that only go to a page or look at it (navigate, back, snapshot, screenshot, tabs,
+wait, console messages, network requests) start at **Allow**. The rest, which act on a page (click, type, fill forms,
+select, drag, hover, key presses, dialogs, running JavaScript in the page, resize, close, among others), start at **Ask**. `browser_run_code_unsafe`, `browser_file_upload`, and `browser_drop` are never offered, whatever the
+permissions say. Each chat run, and each `leocode` process, gets its own browser session: the open page survives
+pauses for approval, and cookies and tabs do not carry over to another chat or user. A `leocode` session left unused
+for 15 minutes is closed.
 
 </details>
 
@@ -203,8 +228,22 @@ uv run python -m backend.worker      # in another terminal, after the API has cr
 
 Both must use the same database and encryption key. Compose runs the API, the worker, PostgreSQL, SearXNG, `sandboxd`,
 and the egress proxy, with ports bound to loopback (8000 for L.E.O., 8888 for SearXNG, 1455 for the ChatGPT sign-in
-redirect). In **Settings → Web search** use `http://searxng:8080`, and reach host Ollama at
-`http://host.docker.internal:11434/v1`. Every setting is documented in [`.env.example`](../.env.example).
+redirect). Web search is on with no setting: the API and worker get `LEO_DEFAULT_SEARCH_URL=http://searxng:8080`.
+Reach host Ollama at `http://host.docker.internal:11434/v1`. Every setting is documented in
+[`.env.example`](../.env.example).
+
+The agent browser is optional in Compose ([server guide](self-hosting.md#agent-browser-in-docker-optional)):
+
+| Variable (in `.env`) | Default | Meaning |
+| --- | --- | --- |
+| `COMPOSE_FILE` | `compose.yaml` | `compose.yaml:compose.browser.yaml` adds the `browser`, `browser-relay` and `browser-egress` services. Setting `COMPOSE_FILE` turns off the automatic loading of `compose.override.yaml`: list it too if you use one. |
+| `LEO_BROWSER_SECRET` | none | Required with the browser file: the secret path of its MCP endpoint (`openssl rand -hex 32`; 32 to 128 letters, digits, `-` or `_`), alone on its line. |
+| `LEO_BROWSER_MEMORY` | `2g` | Memory limit of the `browser` container. |
+| `LEO_BROWSER_CPUS` | `2` | CPU limit of the `browser` container. |
+
+Compose sets `LEO_BROWSER_URL=http://browser-relay:8931/<secret>/mcp` for the API and worker; Settings and `leocode`
+show it as `http://browser-relay:8931/…/mcp`, and the app writes it to no log. Anyone who can run Docker on the server
+can read it (`.env`, `docker compose config`, `docker inspect` of the browser, API and worker containers).
 
 </details>
 
@@ -232,6 +271,49 @@ To skip the managed router runtime and use only local/custom endpoints, run `LEO
 `LEO_LOCAL_ROUTER=0 ./start.sh`. To run the processes separately with local routers, set `LEO_LOCAL_ROUTER_ENTRY` to
 the absolute path of `deploy/local-router/node_modules/9router/app/server.js` for the API process. Use only one API
 process for this personal runtime. Docker deployments keep using sandboxd and do not set this variable.
+
+### Built-in search and agent browser
+
+Setup downloads both extras, and `./start.sh` starts them before the app and stops them on **Ctrl+C**. A failed
+download or start prints one line (`Web search: off (...)`, `Agent browser: off (...)`) and the app starts without it.
+If an extra is missing at start, `./start.sh` tries its install once more.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LEO_SEARCH` | `1` | `0` skips installing and starting SearXNG. |
+| `LEO_SEARCH_PORT` | `8888` | SearXNG's port on 127.0.0.1. A SearXNG already answering there is reused. |
+| `LEO_BROWSER` | `1` | `0` skips installing and starting the agent browser. |
+| `LEO_BROWSER_PORT` | `8931` | The browser's MCP endpoint on 127.0.0.1. |
+| `LEO_BROWSER_PROXY_PORT` | `8932` | The egress proxy the browser's traffic goes through, on 127.0.0.1. |
+
+Set them in the shell, for example `LEO_SEARCH=0 LEO_BROWSER=0 ./start.sh`; `./setup.sh` reads `LEO_SEARCH` and
+`LEO_BROWSER` too. `./start.sh` sets two more variables for the app, which you do not set yourself:
+`LEO_DEFAULT_SEARCH_URL` (the built-in search, used while Settings → Web search is empty) and `LEO_BROWSER_URL` (the
+browser's endpoint, including its secret). The app reads the browser's address from `LEO_BROWSER_URL` at every call and
+never saves or shows the secret: Settings → Connectors and `leocode` show it as `http://127.0.0.1:<port>/…/mcp`.
+If neither `openssl` nor `/dev/urandom` can supply a secret, `./start.sh` prints
+`Agent browser: off (could not create a secret)` (or the same for web search) and starts without it.
+
+**Search.** SearXNG (AGPL-3.0) is downloaded from its own repository at a pinned commit into
+`deploy/searxng/runtime/` (about 120 MB with its Python environment) and runs as a separate program; its code is not
+copied into L.E.O. Setup needs `git`, and `uv` provides its Python 3.12. Its log is `deploy/searxng/runtime/searxng.log`.
+
+**Browser.** Playwright MCP 0.0.86 runs Playwright's pinned headless Chromium shell from `deploy/browser/runtime/`
+(about 100 MB to download), never your own Chrome. A small Node front (`deploy/browser/server.js`) serves it at
+`http://127.0.0.1:<LEO_BROWSER_PORT>/<secret>/mcp`, with a new secret each launch; requests from web pages and other
+paths are refused. The secret lives only in the launcher's and the app's environment, never in the database, a log
+(the app keeps its HTTP client's request lines out of its logs), or a command line. `LEO_PORT`, `LEO_SEARCH_PORT`,
+`LEO_BROWSER_PORT` and `LEO_BROWSER_PROXY_PORT` must all differ, or the browser stays off. Its working files are in `<workspace>/browser/` (owner-only, emptied at each start) and its logs
+are `<workspace>/browser.log` and `<workspace>/browser-proxy.log`. Docker Compose runs it only when you add
+`compose.browser.yaml` (see above).
+
+All of the browser's traffic, including requests for `localhost`, goes through a copy of L.E.O.'s egress proxy started
+with `LEO_EGRESS_ALLOW='*'` and `LEO_EGRESS_HOST=127.0.0.1`: any host and port, but public addresses only, checked on
+every request and redirect. It refuses loopback, private, link-local and cloud metadata addresses, every address of
+this computer, and IPv6 neighbours in this computer's /64. A plain-HTTP connection carries one request. QUIC is off and
+WebRTC may use only proxied connections. Known gaps: a device on your network reached through your router's public
+address (NAT hairpin); routed home subnets on a different /64; on 1:1-NAT clouds (AWS Elastic IP, GCP external IP) the
+machine's own public IPv4; and Azure's `168.63.129.16`, which counts as public.
 
 `./setup.sh` can be rerun after `git pull`; it updates dependencies and the frontend. `./leocode` runs the checkout's
 CLI when the installed command is not on PATH, preserving the project directory from which it is invoked.

@@ -121,6 +121,25 @@ async def test_chat_connectors_come_down_and_run_through_the_server(tmp_path, mo
     assert chat_connectors(account.home) is None, 'signing out removes them'
 
 
+async def test_connector_calls_carry_one_scope_per_account(tmp_path, monkeypatch):
+    """Every connector call from one CLI process names the same scope, so a stateful connector keeps its session."""
+    monkeypatch.setenv('LEO_CLI_KEYRING', 'file')
+    bodies = []
+
+    def server(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={'text': 'ok', 'is_error': False})
+
+    account = Account(tmp_path / 'cli-home', transport=httpx.MockTransport(server))
+    account.save(server='http://testserver')
+    account.secrets.set('device-token', 'device-token')
+    await account.call_connector('c1', 'navigate', {'url': 'https://example.com'})
+    await account.call_connector('c1', 'click', {})
+    scope = account.connector_scope
+    assert len(scope) == 32 and [b['scope'] for b in bodies] == [scope, scope]
+    assert Account(tmp_path / 'cli-home', transport=httpx.MockTransport(server)).connector_scope != scope, 'one per process'
+
+
 async def test_the_device_can_ask_for_account_sign_in(account, server):
     """The sign-in routes of Settings → Models answer a device token too; this server has no sandbox, and says so."""
     with pytest.raises(SignedOut):

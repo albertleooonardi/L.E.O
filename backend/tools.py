@@ -62,18 +62,54 @@ def readable_text(html):
     return " ".join(parser.title.split())[:200], text
 
 
-def _public_host(host, resolver):
-    """True only if every address the host resolves to is public (blocks local network and metadata services)."""
+# IPv6 forms that carry an IPv4 address: Python calls some of them global even when the IPv4 inside is loopback.
+_IPV4_COMPATIBLE = ipaddress.ip_network("::/96")  # Deprecated ::a.b.c.d; nothing public lives here.
+_IPV4_TRANSLATED = ipaddress.ip_network("::ffff:0:0:0/96")  # SIIT ::ffff:0:a.b.c.d; same.
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")  # Legitimate for public IPv4 on IPv6-only networks.
+
+
+def _is_public(ip):
+    if ip.is_multicast or not ip.is_global:
+        return False
+    if ip.version == 6:
+        if ip in _IPV4_COMPATIBLE or ip in _IPV4_TRANSLATED:
+            return False
+        embedded = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
+        if embedded is None and ip in _NAT64:
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if embedded is not None and not _is_public(embedded):
+            return False
+    return True
+
+
+def public_addresses(host, resolver):
+    """Every address the host resolves to, or [] if resolution fails or any address is not public.
+
+    Blocks loopback, private and link-local networks, cloud metadata services, and IPv6 forms that wrap them. An IP
+    literal is checked as is. Callers should connect to a returned address, not the hostname, so a second DNS answer
+    cannot point somewhere else (DNS rebinding).
+    """
+    if not host:
+        return []
+    try:
+        literal = ipaddress.ip_address(host.split("%")[0])  # Drop an IPv6 zone such as %en0 or %25en0.
+    except ValueError:
+        literal = None
+    if literal is not None:
+        return [str(literal)] if _is_public(literal) else []
     try:
         infos = resolver(host, None)
-    except OSError:
-        return False
-    addresses = {info[4][0] for info in infos}
-    for address in addresses:
-        ip = ipaddress.ip_address(address.split("%")[0])
-        if not ip.is_global or ip.is_multicast:
-            return False
-    return bool(addresses)
+        addresses = [ipaddress.ip_address(info[4][0].split("%")[0]) for info in infos]
+    except (OSError, ValueError):  # ValueError covers UnicodeError from IDNA and unparsable answers.
+        return []
+    if not addresses or not all(_is_public(ip) for ip in addresses):
+        return []
+    return list(dict.fromkeys(str(ip) for ip in addresses))
+
+
+def _public_host(host, resolver):
+    """True only if every address the host resolves to is public (blocks local network and metadata services)."""
+    return bool(public_addresses(host, resolver))
 
 
 async def fetch_page(url, transport=None, resolver=None, timeout=20):

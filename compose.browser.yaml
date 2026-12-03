@@ -1,0 +1,111 @@
+# The agent browser for Docker Compose (optional): the built-in Browser connector, as ./start.sh runs it on a personal
+# install. Turn it on in .env, next to compose.yaml (the secret: 32 to 128 letters, digits, "-" or "_"):
+#
+#   COMPOSE_FILE=compose.yaml:compose.browser.yaml
+#   # The output of: openssl rand -hex 32
+#   LEO_BROWSER_SECRET=
+#
+# then `docker compose up --build -d`. Without this file nothing here exists: LEO_BROWSER_URL is unset and the app
+# hides the Browser connector. See docs/self-hosting.md ("Agent browser in Docker").
+#
+# What keeps the browser away from this server, its containers and the private network:
+# - `browser` (Playwright MCP behind deploy/browser/server.js, with Playwright's pinned headless Chromium) is only on the
+#   internal `browser` network, which has no route out. Its only neighbours there are `browser-egress`, which listens
+#   only on that network, and `browser-relay`, which listens only on the other side. Chromium sends every request,
+#   loopback included, to `browser-egress` and resolves no other name itself. Chromium runs without its own sandbox, so
+#   the container is the boundary: even code that escapes the page has nothing on its network but the proxy.
+# - `browser-egress` is L.E.O.'s egress proxy in "*" mode: any host, but only at public addresses. Loopback, private
+#   (10/8, 172.16/12 – Docker's own networks –, 192.168/16), link-local and cloud metadata (169.254.0.0/16),
+#   shared (100.64/10) and the host gateway (host.docker.internal) are refused, after its own DNS lookup and for every
+#   address a name resolves to, and it connects only to the address it checked.
+# - api and worker are not on the `browser` network. They reach the browser through `browser-relay`, a plain TCP relay
+#   on the separate internal `browser-control` network, at http://browser-relay:8931/<LEO_BROWSER_SECRET>/mcp. The
+#   endpoint answers only there (secret path, Host browser-relay:8931, never to a web page) and does not offer running
+#   code in the server or handing files to a page.
+# Not covered: services reachable at this server's own public IP address (as on 1:1-NAT clouds), since that address is
+# public. The browser browses from this server's IP for every user.
+x-browser-url: &browser-url
+  LEO_BROWSER_URL: http://browser-relay:8931/${LEO_BROWSER_SECRET:?set LEO_BROWSER_SECRET in .env to enable the agent browser (openssl rand -hex 32)}/mcp
+
+services:
+  api:
+    environment: *browser-url
+    networks: [browser-control]
+  worker:
+    environment: *browser-url
+    networks: [browser-control]
+  browser:
+    build:
+      context: .
+      target: browser
+    environment:
+      LEO_BROWSER_SECRET: ${LEO_BROWSER_SECRET:?set LEO_BROWSER_SECRET in .env to enable the agent browser (openssl rand -hex 32)}
+      LEO_BROWSER_BIND: 0.0.0.0
+      # The relay passes the API's Host header on unchanged.
+      LEO_BROWSER_ALLOWED_HOSTS: browser-relay:8931
+      HOME: /tmp
+    # The command (Dockerfile): run.sh 8931 http://browser-egress:3128 /state/browser.
+    networks: [browser]
+    # Snapshots, screenshots and Chromium's temporary profiles live in memory and are gone at every restart.
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+      - /state:size=512m,uid=1000,gid=1000,mode=0700
+    mem_limit: ${LEO_BROWSER_MEMORY:-2g}
+    cpus: ${LEO_BROWSER_CPUS:-2}
+    pids_limit: 512
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    depends_on:
+      browser-egress:
+        condition: service_started
+    restart: unless-stopped
+  # The only way from api and worker to the browser: TCP from browser-relay:8931 on `browser-control` to browser:8931.
+  # It listens only at its `browser-control` address (the browser-relay-listener alias), so the browser cannot reach it.
+  browser-relay:
+    build:
+      context: .
+      target: browser-relay
+    command: ["node", "relay.js", "browser-relay-listener:8931", "browser:8931"]
+    networks:
+      browser: {}
+      browser-control:
+        aliases: [browser-relay-listener]
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 32
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    restart: unless-stopped
+  # The browser's only way out. Separate from `egress` (the sandboxes' registry-only proxy) so neither can use the
+  # other's rules. It listens only at its `browser` network address (the browser-egress-listener alias), so no other
+  # container on the default network can use it as an open proxy.
+  browser-egress:
+    build:
+      context: .
+      target: app
+    command: ["python", "-m", "backend.egress"]
+    environment:
+      LEO_EGRESS_ALLOW: "*"
+      LEO_EGRESS_HOST: browser-egress-listener
+      LEO_EGRESS_PORT: "3128"
+    networks:
+      default: {}
+      browser:
+        aliases: [browser-egress-listener]
+    read_only: true
+    mem_limit: 256m
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    restart: unless-stopped
+
+networks:
+  browser:
+    internal: true
+  # api, worker and browser-relay only.
+  browser-control:
+    internal: true

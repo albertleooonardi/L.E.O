@@ -1,0 +1,9 @@
+{
+  "name": "leo-agent-browser",
+  "private": true,
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Pinned Playwright MCP runtime for the L.E.O. agent browser on personal installs",
+  "engines": { "node": ">=20" },
+  "dependencies": { "@playwright/mcp": "0.0.86" }
+}

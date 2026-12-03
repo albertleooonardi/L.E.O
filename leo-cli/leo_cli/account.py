@@ -9,6 +9,7 @@ import os
 import platform
 import socket
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -106,6 +107,8 @@ class Account:
         self.home = Path(home or default_home())
         self.home.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.secrets, self.transport, self._store = Secrets(self.home), transport, None
+        # Sent with every connector call, so a stateful connector (the agent browser) keeps one session per process.
+        self.connector_scope = uuid.uuid4().hex
 
     # -- config ---------------------------------------------------------------
 
@@ -280,7 +283,8 @@ class Account:
         async with self.client(token) as http:
             http.timeout = httpx.Timeout(150, connect=15)
             try:
-                response = await http.post(f"/api/cli/connectors/{connector_id}/call", json={"tool": tool, "arguments": arguments or {}})
+                body = {"tool": tool, "arguments": arguments or {}, "scope": self.connector_scope}
+                response = await http.post(f"/api/cli/connectors/{connector_id}/call", json=body)
             except httpx.HTTPError as exc:
                 raise MCPError(f"cannot reach {self.server}: {type(exc).__name__}") from exc
         if not response.is_success:

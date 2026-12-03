@@ -8,7 +8,7 @@ worker, never calls a tool twice. Tools set to Ask pause the run until the user 
 import json
 
 from .agent import NeedsApproval, clip
-from .connectors import Connectors, slug, tool_specs
+from .connectors import Connectors, slug, tool_specs, usable_tools, visible
 from .context import prepare_context
 from .mcp_client import MCPError, NeedsAuth
 
@@ -21,14 +21,14 @@ LIMIT_NOTE = "You have used every tool call allowed for this answer. Answer now 
 
 
 def active_connectors(o):
-    """The run's connectors as they are now (permissions may change while it runs), enabled and with tools."""
+    """The run's connectors as they are now (permissions may change while it runs), enabled, visible, and with tools."""
     found = [o.store.get_connector(cid, o.user_id) for cid in o.state.get("connectors") or []]
-    return [c for c in found if c and c.get("enabled", True) and c.get("tools")]
+    return [c for c in found if c and visible(c, o.store.config) and c.get("enabled", True) and c.get("tools")]
 
 
 def catalog(connectors):
     """For the planner: each connector's id with a short summary of its tools."""
-    return "; ".join(f"{slug(c['name'])} ({c['name']}: {', '.join(t['name'] for t in c['tools'][:12])})" for c in connectors)
+    return "; ".join(f"{slug(c['name'])} ({c['name']}: {', '.join(t['name'] for t in usable_tools(c)[:12])})" for c in connectors)
 
 
 def assigned(connectors, ids):
@@ -110,7 +110,7 @@ async def run_tool(o, stage, call, index):
             return {**entry, "status": "denied", "text": "The user declined this call. Continue without it."}
     o.status(stage, f"{connector['name']}: {tool}")
     try:
-        result = await Connectors(o.store, o.transport).call(connector, tool, arguments)
+        result = await Connectors(o.store, o.transport).call(connector, tool, arguments, scope=f"run:{o.id}")
     except NeedsAuth:
         o.store.event(o.id, "warning", {"message": f"{connector['name']} needs you to sign in again (Settings → Connectors)."})
         return {**entry, "status": "failed", "text": "Error: the connector needs the user to sign in again."}

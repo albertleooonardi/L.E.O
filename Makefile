@@ -1,5 +1,7 @@
-.PHONY: install start dev frontend check test build
+.PHONY: install setup start dev frontend check test build
 install:
+	./install.sh --no-start
+setup:
 	./setup.sh
 start:
 	./start.sh

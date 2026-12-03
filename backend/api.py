@@ -23,9 +23,10 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .auth import SYSTEM_USER, Auth, CurrentUser
 from .catalog import PRESETS
 from .config import Config
-from . import mcp_auth
-from .connectors import Connectors, public as public_connector
-from .mcp_client import MCPClient, MCPError, NeedsAuth, check_url
+from . import connector_sessions, mcp_auth
+from .connector_catalog import CATALOG as CONNECTOR_CATALOG
+from .connectors import Connectors, ensure_builtin_browser, is_builtin_browser, public as public_connector, usable_tools, visible
+from .mcp_client import MCPClient, MCPError, NeedsAuth, check_url, quiet_http_logs
 from .oauth import OAuth, OAuthError, email_allowed, pkce_pair
 from .ninerouter import ACCOUNTS, KEY_PROVIDERS, MODEL_PROVIDERS, RISK_NOTICE, NineRouter, RouterError, RouterUnavailable, SignIns, serve_callback
 from .model_connections import ModelConnections
@@ -82,6 +83,8 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         # The workspace has one owner; any non-loopback hostname must sit behind the owner token (spec §8).
         raise RuntimeError(f"LEO_ALLOWED_HOSTS includes {', '.join(remote)}. Set LEO_API_TOKEN before serving a remote "
                            "hostname, and put HTTPS in front of L.E.O.")
+    # Whatever logging the server is run with, request lines that could show a connector's secret URL stay out of it.
+    quiet_http_logs()
     store = store or Store(config)
     oauth = oauth or OAuth(config)
     connectors = Connectors(store, mcp_transport)
@@ -101,7 +104,13 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
                 saved["url"] = await router_manager.ensure_router(user_id, saved["password"])
                 store.save_router(user_id, saved["url"], saved["password"])
             elif create:  # Removed after its last account was disconnected; persisted data remains.
-                await router_manager.ensure_router(user_id, saved["password"])
+                url = await router_manager.ensure_router(user_id, saved["password"])
+                if url and url != saved["url"]:
+                    # It came back at another address (the local launcher's port file was reset): models follow it.
+                    moved = store.move_connections(user_id, saved["url"], url)
+                    store.set_router_url(user_id, url)
+                    print(f"L.E.O.: the model router moved from {saved['url']} to {url}; updated {moved} models")
+                    saved["url"] = url
             router = NineRouter(saved["url"], saved["password"])
             if create:
                 await router.wait_ready()
@@ -151,11 +160,18 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
     @asynccontextmanager
     async def lifespan(app):
         callback = None
+        # Idle CLI connector sessions (the agent browser's pages) close on a timer, not only on the next call.
+        pool = connector_sessions.POOL
+        sweeper = asyncio.create_task(pool.sweep(connector_sessions.SWEEP_SECONDS))
         try:
             if local_routers:
                 # Restore before accepting requests, including models called directly by the worker.
+                # One router that cannot start (its port taken, say) must not keep every other user out.
                 for uid in store.router_users():
-                    await router_for(uid, create=True)
+                    try:
+                        await router_for(uid, create=True)
+                    except (RouterError, OSError) as exc:
+                        print(f"L.E.O.: the model router of user {uid} did not start ({exc}); Settings → Models tries again")
             if sandbox:
                 app.state.adopting = asyncio.create_task(adopt_legacy_routers())
             if signins and config.router9_callback_port:
@@ -165,6 +181,12 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
                     print(f"L.E.O.: ChatGPT (Codex) sign-in is off; port {config.router9_callback_port} is unavailable ({exc})")
             yield
         finally:
+            sweeper.cancel()
+            await asyncio.gather(sweeper, return_exceptions=True)
+            try:
+                await pool.close_all()
+            except Exception as exc:  # noqa: BLE001 - stopping must go on.
+                print(f"L.E.O.: closing connector sessions failed: {exc}")
             if sandbox and not app.state.adopting.done():
                 app.state.adopting.cancel()
             if callback:
@@ -619,7 +641,8 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
 
     @app.get("/api/settings")
     def read_settings():
-        return store.preferences()
+        # The stored values, so saving the form never writes the built-in search address; the default is shown alongside.
+        return {**store.preferences(effective=False), "default_search_url": config.default_search_url}
 
     @app.put("/api/settings")
     def write_settings(body: Preferences, user: CurrentUser = Depends(require_admin)):
@@ -909,7 +932,7 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         return {"status": "approved", "token": token} if token else {"status": "expired"}
 
     @app.get("/api/cli/sync")
-    def cli_sync(request: Request):
+    async def cli_sync(request: Request):
         """Everything the CLI needs to route on the laptop: models with their keys, preferences, and the skill catalog."""
         user, device = request.state.user, request.state.device
         router = store.get_router(user.id)
@@ -927,7 +950,7 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         # Chat connectors, for the CLI's /mcp and its agent; their sign-ins and tokens stay on the server, which makes
         # each tool call (CLI_CONNECTOR_PREFIX).
         listed = []
-        for c in store.list_connectors(user.id):
+        for c in await user_connectors(user.id):
             shown = public_connector(c)
             listed.append({key: shown[key] for key in ("id", "name", "url", "enabled", "auth", "status", "error", "signed_in", "tools",
                                                        "permissions")})
@@ -993,17 +1016,19 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
     class ConnectorCall(BaseModel):
         tool: str = Field(min_length=1, max_length=128)
         arguments: dict = Field(default_factory=dict)
+        scope: str = Field(default="", max_length=64)  # One per CLI process, so a stateful connector keeps its session.
 
     @app.post(CLI_CONNECTOR_PREFIX + "{connector_id}/call")
     async def cli_connector_call(connector_id: str, body: ConnectorCall, request: Request):
         """Run one tool of the user's Chat connector for the CLI, which asked the user first when the tool needs it."""
         found = store.get_connector(connector_id, request.state.user.id)
-        if not found or not found.get("enabled", True):
+        if not found or not found.get("enabled", True) or not visible(found, config):
             raise HTTPException(404, "This connector is not in L.E.O Chat any more; run leocode sync")
-        if not any(tool["name"] == body.tool for tool in found.get("tools") or []) or (found.get("permissions") or {}).get(body.tool) == "deny":
+        if not any(tool["name"] == body.tool for tool in usable_tools(found)) or (found.get("permissions") or {}).get(body.tool) == "deny":
             raise HTTPException(403, "This tool is not allowed in L.E.O Chat's connector settings")
         try:
-            return await connectors.call(found, body.tool, body.arguments)
+            scope = f"cli:{request.state.user.id}:{body.scope}" if body.scope else None
+            return await connectors.call(found, body.tool, body.arguments, scope=scope)
         except NeedsAuth as exc:
             raise HTTPException(409, "Sign in to this connector again in L.E.O Chat → Settings → Connectors") from exc
         except MCPError as exc:
@@ -1053,6 +1078,17 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
 
     # ---------------- connectors (remote MCP servers) ----------------
 
+    async def user_connectors(uid):
+        """The user's connectors as they may see them: with the built-in browser when the launcher runs one, its tools
+        read on first sight (a browser that is not up yet is listed with the error), and without it when it is off."""
+        browser = ensure_builtin_browser(store, uid)
+        if browser and not browser.get("tools"):
+            try:
+                await connectors.refresh_tools(browser)
+            except MCPError:
+                pass  # refresh_tools saved the error on the connector; Refresh tools in Settings tries again.
+        return [c for c in store.list_connectors(uid) if visible(c, config)]
+
     def own_connector(connector_id, user):
         found = store.get_connector(connector_id, account(user)["id"])
         if not found:
@@ -1060,8 +1096,14 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         return found
 
     @app.get("/api/connectors")
-    def list_connectors(user: CurrentUser = Depends(current_user)):
-        return [public_connector(c) for c in store.list_connectors(account(user)["id"])]
+    async def list_connectors(user: CurrentUser = Depends(current_user)):
+        return [public_connector(c) for c in await user_connectors(account(user)["id"])]
+
+    @app.get("/api/connectors/catalog")  # Before any GET /api/connectors/{connector_id}.
+    def connector_catalog(user: CurrentUser = Depends(current_user)):
+        """Suggested connectors, each marked `added` when the user already has a connector at that exact address."""
+        have = {c.get("url") for c in store.list_connectors(account(user)["id"])}
+        return [{**entry, "added": entry["url"] in have} for entry in CONNECTOR_CATALOG]
 
     @app.post("/api/connectors", status_code=201)
     async def add_connector(body: ConnectorInput, user: CurrentUser = Depends(current_user)):
@@ -1088,7 +1130,7 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         found = own_connector(connector_id, user)
         values = {key: value for key, value in (("name", body.name and body.name.strip()), ("enabled", body.enabled)) if value is not None}
         if body.permissions is not None:
-            known = {tool["name"] for tool in found.get("tools") or []}
+            known = {tool["name"] for tool in usable_tools(found)}
             if set(body.permissions) - known:
                 raise HTTPException(400, "Unknown tool: " + ", ".join(sorted(set(body.permissions) - known))[:200])
             values["permissions"] = {**(found.get("permissions") or {}), **body.permissions}
@@ -1113,6 +1155,8 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
     @app.delete("/api/connectors/{connector_id}")
     def remove_connector(connector_id: str, user: CurrentUser = Depends(current_user)):
         found = own_connector(connector_id, user)
+        if is_builtin_browser(found):
+            raise HTTPException(400, "The built-in browser can be switched off but not removed")
         store.delete_connector(connector_id, found["user_id"])
         return {"ok": True}
 

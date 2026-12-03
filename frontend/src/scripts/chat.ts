@@ -6,7 +6,7 @@ type Mode = 'auto' | 'quick' | 'reviewed' | 'deep' | 'agent';
 type Provider = { id: string; name: string; protocol: string; base_url: string; model: string; local: boolean; free: boolean; enabled: boolean; has_key: boolean; priority: number; context_window: number; input_price: number | null; output_price: number | null; token_parameter: string; skills: string[]; tier: string; reasoning: boolean; tools?: boolean | null; calls?: number; avg_input_tokens?: number | null; avg_output_tokens?: number | null };
 type Skill = { id: string; name: string; description: string; keywords: string[]; instructions: string; enabled: boolean };
 type Preset = { id: string; name: string; protocol: string; base_url: string; local?: boolean; free?: boolean; hint: string; skills?: string[]; tier?: string; reasoning?: boolean };
-type Preferences = { generator_id: string | null; planner_id: string | null; reviewer_id: string | null; mode: Mode; routing: string; allow_paid: boolean; max_cost: number; max_calls: number; max_repairs: number; max_tool_calls: number; max_output_tokens: number; context_tokens: number; token_budget: number; timeout_seconds: number; max_run_seconds: number; system_prompt: string; smart_routing?: boolean; web_search?: string; search_url?: string; search_pages?: number; page_photos?: boolean;
+type Preferences = { generator_id: string | null; planner_id: string | null; reviewer_id: string | null; mode: Mode; routing: string; allow_paid: boolean; max_cost: number; max_calls: number; max_repairs: number; max_tool_calls: number; max_output_tokens: number; context_tokens: number; token_budget: number; timeout_seconds: number; max_run_seconds: number; system_prompt: string; smart_routing?: boolean; web_search?: string; search_url?: string; default_search_url?: string; search_pages?: number; page_photos?: boolean;
   agent_max_steps: number; agent_max_calls: number; agent_token_budget: number; agent_max_cost: number; agent_max_run_seconds: number; agent_parallel: number; agent_command_timeout: number };
 type Usage = { route?: RouteInfo; calls?: number; input_tokens?: number; output_tokens?: number; estimated_cost?: number; estimated?: boolean; uncertain_calls?: number; context_messages_omitted?: number; review_passed?: boolean | null };
 type Run = { id: string; conversation_id: string; status: string; phase: string; output: string; error?: string; usage: Usage; mode: Mode; created_at?: number };
@@ -727,6 +727,14 @@ function syncPaidLimit() { el('paid-limit').classList.toggle('open', field('allo
 field('allow-paid').addEventListener('change', syncPaidLimit);
 const numericFields = ['max_cost', 'max_calls', 'max_repairs', 'max_tool_calls', 'max_output_tokens', 'context_tokens', 'token_budget', 'timeout_seconds', 'max_run_seconds',
   'agent_max_steps', 'agent_max_calls', 'agent_token_budget', 'agent_max_cost', 'agent_max_run_seconds', 'agent_parallel', 'agent_command_timeout'] as const;
+// An empty search address uses the built-in SearXNG the launcher started, when there is one.
+let defaultSearchUrl = '';
+function syncSearchHint() {
+  const hint = el('search-url-hint');
+  hint.hidden = !defaultSearchUrl || field('search-url').value.trim() !== '';
+  hint.textContent = `Using the built-in search at ${defaultSearchUrl}. Enter another address to use your own.`;
+}
+field('search-url').addEventListener('input', syncSearchHint);
 async function loadSettings() {
   [connections, preferences, presets, skills] = await Promise.all([api<Provider[]>('/connections'), api<Preferences>('/settings'), api<Preset[]>('/presets'), api<Skill[]>('/skills')]);
   await loadUser();
@@ -736,6 +744,7 @@ async function loadSettings() {
   field('smart-routing').checked = preferences.smart_routing ?? true;
   field('page-photos').checked = preferences.page_photos ?? true;
   select('web-search').value = preferences.web_search || 'auto'; field('search-url').value = preferences.search_url || ''; field('search-pages').value = String(preferences.search_pages ?? 3);
+  defaultSearchUrl = preferences.default_search_url || ''; field('search-url').placeholder = defaultSearchUrl || 'http://localhost:8888'; syncSearchHint();
   field('allow-paid').checked = preferences.allow_paid; syncPaidLimit(); el<HTMLTextAreaElement>('system-prompt').value = preferences.system_prompt;
   for (const key of numericFields) field(key.replaceAll('_', '-')).value = String(preferences[key]);
   void loadAccounts(); void loadConnectors();
@@ -744,8 +753,11 @@ async function loadSettings() {
 // Connectors: the user's remote MCP servers. Settings manages them; the composer picks which ones a chat may use.
 type ConnectorTool = { name: string; description: string; read_only: boolean };
 type Connector = { id: string; name: string; url: string; enabled: boolean; auth: 'none' | 'token' | 'oauth'; status: string; error: string | null;
-  tools: ConnectorTool[]; permissions: Record<string, 'ask' | 'allow' | 'deny'>; signed_in: boolean; needs_client: boolean };
+  tools: ConnectorTool[]; permissions: Record<string, 'ask' | 'allow' | 'deny'>; signed_in: boolean; needs_client: boolean;
+  builtin: string | null };
+type Suggestion = { id: string; name: string; url: string; auth: 'none' | 'oauth'; description: string; verified: boolean; added: boolean };
 let connectorList: Connector[] = [];
+let suggestions: Suggestion[] = [];
 let agentOn = false;
 const chatChoices = new Map<string, string[]>();  // Conversation id → connectors switched on for that chat.
 const usable = () => connectorList.filter(c => c.enabled && c.tools.length);
@@ -755,8 +767,9 @@ function chatConnectors() {
 }
 function rememberConnectors(conversationId: string) { chatChoices.set(conversationId, chatConnectors()); chatChoices.delete('new'); }
 async function loadConnectors() {
-  try { connectorList = await api<Connector[]>('/connectors'); } catch { connectorList = []; }
-  renderConnectors(); renderConnectorMenu();
+  const [mine, offered] = await Promise.all([api<Connector[]>('/connectors').catch(() => []), api<Suggestion[]>('/connectors/catalog').catch(() => [])]);
+  connectorList = mine; suggestions = offered;
+  renderConnectors(); renderSuggestions(); renderConnectorMenu();
 }
 function renderConnectorMenu() {
   const on = new Set(chatConnectors());
@@ -784,11 +797,37 @@ const STATUS_TEXT: Record<string, string> = { connected: 'Connected', sign_in: '
 function renderConnectors() {
   el('connector-list').replaceChildren(...(connectorList.length ? connectorList.map(connectorCard) : [node('p', 'No connectors yet. Add an MCP server by its URL, such as Linear, Notion, or your own.', 'account-empty')]));
 }
+function renderSuggestions() {
+  el('connector-suggested').hidden = !suggestions.length;
+  el('connector-suggested-list').replaceChildren(...suggestions.map(s => {
+    const card = node('section', '', 'connector-card');
+    const head = node('div', '', 'connector-head');
+    const title = node('div', '');
+    title.append(node('strong', s.name), node('small', s.description));
+    head.append(title);
+    if (!s.verified) head.append(node('span', 'not tested yet', 'connector-status'));
+    const add = Object.assign(document.createElement('button'), { type: 'button', className: 'secondary-button', textContent: s.added ? 'Added' : 'Add', disabled: s.added });
+    add.addEventListener('click', () => void addSuggestion(s, add));
+    head.append(add); card.append(head);
+    return card;
+  }));
+}
+async function addSuggestion(s: Suggestion, button: HTMLButtonElement) {
+  button.disabled = true; button.textContent = s.auth === 'oauth' ? 'Adding…' : 'Connecting…';
+  try {
+    const made = await send<Connector>('/connectors', 'POST', { name: s.name, url: s.url, auth: s.auth });
+    if (s.auth === 'oauth') { location.href = `/api/connectors/${encodeURIComponent(made.id)}/oauth/start`; return; }
+    const checked = await send<Connector>(`/connectors/${made.id}/refresh`, 'POST');
+    toast(`${checked.name} connected: ${checked.tools.length} tools`);
+  } catch (e) { toast(errorText(e)); }
+  await loadConnectors();
+}
 function connectorCard(c: Connector) {
   const card = node('section', '', 'connector-card'); card.dataset.status = c.status;
   const head = node('div', '', 'connector-head');
   const title = node('div', '');
-  title.append(node('strong', c.name), node('small', c.url));
+  const name = node('strong', c.name); if (c.builtin) name.append(node('em', 'Built-in', 'connector-tag'));
+  title.append(name, node('small', c.url));
   const status = node('span', STATUS_TEXT[c.status] || c.status, 'connector-status');
   const toggle = node('label', '', 'connector-switch');
   const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: c.enabled, title: 'Use this connector in chats' });
@@ -819,7 +858,7 @@ function connectorCard(c: Connector) {
   button('Refresh tools', () => void refreshConnector(c));
   const readOnly = c.tools.filter(t => t.read_only && c.permissions[t.name] !== 'allow');
   if (readOnly.length) button(`Allow all read-only (${readOnly.length})`, () => void editConnector(c, { permissions: Object.fromEntries(readOnly.map(t => [t.name, 'allow'])) }));
-  button('Remove', () => void removeConnector(c), 'text-button danger');
+  if (!c.builtin) button('Remove', () => void removeConnector(c), 'text-button danger');  // The built-in browser can only be switched off.
   card.append(actions);
   if (c.tools.length) {
     const tools = document.createElement('details'); tools.className = 'connector-tools';
@@ -1372,7 +1411,8 @@ el('provider-form').addEventListener('submit', async event => {
 });
 el('orchestration-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const body: Preferences = { ...preferences, mode: select('mode-select').value as Mode, routing: routingChoice(), allow_paid: field('allow-paid').checked, smart_routing: field('smart-routing').checked,
+  const { default_search_url: _builtin, ...stored } = preferences;  // read-only: the server ignores it and rejects other unknown fields
+  const body: Preferences = { ...stored, mode: select('mode-select').value as Mode, routing: routingChoice(), allow_paid: field('allow-paid').checked, smart_routing: field('smart-routing').checked,
     web_search: select('web-search').value, search_url: field('search-url').value.trim(), search_pages: Number(field('search-pages').value), page_photos: field('page-photos').checked, system_prompt: el<HTMLTextAreaElement>('system-prompt').value };
   for (const key of numericFields) body[key] = Number(field(key.replaceAll('_', '-')).value);
   for (const role of ['generator', 'planner', 'reviewer'] as const) body[`${role}_id`] = select(`${role}-id`).value || null;

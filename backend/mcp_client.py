@@ -5,6 +5,7 @@ Mcp-Session-Id that later requests carry. The older HTTP+SSE transport is not su
 """
 import asyncio
 import json
+import logging
 import socket
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
@@ -18,8 +19,19 @@ MAX_RESULT = 20000
 MAX_PAGES = 20
 
 
+def quiet_http_logs():
+    """Keep the HTTP client's request lines out of the logs: httpx logs every request's full URL at INFO, and a
+    connector's URL can carry a secret (the agent browser's endpoint is http://<host>:<port>/<secret>/mcp)."""
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 class MCPError(Exception):
     pass
+
+
+class StaleSession(MCPError):
+    """HTTP 404 for a request carrying an Mcp-Session-Id: the server no longer knows the session (it expired or restarted)."""
 
 
 class NeedsAuth(MCPError):
@@ -102,6 +114,8 @@ class MCPClient:
             raise MCPError(f"Could not reach the connector: {type(exc).__name__}") from exc
         if response.status_code == 401:
             raise NeedsAuth(response.headers.get("www-authenticate", ""))
+        if response.status_code == 404 and self.session_id:
+            raise StaleSession("The connector no longer knows this session")
         if not response.is_success:
             raise MCPError(f"The connector returned HTTP {response.status_code}")
         if response.headers.get("mcp-session-id"):
@@ -124,10 +138,26 @@ class MCPClient:
     async def session(self):
         async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout, connect=10), transport=self.transport,
                                      follow_redirects=False, trust_env=False) as self.http:
-            await self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
-                                              "clientInfo": {"name": "L.E.O.", "version": "0.1.0"}})
-            await self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
-            yield self
+            try:
+                await self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+                                                  "clientInfo": {"name": "L.E.O.", "version": "0.1.0"}})
+                await self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                yield self
+            finally:
+                await self._end()
+
+    async def _end(self):
+        """Tell the server the session is over (a stateful one, like the agent browser, frees it); failures don't matter."""
+        if not self.session_id:
+            return
+        headers = {"Mcp-Session-Id": self.session_id, "MCP-Protocol-Version": PROTOCOL}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        try:
+            await self.http.delete(self.url, headers=headers, timeout=5)
+        except Exception:  # noqa: BLE001 - the session is being dropped either way.
+            pass
+        self.session_id = None
 
     async def list_tools(self):
         """Every tool, following pagination: [{name, description, input_schema, read_only, destructive}]."""

@@ -12,11 +12,18 @@ from .ninerouter import NineRouter, RouterError
 
 
 class LocalRouters:
+    # Seconds before starting a router that exited on its own again; longer when it had only just started.
+    restart_delay = 1
+    crash_loop_delay = 30
+    crash_loop_seconds = 60
+
     def __init__(self, data_dir, entry):
         self.home = Path(data_dir) / 'routers'
         self.entry = Path(entry).resolve()
         self.processes = {}
         self.locks = {}
+        self.passwords = {}
+        self.watchers = {}
 
     def directory(self, uid):
         if not re.fullmatch(r'[a-zA-Z0-9-]{1,64}', uid):
@@ -64,16 +71,48 @@ class LocalRouters:
                     process = await asyncio.create_subprocess_exec(node, str(self.entry), env=env,
                                                                    stdout=log, stderr=asyncio.subprocess.STDOUT)
                 self.processes[uid] = process
-                await NineRouter(url, password).wait_ready()
-                if process.returncode is not None:
-                    raise RouterError('The local model router exited during startup.')
+                await self.started(process, url, password)
             except asyncio.CancelledError:
                 await self.delete_router(uid)
                 raise
             except (RouterError, OSError):
                 await self.delete_router(uid)
                 raise RouterError(f'Local model router could not start. See {directory / "router.log"}.') from None
+            self.passwords[uid] = password
+            self.watchers[uid] = asyncio.create_task(self.watch(uid, process))
             return url
+
+    @staticmethod
+    async def started(process, url, password):
+        """Wait for the child to answer, failing as soon as it exits instead of after the whole boot timeout."""
+        ready = asyncio.create_task(NineRouter(url, password).wait_ready())
+        exited = asyncio.create_task(process.wait())
+        try:
+            await asyncio.wait({ready, exited}, return_when=asyncio.FIRST_COMPLETED)
+            if exited.done() or process.returncode is not None:
+                raise RouterError('The local model router exited during startup.')
+            ready.result()
+        finally:
+            for task in (ready, exited):
+                task.cancel()
+            await asyncio.gather(ready, exited, return_exceptions=True)
+
+    async def watch(self, uid, process):
+        """Start a router that exited on its own again (sandboxd's routers get this from Docker's restart policy)."""
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        await process.wait()
+        if self.processes.get(uid) is not process:  # Stopped on purpose, or already replaced.
+            return
+        quick = loop.time() - began < self.crash_loop_seconds
+        print(f'L.E.O.: the model router of user {uid} exited ({process.returncode}); starting it again')
+        await asyncio.sleep(self.crash_loop_delay if quick else self.restart_delay)
+        if self.processes.get(uid) is not process:
+            return
+        try:
+            await self.ensure_router(uid, self.passwords[uid])
+        except RouterError as exc:  # Model calls through the CLI relay and Settings → Models try again later.
+            print(f'L.E.O.: could not restart the model router of user {uid}: {exc}')
 
     async def delete_router(self, uid):
         """Stop the child; preserve its credentials and database for the next launch."""
@@ -89,4 +128,9 @@ class LocalRouters:
                 await process.wait()
 
     async def close(self):
+        watchers = list(self.watchers.values())
+        self.watchers.clear()
+        for watcher in watchers:
+            watcher.cancel()
         await asyncio.gather(*(self.delete_router(uid) for uid in list(self.processes)))
+        await asyncio.gather(*watchers, return_exceptions=True)
