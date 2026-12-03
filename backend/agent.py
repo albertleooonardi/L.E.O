@@ -16,6 +16,7 @@ import json
 from . import tools as web
 from .context import token_bound
 from .orchestrator import BudgetExceeded
+from .router import TIERS
 from .sandbox import MAX_FILE_BYTES, WORKSPACE, SandboxError, workspace_path
 from .schemas import GIT_REF
 
@@ -214,10 +215,21 @@ class AgentRun:
         before = models.get(name)
         if result.get("provider_id") in (None, before):
             return
+        if before and not self.as_good(result["provider_id"], before):
+            return  # A cheaper or weaker stand-in covers this step only; the agent goes back once its own model can answer.
         if before:
             self.store.event(self.o.id, "warning", {"message": f"{name}: moved from {self.model_name(before)} to {result['model']} after a failed call."})
         models[name] = result["provider_id"]
         self.o.save()
+
+    def as_good(self, new, old):
+        """Whether a fallback may replace an agent's model: as strong, not paid where the old one was free, and not over a
+        model assigned in Settings."""
+        known = {p["id"]: p for p in self.o.state["providers"]}
+        if new not in known or old not in known or old in (self.prefs.get("agent_id"), self.prefs.get("subagent_id")):
+            return False
+        a, b = known[new], known[old]
+        return TIERS.get(a.get("tier", "standard"), 1) >= TIERS.get(b.get("tier", "standard"), 1) and (a["free"] or not b["free"])
 
     def model_name(self, connection_id):
         return next((p["model"] for p in self.o.state["providers"] if p["id"] == connection_id), connection_id)

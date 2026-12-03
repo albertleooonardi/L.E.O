@@ -314,7 +314,7 @@ class Orchestrator:
                 streamed = False
             started, text, pending = time.monotonic(), "", ""
             last_flush = started
-            input_tokens = output_tokens = cached_tokens = None
+            input_tokens = output_tokens = cached_tokens = written_tokens = None
             finish = None
             calls = providers.ToolCalls()
             try:
@@ -331,6 +331,8 @@ class Orchestrator:
                             output_tokens = chunk.output_tokens
                         if chunk.cached_tokens is not None:
                             cached_tokens = chunk.cached_tokens
+                        if chunk.cache_write_tokens is not None:
+                            written_tokens = chunk.cache_write_tokens
                         if chunk.finish and not (finish and chunk.finish == "stop"):
                             finish = chunk.finish  # Keep a specific reason (refusal, length) over a trailing generic stop.
                         if (visible or stream) and pending and time.monotonic() - last_flush >= 0.12:
@@ -361,7 +363,7 @@ class Orchestrator:
                 estimated = input_tokens is None or output_tokens is None
                 input_tokens = input_tokens if input_tokens is not None else token_bound(context)
                 output_tokens = output_tokens if output_tokens is not None else output_limit_for_call
-                cost = 0 if provider["free"] else (input_tokens * provider["input_price"] + output_tokens * provider["output_price"]) / 1_000_000
+                cost = providers.price_of(provider, input_tokens, output_tokens, written_tokens)
                 self.store.update_call(call_id, status="completed", input_tokens=input_tokens, output_tokens=output_tokens,
                                        estimated=estimated, cost=cost, elapsed_ms=int((time.monotonic() - started) * 1000))
                 if finish in {"length", "max_tokens"}:

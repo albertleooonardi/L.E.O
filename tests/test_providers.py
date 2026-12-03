@@ -184,7 +184,7 @@ def test_anthropic_requests_mark_the_last_tool_and_the_last_message_for_caching(
     assert payload['messages'][-1]['content'][-1]['cache_control'] == {'type': 'ephemeral'}
     assert json.dumps(payload).count('cache_control') == 2 and payload['system'] == 'S'  # Anthropic allows 4.
     chat = make_request(CLAUDE, [{'role': 'user', 'content': 'Hi'}], 100)[1]
-    assert chat['messages'] == [{'role': 'user', 'content': [{'type': 'text', 'text': 'Hi', 'cache_control': {'type': 'ephemeral'}}]}]
+    assert 'cache_control' not in json.dumps(chat)  # One-off calls are never read back: a cache write would only cost 25% more.
 
 
 def test_openai_requests_carry_no_cache_markers():
@@ -204,3 +204,13 @@ def test_openai_and_responses_cached_tokens_are_read():
     responses = usage_chunk({'input_tokens': 1000, 'output_tokens': 5, 'input_tokens_details': {'cached_tokens': 700}})
     assert (responses.input_tokens, responses.cached_tokens) == (1000, 700)
     assert usage_chunk({'prompt_tokens': 10, 'completion_tokens': 5}).cached_tokens is None
+
+
+def test_cache_writes_are_counted_and_priced_above_input():
+    from backend.providers import price_of, usage_chunk
+    assert usage_chunk({'input_tokens': 10, 'cache_read_input_tokens': 900, 'cache_creation_input_tokens': 90, 'output_tokens': 5}).cache_write_tokens == 90
+    assert usage_chunk({'prompt_tokens': 10, 'completion_tokens': 5}).cache_write_tokens is None
+    paid = {'free': False, 'input_price': 3.0, 'output_price': 15.0}
+    assert price_of(paid, 1000, 100, 400) == (1000 * 3.0 + 400 * 3.0 * 0.25 + 100 * 15.0) / 1_000_000
+    assert price_of(paid, 1000, 100) == (1000 * 3.0 + 100 * 15.0) / 1_000_000
+    assert price_of({**paid, 'free': True}, 1000, 100, 400) == 0

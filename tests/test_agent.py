@@ -455,3 +455,24 @@ async def test_cached_input_tokens_are_added_up_for_the_run(store):
 
     _, result = await run_agent(store, FakeSandbox(), handler)
     assert result['status'] == 'completed' and result['state']['cached_tokens'] == 120
+
+
+async def test_a_weaker_fallback_does_not_replace_the_agents_model(store, monkeypatch):
+    from backend.store import Store
+    monkeypatch.setattr(Store, 'cooldown', lambda *a, **k: None)  # The strong model is eligible again right away.
+    strong = add_provider(store, tier='strong')
+    store.save_connection(Connection(name='Weaker', base_url='http://b.test/v1', model='weaker', free=True, tier='standard').model_dump(), user_id=store.user_id)
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.url.host)
+        if request.url.host == 'local.test' and hosts.count('local.test') == 2:
+            return httpx.Response(500, text='overloaded')
+        if len(results(json.loads(request.content))) < 3:
+            return tool_reply([(f'w{len(hosts)}', 'write_file', {'path': f'f{len(hosts)}.py', 'content': '1'})])
+        return tool_reply(text='Done')
+
+    run, result = await run_agent(store, FakeSandbox(), handler)
+    assert result['status'] == 'completed'
+    assert hosts == ['local.test', 'local.test', 'b.test', 'local.test', 'local.test']  # The weaker model only covered one step.
+    assert result['state']['agent']['models']['main'] == strong['id']
