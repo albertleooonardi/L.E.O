@@ -17,7 +17,7 @@ Let L.E.O. route the work, search the web, browse safely, and track every call.
 ![One-command install](https://img.shields.io/badge/install-one%20command-4B8B60)
 [![MIT License](https://img.shields.io/badge/license-MIT-4B8B60)](LICENSE)
 
-[What's inside](#whats-inside) · [Install](#get-started): [macOS](#install-on-macos) · [Linux](#install-on-linux) · [Windows](#install-on-windows) · [Connect models](#connect-models) · [CLI](#leocode) · [How it works](#how-it-works) · [Docs](#documentation)
+[What's inside](#whats-inside) · [Install](#get-started): [macOS](#install-on-macos) · [Linux](#install-on-linux) · [Windows](#install-on-windows) · [Connect models](#connect-models) · [CLI](#leocode) · [How it works](#how-it-works) · [Benchmarks](#benchmarks-leocode-against-codex-and-hermes) · [Docs](#documentation)
 
 ![L.E.O. Chat with a generated landing page in the live preview](docs/screenshots/hero.jpg)
 
@@ -529,7 +529,49 @@ usage totals sync to the server. Chat connectors, including the built-in Browser
 
 ## How it works
 
-### Route → execute → check
+L.E.O. runs your models like a small software house. Nobody does everything: a lead plans and reviews, developers
+write the code and run the tests, and the cheapest person who can do a job well gets it. Each person keeps their own
+desk for the whole task, so they don't lose what they were working on.
+
+| In a software house | In L.E.O. | Model it gets |
+| --- | --- | --- |
+| Front desk: reads the request, decides who handles it | **HEAD** — rules, no model call | none (no tokens spent) |
+| Lead engineer: plans, splits the work, reviews, answers | **Root** agent | your strongest model that can call tools |
+| Team lead, for a part too big for one developer | **Manager** agent (3-level trees only) | a middle-strength model |
+| Developer: edits files, runs commands and tests | **Worker** agent | the cheapest model strong enough for that part |
+| Code reviewer | **Reviewer** (Chat's Reviewed pipeline) | a strong model that did not write the answer |
+
+### One model per agent
+
+Each agent is routed **once**, on its first step, and keeps that model for every later step, like a developer who stays
+on their own task. It moves to another model only in three cases:
+
+1. **A new agent starts.** A new child gets its own routing at its level's strength.
+2. **Its work is rejected twice.** For the last attempt, the next stronger model takes over the same conversation.
+3. **Its model fails** (rate limit, outage). The next model answers that step. The agent keeps the new model only if it
+   is as strong, not paid where the old one was free, and not replacing a model you chose in Settings. Otherwise the
+   fallback covers that one step, and the agent goes back to its model.
+
+Every switch shows as a warning in the run, and the models each agent used are saved with the run, so a resumed run
+keeps them.
+
+**Why it matters:** an agent's conversation only grows, so a model that stays put can reuse the part it has already
+read. Providers call this prompt caching and charge much less for cached input. L.E.O. marks Anthropic calls for
+caching; OpenAI-style APIs cache on their own. Cached tokens are counted per run, so you can see the saving.
+
+```mermaid
+flowchart TB
+    Task["Your task"] --> Head["HEAD<br/>skill + difficulty, no tokens"]
+    Head --> Root["Root · strong model, kept for the whole task<br/>plan · delegate · review"]
+    Root -->|"part of the work"| Worker1["Worker · cheaper model, kept<br/>edit · run tests"]
+    Root -->|"small part"| Worker2["Worker · cheapest model, kept"]
+    Worker1 -. "report + what the engine saw it do" .-> Root
+    Worker2 -. "report + evidence" .-> Root
+    Root -->|"rejected twice"| Up["Same conversation,<br/>next stronger model, one try"]
+    Root --> Answer["Answer + Not finished list"]
+```
+
+### Route → execute → check (Chat)
 
 ```mermaid
 flowchart LR
@@ -550,21 +592,18 @@ tier, skill, cost, and preferences, then tries alternatives when a request fails
 graph (DAG). Task classification and ranking are deterministic for a given configuration. Model-generated plans,
 answers, and reviews are not. Model tiers are editable metadata heuristics, not benchmarked intelligence scores.
 
-### TSATM — a tree for coding tasks
+### TSATM — the rules of the tree (L.E.O.C.O.D.E)
 
-The CLI's tree-structural agentic task management separates coordination from execution:
+- **Your models set the depth.** With strong, standard, and light models you get root → manager → worker. With one
+  strength, the root works alone, which is the same as a single agent.
+- **Roles are enforced by tools, not by asking nicely.** The root and managers only get read tools plus `delegate` and
+  `review_work`, so they cannot edit files or run commands. Only workers change things.
+- **Review on evidence.** With each report, the parent also sees what the engine recorded: files written, and commands
+  with their exit codes and output.
+- **Bounded.** At most 12 agents below the root and 3 workers at once; one shared budget of calls, tokens, cost, and
+  time; checkpoints, so an interrupted run resumes without repeating calls.
 
-```mermaid
-flowchart TB
-    Root["Root · strong<br/>plan and review"] --> Manager["Manager · standard<br/>delegate and review"]
-    Manager --> Worker["Worker · light<br/>edit files and run tests"]
-    Worker -. "results + recorded evidence" .-> Manager
-    Manager -. "reviewed result" .-> Root
-```
-
-Available model tiers determine tree depth; a single-tier setup can work alone. In a multi-level tree, parent roles
-read, delegate, and review, while workers edit and run commands. Shared budgets, bounded retries, execution evidence,
-and checkpoints constrain the run. The optional server/web agent uses a flat lead-and-subagent structure.
+The server/web agent uses a flat lead-and-subagent structure with the same one-model-per-agent rule.
 
 ### Tools around the models
 
@@ -579,6 +618,57 @@ flowchart LR
 
 **[Explore the architecture and algorithms →](docs/architecture.md)**
 
+## Benchmarks: leocode against Codex and Hermes
+
+Four coding tasks, each given as the same plain prompt to every agent (no prompt mentions agents, trees, or L.E.O.).
+Each agent works alone in its own fresh folder. Afterwards, hidden tests the agent never saw decide pass or fail.
+
+![Results: leocode tree and flat against Codex CLI and Hermes Agent on four tasks](docs/screenshots/agents-compare.png)
+
+| Task | leocode · tree | leocode · flat | Codex CLI | Hermes Agent |
+| --- | --- | --- | --- | --- |
+| `fix` | **passed** · 65 s · 100k (53k cached) | **passed** · 65 s · 105k (61k cached) | **passed** · 44 s · 181k (168k cached) | failed · 1205 s · tokens not reported |
+| `build` | **passed** · 107 s · 95k (51k cached) | **passed** · 89 s · 76k (36k cached) | **passed** · 108 s · 180k (154k cached) | no result yet |
+| `long` | **passed** · 175 s · 133k (77k cached) | **passed** · 220 s · 189k (106k cached) | failed · 201 s · 281k (257k cached) | no result yet |
+| `deck` | failed · 236 s · 97k (49k cached) | **passed** · 195 s · 74k (36k cached) | **passed** · 289 s · 435k (400k cached) | no result yet |
+
+Hermes's `build`, `long`, and `deck` runs were still going when this was published.
+
+![The "All About Cookies" deck task: first slide from each agent](docs/screenshots/agents-deck.jpg)
+
+**Who used what.** leocode and [Codex CLI](https://github.com/openai/codex) both used **gpt-5.6-sol** through the same
+ChatGPT sign-in, so that comparison is model-for-model. [Hermes Agent](https://github.com/NousResearch/hermes-agent) used
+`stepfun/step-3.7-flash:free`, the only free model with tool support on its Nous Portal account, so its row shows what
+the free tier gives, not a same-model comparison. Token counts are input + output as each tool reports them; cached input
+is part of input.
+
+**What this shows, honestly:**
+
+- **leocode flat passed all four tasks; Codex passed three.** On `long` (add login to an API, document it, keep the
+  tests passing), both leocode modes passed and Codex failed its hidden tests.
+- **leocode used about half of Codex's tokens or less** on every task both finished, on the same model.
+- **leocode tree failed `deck`:** its page works (7 slides, buttons, arrow keys) but every slide is blank, because the
+  slide area collapsed to 2 pixels. The first checker missed this; the screenshots caught it, and the checker now
+  fails any slide without visible large text.
+- Codex was faster on the smallest task (`fix`: 44 s against 65 s).
+- On this account only one model was available, so the tree had a single level: the root did the work itself, and
+  tree vs flat here measures the same model with different instructions. The tree's real claim, cheap models doing the
+  volume under a strong reviewer, needs an account with several strengths; that run is on the list below.
+- One run per task. Single runs vary; treat a few seconds or a few thousand tokens of difference as noise.
+
+**[See every run: input, process, output →](docs/qa/agents-comparison-2026-12-03.md)** The prompt, each step the
+agent took (its model, commands, and exit codes), its final message, the code it changed, and the hidden-test result.
+
+**What the benchmark found in leocode, and what changed:**
+
+| Found | Fixed |
+| --- | --- |
+| A model call had a 120-second limit for the whole call, so writing one large file was cut off mid-stream. | The limit now counts silence, not length (`8757384`). |
+| `build`'s hidden test failed correct apps that create their tables at startup. | The hidden test runs app startup. |
+| `long`'s prompt asked for "sub-agents", which favored leocode. | The prompt names no agent features. |
+| The deck checker passed a deck whose slides were all blank. | It now checks that large text is painted on every slide. |
+| OpenCode edited files in the folder it was launched from instead of its run folder. | Each agent gets its run folder as `PWD`; OpenCode was dropped from this round. |
+
 ## Verification
 
 Latest recorded audit: **11 November 2026**; search, browser, and connectors checked **27–29 November 2026**; the
@@ -586,7 +676,7 @@ one-command install checked on macOS, Linux, and Windows **29 November 2026**.
 
 | Area | Observed result |
 | --- | --- |
-| Automated suite | **666 passed**, 45 optional tests skipped (live Docker sandbox, live browser, and live Docker browser checks). |
+| Automated suite | **660 passed** (3 December 2026), 64 optional tests skipped (live Docker sandbox, live browser, and live Docker browser checks). |
 | One-command install, macOS | Apple silicon, from an empty home folder with no uv or Node.js on PATH: downloaded both into `.tools`, installed everything, and the app answered. Plain `./start.sh` in a fresh clone does the same. |
 | One-command install, Linux | Ubuntu 24.04 (arm64, Docker), starting without git or curl: installed them and the browser's libraries with sudo; Chromium had no missing libraries; `leocode` was on PATH in a new shell; the app, search, and browser started. |
 | One-command install, Windows | Windows Server 2025 on GitHub Actions: `install.ps1` parses under PowerShell 5.1 and 7; on WSL1 both installers stop with the WSL2 command before downloading; `leocode --version` and `leo-start` run from cmd. WSL2 itself is not available there. |
@@ -600,8 +690,9 @@ one-command install checked on macOS, Linux, and Windows **29 November 2026**.
 | Budget resume | Completed on call 15 after one extension, with no repeated worker calls. |
 
 **Two policy defects remain:** a pinned reviewer can review its own answer, and an insufficient light specialist can
-outrank a stronger fallback model. The audit reproduces both. The live tree used 92,389 tokens for a small task;
-efficiency against a single strong model remains unproven. WSL2 on a real Windows PC (its install, the restart, and
+outrank a stronger fallback model. The audit reproduces both. Against Codex on the same model, leocode used about half
+the tokens (see [Benchmarks](#benchmarks-leocode-against-codex-and-hermes)); a multi-level tree against one strong model
+is still to be measured. WSL2 on a real Windows PC (its install, the restart, and
 the first Ubuntu launch) and the nine sign-in connectors have not been verified yet.
 
 [Full QA report](docs/qa/algorithm-verification-2026-11-11.md) ·
@@ -616,12 +707,31 @@ L.E.O. is under active development. Chat, the CLI, managed model connections, re
 tracking, and checkpoint recovery have test coverage. Live verification is a sample of those flows, not a guarantee for
 every provider or task.
 
-Current priorities:
+### Not done yet
 
-- Enforce reviewer independence and correct insufficient-tier fallback ranking.
-- Reconcile saved model profiles with discovery metadata and verified tool support.
-- Benchmark TSATM against a flat agent and reduce coordination overhead.
-- Add database migrations before shared deployments.
+What is still open, found by the audits and the benchmark above:
+
+**Prove the software house works**
+
+- [ ] Benchmark a **multi-level tree** (strong + standard + light models) against one strong model on the same tasks,
+      with several runs per task. The runs above had one model, so the tree never delegated.
+- [ ] Show cost per passed task with paid models, where prompt caching and cheap workers change the bill.
+- [ ] Measure coordination overhead: how many extra tokens the root's planning and reviewing cost on small tasks.
+
+**Routing and the one-model-per-agent rule**
+
+- [ ] Enforce reviewer independence: a pinned reviewer can still review its own answer.
+- [ ] Rank fallbacks correctly: an insufficient light specialist can outrank a stronger fallback model.
+- [ ] With a single connection, one failed call puts that model on cooldown and the next run fails at once.
+- [ ] Usage parsing edge cases: a late `message_delta` can overwrite input tokens; LiteLLM-style usage can count
+      cached tokens twice; `mark_for_cache` changes the caller's message list.
+- [ ] Reconcile saved model profiles with discovery metadata and verified tool support.
+
+**Running it**
+
+- [ ] Add database migrations before shared deployments.
+- [ ] Verify WSL2 on a real Windows PC (install, restart, first Ubuntu launch) and the nine sign-in connectors.
+- [ ] Verify the Docker agent browser on Linux Docker Engine.
 
 ## Development
 
@@ -654,6 +764,7 @@ API documentation is available at `/api/docs` while the server is running.
 | [Configuration and operations](docs/configuration.md) | Accounts, providers, search, the agent browser, connectors, limits, MCP, security, and backups. |
 | [Server hosting](docs/self-hosting.md) | Docker setup, the optional agent browser, HTTPS, persistent volumes, backups, and updates. |
 | [Architecture and algorithms](docs/architecture.md) | HEAD, ranking, dependency plans, TSATM, durability, stack, and source map. |
+| [Agents comparison](docs/qa/agents-comparison-2026-12-03.md) | leocode against Codex and Hermes: every run, input → process → output. |
 | [Algorithm QA](docs/qa/algorithm-verification-2026-11-11.md) | Live evidence, known defects, scope, and reproduction. |
 | [Historical benchmarks](docs/benchmarks.md) | Previous comparisons, methodology, and benchmark commands. |
 | [Screenshot gallery](docs/gallery.md) | Chat, settings, connectors, usage, and terminal examples with context. |
