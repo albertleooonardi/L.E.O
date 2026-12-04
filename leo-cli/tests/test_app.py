@@ -1087,6 +1087,7 @@ def tree_ui(tmp_path, monkeypatch, project):
     for model in ALL:
         home.store().save_connection(Connection(name=model, base_url=f'http://{model}.test/v1', model=model, free=True, tools=True,
                                                 tier=model.split('-')[0]).model_dump(), user_id=home.user_id)
+    home.store().set_preferences({**home.store().preferences(), 'agent_shape': 'tree'})
 
     def make(team):
         return App(Sessions(home, project, autorun=True, transport=team.transport), home, Console(record=True, width=120, color_system=None))

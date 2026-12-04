@@ -106,7 +106,8 @@ def members(tmp_path, monkeypatch):
         for model in models:
             store.save_connection(Connection(name=model, base_url='http://one.test/v1' if shared_host else f'http://{model}.test/v1', model=model, free=True, tools=True,
                                              tier=model.split('-')[0]).model_dump(), user_id=account.user_id)
-        store.set_preferences({**store.preferences(), **preferences})
+        # These tests are about the tree itself, so they ask for one; test_auto_* below cover the flat/tree choice.
+        store.set_preferences({**store.preferences(), 'agent_shape': 'tree', **preferences})
         return account
     return make
 
@@ -685,6 +686,35 @@ def quota(account, used, limit=50):
             db.execute(insert(calls).values(id=str(uuid.uuid4()), run_id=run['id'], stage='generating', provider='x', model='strong-a:free', status='completed',
                                             input_tokens=1, output_tokens=1, reserved_tokens=0, reserved_cost=0, cost=0, estimated=False, created_at=time.time(), elapsed_ms=1))
     store.cancel(run['id'], account.user_id)
+
+
+
+async def test_auto_a_one_file_fix_is_one_agent_without_planning(members, project):
+    (project / 'calc.py').write_text('def add(a, b):\n    return a - b\n')
+    team = Team({'ROOT': [[('edit_file', {'path': 'calc.py', 'old_string': 'a - b', 'new_string': 'a + b'})], 'Fixed.']})
+    sessions, session = await run(members(agent_shape='auto'), project, team, prompt='ROOT: fix the bug in calc.py')
+    tools = team.tools_of('ROOT')
+    assert 'edit_file' in tools and 'delegate' not in tools and 'review_work' not in tools
+    assert set(team.models_of('ROOT')) == {'strong-m'} and 'a + b' in (project / 'calc.py').read_text()
+    assert list(nodes(session)) == ['main'] and session.status == 'completed'
+    shape = sessions.store.events_of(session.run_id, 'shape')[0]['data']
+    assert shape == {'shape': 'flat', 'reason': 'names one file (calc.py)'}
+
+
+async def test_auto_a_task_in_separate_parts_gets_a_tree(members, project):
+    for name in ('app.py', 'models.py', 'views.py', 'README.md', 'requirements.txt'):
+        (project / name).write_text('x\n')
+    team = Team({'ROOT': ['Nothing to do.']})
+    sessions, session = await run(members(agent_shape='auto'), project, team,
+                                  prompt='ROOT: add login to app.py, write tests for it, document it in README.md, and compare session options')
+    assert 'delegate' in team.tools_of('ROOT') and 'write_file' not in team.tools_of('ROOT')
+    assert sessions.store.events_of(session.run_id, 'shape')[0]['data']['shape'] == 'tree'
+
+
+async def test_a_flat_setting_keeps_one_agent_whatever_the_task(members, project):
+    team = Team({'ROOT': ['Done.']})
+    await run(members(agent_shape='flat'), project, team, prompt='ROOT:\n- one\n- two\n- three')
+    assert 'delegate' not in team.tools_of('ROOT')
 
 
 FREE = ('strong-a:free', 'standard-a:free', 'light-a:free')

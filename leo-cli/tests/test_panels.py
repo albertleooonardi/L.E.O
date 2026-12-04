@@ -122,6 +122,7 @@ async def test_usage_starts_with_the_latest_tree(tmp_path, monkeypatch, project)
     for model in ALL:
         home.store().save_connection(Connection(name=model, base_url=f'http://{model}.test/v1', model=model, free=True, tools=True,
                                                 tier=model.split('-')[0]).model_dump(), user_id=home.user_id)
+    home.store().set_preferences({**home.store().preferences(), 'agent_shape': 'tree'})
     team = Team({'ROOT': [[delegate('child work')], [accept('child work')], 'Done.'], 'child work': ['ok'], 'plain': ['Just an answer.']})
     console = theme.apply(Console(record=True, width=140, color_system=None))
     ui = App(Sessions(home, project, autorun=True, transport=team.transport), home, console)
@@ -149,6 +150,7 @@ async def test_print_mode_shows_the_tree_on_stderr(tmp_path, monkeypatch, projec
     for model in ALL:
         home.store().save_connection(Connection(name=model, base_url=f'http://{model}.test/v1', model=model, free=True, tools=True,
                                                 tier=model.split('-')[0]).model_dump(), user_id=home.user_id)
+    home.store().set_preferences({**home.store().preferences(), 'agent_shape': 'tree'})
     team = Team({'ROOT': [[delegate('child work')], [accept('child work')], 'Done.'], 'child work': ['ok']})
     sessions = Sessions(home, project, autorun=True, transport=team.transport)
     assert await app.one_shot(sessions, 'ROOT task') == 0
