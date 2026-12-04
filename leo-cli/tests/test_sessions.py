@@ -83,6 +83,17 @@ async def test_an_edit_waits_for_approval_then_runs(account, project):
     assert str(project.resolve()) in lead and "user's own computer" in lead and 'Linux sandbox' not in lead
 
 
+async def test_synced_codex_quota_reaches_agent_routing(account, project):
+    import time
+    account.save(codex_quota_at=time.time(), codex_quota=[{'window': 'Session', 'percent_left': 2, 'reset_at': None}])
+    model = Model(lambda body, done: reply(text='Done'))
+    sessions = Sessions(account, project, transport=model.transport)
+    session = await sessions.open()
+    await sessions.send(session, 'Explain this folder')
+    await settle(session)
+    assert session.run['state']['codex_quota'][0]['percent_left'] == 2
+
+
 async def test_autorun_and_a_denied_edit(account, project):
     model = Model(writes_hello)
     sessions = Sessions(account, project, autorun=True, transport=model.transport)

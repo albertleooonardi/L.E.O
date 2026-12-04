@@ -320,6 +320,11 @@ class TreeRun(AgentRun):
 - Every child's work comes back to you with evidence of what it really did. Review each one with review_work, and accept it only on the evidence. If you want a check run, ask for it in your feedback."""
 
     def quota_line(self):
+        choices = self.o.candidates("agent", tools=True, tier=self.tree["nodes"]["main"]["tier"])[0]
+        if choices and choices[0]["model"].startswith("cx/"):
+            percent = self.o.codex_percent_left()
+            if percent is not None:
+                return f"\n- About {percent:g}% of this Codex account's allowance is left. Keep the tree small when it is low."
         left = self.requests_left()
         return f"\n- About {left} requests are left today on these models. A child costs at least 4, so keep the tree small." if left is not None else ""
 

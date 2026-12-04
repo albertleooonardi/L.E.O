@@ -323,3 +323,91 @@ def test_concurrent_connection_changes_preserve_independent_scores(store):
     result = store.get_connection(cid)
     assert (result["name"], result["score_measured"], result["skill_scores"], result["score_override"], result["tier"]) == (
         "Edited", 62, {"coding": 67}, 85, "strong")
+
+
+def quota_engine(store, tier='standard'):
+    """Two free accounts of the same strength: `a` (first by priority) and `b`, each its own quota group."""
+    from backend.orchestrator import Orchestrator
+    ids = {}
+    for name, priority in (('a', 1), ('b', 50)):
+        ids[name] = store.save_connection(Connection(name=name.upper(), base_url=f'http://{name}.test/v1', model=f'{name}-model:free', free=True,
+                                                     tier=tier, tools=True, priority=priority).model_dump(), user_id=store.user_id)['id']
+    run = make_run(store)
+    engine = Orchestrator(store, store.get_run(run['id'], store.user_id, True), 'test-worker')
+
+    def first(**options):
+        return engine.candidates('subagent', tools=True, tier=tier, **options)[0][0]['model']
+    return engine, ids, first
+
+
+def test_a_group_with_two_requests_left_loses_first_place_to_a_group_with_room(store):
+    engine, ids, first = quota_engine(store)
+    assert first() == 'a-model:free'
+    store.note_quota('a.test:free', 2, 0)  # A known limit of 2 requests a day, none used yet; not blocked.
+    assert first() == 'b-model:free'
+    assert [c['model'] for c in engine.candidates('generator')[0]] == ['b-model:free', 'a-model:free'], 'also without a tier'
+
+
+def test_unknown_limits_change_nothing(store):
+    engine, ids, first = quota_engine(store)
+    store.note_quota('a.test:free', None, 0)  # Hit once, limit never said.
+    assert first() == 'a-model:free' and first(pin=ids['a']) == 'a-model:free'
+
+
+def test_the_requests_a_task_needs_set_the_threshold(store):
+    engine, ids, first = quota_engine(store)
+    store.note_quota('a.test:free', 8, 0)
+    assert first(need=5) == 'a-model:free'
+    assert first(need=10) == 'b-model:free'
+
+
+def test_a_pinned_model_moves_when_its_group_runs_out_but_stays_when_all_are_low(store):
+    engine, ids, first = quota_engine(store)
+    store.note_quota('a.test:free', 2, 0)
+    ordered, reason = engine.candidates('subagent', tools=True, tier='standard', pin=ids['a'])
+    assert ordered[0]['model'] == 'b-model:free' and 'requests left' in reason
+    store.note_quota('b.test:free', 1, 0)  # Nowhere better to go: keep the pin.
+    assert first(pin=ids['a']) == 'a-model:free'
+
+
+def test_low_quota_never_puts_a_weaker_model_first(store):
+    from backend.orchestrator import Orchestrator
+    strong = store.save_connection(Connection(name='S', base_url='http://s.test/v1', model='s:free', free=True, tier='strong', tools=True).model_dump(),
+                                   user_id=store.user_id)
+    store.save_connection(Connection(name='L', base_url='http://l.test/v1', model='l:free', free=True, tier='light', tools=True).model_dump(),
+                          user_id=store.user_id)
+    store.note_quota('s.test:free', 2, 0)
+    engine = Orchestrator(store, store.get_run(make_run(store)['id'], store.user_id, True), 'test-worker')
+    assert engine.candidates('subagent', tools=True, tier='strong')[0][0]['id'] == strong['id']
+
+
+def test_codex_windows_steer_cx_models(store):
+    import time
+    from backend.orchestrator import Orchestrator
+    for name, model, priority in (('Codex', 'cx/gpt-5', 1), ('Other', 'other-model', 50)):
+        store.save_connection(Connection(name=name, base_url=f'http://{name.lower()}.test/v1', model=model, free=True, tools=True,
+                                         priority=priority).model_dump(), user_id=store.user_id)
+    run = make_run(store)
+    engine = Orchestrator(store, store.get_run(run['id'], store.user_id, True), 'test-worker')
+
+    def first():
+        return engine.candidates('subagent', tools=True, tier='standard')[0][0]['model']
+
+    assert first() == 'cx/gpt-5'
+    engine.state['codex_quota'] = [{'window': 'Session', 'percent_left': 40, 'reset_at': None}]
+    assert first() == 'cx/gpt-5'
+    engine.state['codex_quota'] = [{'window': 'Session', 'percent_left': 40, 'reset_at': None},
+                                   {'window': 'Weekly', 'percent_left': 2, 'reset_at': time.time() + 3600}]
+    assert first() == 'other-model'
+    engine.state['codex_quota'] = [{'window': 'Weekly', 'percent_left': 2, 'reset_at': time.time() - 60}]  # Already reset.
+    assert first() == 'cx/gpt-5'
+
+
+def test_low_quota_does_not_promote_a_paid_backup(store):
+    engine, ids, first = quota_engine(store)
+    store.save_connection(Connection(name='Paid', base_url='http://paid.test/v1', model='paid', free=False, tier='standard', tools=True,
+                                     priority=0).model_dump(), user_id=store.user_id)
+    engine.prefs.update(routing='free_first', allow_paid=True)
+    store.note_quota('a.test:free', 2, 0)
+    store.note_quota('b.test:free', 2, 0)
+    assert first() in ('a-model:free', 'b-model:free')

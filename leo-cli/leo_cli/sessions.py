@@ -6,6 +6,7 @@ exactly as on the server; answering one requeues it and the task drives it on.
 """
 import asyncio
 import os
+import time
 import uuid
 
 from backend.schemas import RunInput
@@ -132,7 +133,10 @@ class Sessions:
         waited = 0
         await self.mcp.start()  # Once per window; a server that fails is left out, and /mcp says why.
         while True:
-            claimed = await process_one(self.store, self.owner, self.transport, session.workspace, run_id=session.run_id)
+            synced = self.account.config()
+            quota = synced.get("codex_quota") if time.time() - (synced.get("codex_quota_at") or 0) < 3600 else []
+            claimed = await process_one(self.store, self.owner, self.transport, session.workspace, run_id=session.run_id,
+                                        codex_quota=quota)
             if claimed:
                 if session.status != "queued":
                     break

@@ -22,6 +22,11 @@ AGENT_OUTPUT_LIMIT = 32768
 # A rate-limited first choice that asks for a short wait is retried once instead of falling back to a weaker model.
 RATE_LIMIT_WAIT = 20
 
+# A shared limit with fewer requests left than this (or than the task needs) ranks after limits with room.
+QUOTA_RESERVE = 4
+# Codex reports what is left of each window as a percentage, not requests: under this, it ranks after models with room.
+CODEX_RESERVE_PERCENT = 5
+
 # A server where nothing answers is skipped, with every model on it, for this long.
 UNREACHABLE_COOLDOWN = 60
 NOT_REVIEWED = "Not reviewed: no model other than the writer is available."
@@ -109,7 +114,8 @@ class Orchestrator:
                 "review_passed": self.state.get("review_passed"), "unreviewed": bool(self.state.get("unreviewed")), "static_checks": self.state.get("checks", []),
                 "route": self.state.get("route")}
 
-    def candidates(self, role, skill=None, difficulty=None, tools=False, tier=None, pin=None, available_only=True, avoid=None, exclude=None):
+    def candidates(self, role, skill=None, difficulty=None, tools=False, tier=None, pin=None, available_only=True, avoid=None,
+                   exclude=None, need=None):
         """Eligible connections in the order to try them, and why the first was chosen.
 
         With a `tier`, models of that strength come first, then stronger ones (nearest first), then weaker ones.
@@ -118,7 +124,9 @@ class Orchestrator:
         for questions about which models the owner has rather than which one to call now.
         `avoid`: models that did the work under review; they go after the others of the same strength.
         `exclude`: models never to use here. A reviewer always excludes the model that wrote the answer, even when it
-        is the one assigned in Settings: a review by its own author is no review."""
+        is the one assigned in Settings: a review by its own author is no review.
+        `need`: requests the task may still make. Models whose shared limit has fewer left go after models with room, within
+        their strength; a pin moves off such a model when another has room (see has_room)."""
         selected = self.prefs.get(f"{role}_id")
         blocked = self.store.blocked_quotas() if available_only else {}
         exclude = set(exclude or ())
@@ -179,12 +187,26 @@ class Orchestrator:
                 reason += "; no free model available, using a paid backup"
         if tools and not tier:
             ordered = sorted(ordered, key=lambda p: p.get("tools") is not True)
+        known = {}
+        room = {p["id"]: self.has_room(p, need, known) for p in ordered} if available_only else {}
+        if room and not all(room.values()):
+            # Steer away before the limit runs out, not after its 429: low models go after the others of
+            # their strength, even after models whose tool support is untried.
+            def level(p):
+                if tier:
+                    return strength(p)[:2]
+                return -TIERS[tier_for(scores[p["id"]][0])] if role in ("reviewer", "planner", "agent") else 0
+            backup = self.prefs["routing"] == "free_first"  # A paid model stays a backup, never promoted by this.
+            ordered = sorted(ordered, key=lambda p: (backup and not p["free"], level(p), not room[p["id"]]))
         if ordered and (role in ("reviewer", "planner", "agent") or tier):
             score, source = scores[ordered[0]["id"]]
             reason += f"; {tier_for(score)} tier (score {score}, {source})"
         pinned = next((p for p in ordered if p["id"] == pin), None) if pin else None
         if pinned and avoid and pinned["model"] in avoid:
             reason += "; a second opinion, not the model that did the work"  # Independence beats keeping the agent's model.
+        elif pinned and not room.get(pin, True) and ordered[0]["id"] != pin and room[ordered[0]["id"]]:
+            # It would run out during this task and a model as strong has room: move once (the agent then keeps that one).
+            reason += f"; {pinned['model']} {self.quota_words(pinned)}, fewer than this task may need"
         elif pinned:
             ordered = sorted(ordered, key=lambda p: p["id"] != pin)  # Last, so no other ordering can override it.
             reason = "kept for this agent"
@@ -199,6 +221,37 @@ class Orchestrator:
         models = [c["model"] for c in self.store.list_connections(self.user_id) if providers.quota_group(c) == group]
         now = time.time()
         return max(limit - self.store.requests_since(models, now - now % 86400, self.user_id), 0)
+
+    def codex_percent_left(self):
+        """The least left of the Codex account's current windows, in percent, as last read from 9Router; None if unknown."""
+        now = time.time()
+        left = [w["percent_left"] for w in self.state.get("codex_quota") or []
+                if isinstance(w, dict) and isinstance(w.get("percent_left"), (int, float)) and (w.get("reset_at") or now + 1) > now]
+        return min(left) if left else None
+
+    def has_room(self, provider, need=None, known=None):
+        """Whether this model's shared limit has room for `need` more requests (at least QUOTA_RESERVE). An unknown limit
+        has room. `known` caches answers by quota group for one ranking."""
+        group = providers.quota_group(provider)
+        if not group:
+            return True
+        if known is None or group not in known:
+            if provider["model"].startswith("cx/"):
+                percent = self.codex_percent_left()
+                fits = percent is None or percent >= CODEX_RESERVE_PERCENT
+            else:
+                left = self.requests_left(provider)
+                fits = left is None or left >= max(need or 0, QUOTA_RESERVE)
+            if known is None:
+                return fits
+            known[group] = fits
+        return known[group]
+
+    def quota_words(self, provider):
+        """How much of its shared limit a model has left, for a message."""
+        if provider["model"].startswith("cx/"):
+            return f"has {self.codex_percent_left():g}% of its Codex allowance left"
+        return f"has about {self.requests_left(provider)} requests left today"
 
     def hit_shared_limit(self, provider, exc, queue):
         """A limit on the whole account: remember it, and skip every model on it until it lifts. The rest of `queue`."""
@@ -297,7 +350,7 @@ class Orchestrator:
         return call_id
 
     async def call(self, stage, role, prompt, history=None, system=None, output_limit=None, visible=False, skill=None, difficulty=None,
-                   messages=None, tools=None, stream=False, tier=None, pin=None, avoid=None, exclude=None):
+                   messages=None, tools=None, stream=False, tier=None, pin=None, avoid=None, exclude=None, need=None):
         """One model call with fallback across eligible connections; completed stages are reused on recovery.
 
         Agents pass a whole transcript as `messages` and tool schemas as `tools`; the result is then
@@ -306,7 +359,8 @@ class Orchestrator:
         self.check()
         if stage in self.state["completed"]:
             return self.state["completed"][stage]
-        choices, reason = self.candidates(role, skill, difficulty, bool(tools), tier, pin, avoid=avoid, exclude=exclude)
+        choices, reason = self.candidates(role, skill, difficulty, bool(tools), tier, pin, avoid=avoid, exclude=exclude, need=need)
+        moved = next((p for p in choices if p["id"] == pin and choices[0]["id"] != pin and not self.has_room(p, need)), None) if choices and pin and not avoid else None
         tool_bytes = len(json.dumps(tools)) // 3 if tools else 0
         # Match thinking effort to the task: simple work should not run at full effort.
         effort = EFFORT.get(difficulty or "light") if self.prefs.get("smart_routing", True) else None
@@ -422,7 +476,8 @@ class Orchestrator:
                 if cached_tokens:
                     self.state["cached_tokens"] = self.state.get("cached_tokens", 0) + cached_tokens
                 result = ({"text": text, "tool_calls": tool_calls, "model": provider["model"], "provider_id": provider["id"],
-                           "cached_tokens": cached_tokens, "failed": failed, "second_opinion": bool(avoid)} if tools else text)
+                           "cached_tokens": cached_tokens, "failed": failed, "second_opinion": bool(avoid),
+                           "quota_move": moved and f"{moved['model']} {self.quota_words(moved)}"} if tools else text)
                 self.state["completed"][stage] = result
                 self.save(usage=self.usage(), **({"output": text} if visible else {}))
                 return result
