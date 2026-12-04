@@ -323,3 +323,35 @@ def test_concurrent_connection_changes_preserve_independent_scores(store):
     result = store.get_connection(cid)
     assert (result["name"], result["score_measured"], result["skill_scores"], result["score_override"], result["tier"]) == (
         "Edited", 62, {"coding": 67}, 85, "strong")
+
+
+
+def test_a_weak_specialist_does_not_outrank_a_strong_fallback(store):
+    # README defect: "an insufficient light specialist can outrank a stronger fallback model". Its label says standard, so a
+    # label-only ranking hands it standard coding work; its measured score (22) shows it is light, and the fallback must win.
+    common = {'free': True, 'local': True, 'tools': True, 'base_url': 'http://qa.test/v1'}
+    weak = store.save_connection(Connection(name='Weak specialist', model='weak-coder', tier='standard', skills=['coding'], **common).model_dump(),
+                                 user_id=store.user_id)
+    store.save_measurement(weak['id'], 22, {'coding': 22}, 1.0)
+    strong = store.save_connection(Connection(name='Strong fallback', model='strong-general', tier='strong', **common).model_dump(),
+                                   user_id=store.user_id)
+    store.save_measurement(strong['id'], 85, {}, 1.0)
+    connections = store.list_connections(store.user_id)
+    for order in (connections, connections[::-1]):
+        ordered, reason = rank(order, 'coding', 'standard', {'routing': 'auto'})
+        assert ordered[0]['id'] == strong['id'], reason
+        assert 'too light for standard work' in reason
+    from backend.orchestrator import Orchestrator
+    engine = Orchestrator(store, store.get_run(make_run(store)['id'], store.user_id, True), 'test-worker')
+    ordered, reason = engine.candidates('generator', skill='coding', difficulty='standard')
+    assert ordered[0]['id'] == strong['id'], reason
+
+
+def test_when_no_model_is_strong_enough_the_strongest_wins_over_the_specialist():
+    # The policy audit's case: strong work, only a light specialist and a standard generalist. Neither fits, so take the
+    # stronger one; a skill does not make up for a whole tier.
+    light = {**SMALL, 'id': 'light', 'skills': ['coding'], 'tier': 'light'}
+    middle = {**SMALL, 'id': 'middle', 'skills': [], 'tier': 'standard', 'priority': 99}
+    for order in ([light, middle], [middle, light]):
+        ordered, reason = rank(order, 'coding', 'strong', {'routing': 'auto'})
+        assert [c['id'] for c in ordered] == ['middle', 'light'], reason

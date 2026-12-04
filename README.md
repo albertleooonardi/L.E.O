@@ -717,7 +717,6 @@ What is still open, found by the audits and the benchmark above:
 **Routing and the one-model-per-agent rule**
 
 - [ ] Enforce reviewer independence: a pinned reviewer can still review its own answer.
-- [ ] Rank fallbacks correctly: an insufficient light specialist can outrank a stronger fallback model.
 - [ ] With a single connection, one failed call puts that model on cooldown and the next run fails at once.
 - [ ] Usage parsing edge cases: a late `message_delta` can overwrite input tokens; LiteLLM-style usage can count
       cached tokens twice; `mark_for_cache` changes the caller's message list.
@@ -743,7 +742,7 @@ make build                           # frontend production build
 LEO_BROWSER_TEST=1 uv run --frozen pytest tests/test_browser_live.py -v
 # The agent browser in Docker (builds the images; needs a running Docker):
 LEO_DOCKER_BROWSER_TEST=1 uv run --frozen pytest tests/test_browser_docker.py -v
-# Reproduce the routing policy audit; currently exits 1 for the two known defects.
+# Reproduce the routing policy audit; currently exits 1 for one known defect (a pinned reviewer can review its own answer).
 uv run python -m benchmarks.algorithm_qa --output /tmp/leo-policy-qa
 ```
 
