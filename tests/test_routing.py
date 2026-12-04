@@ -323,3 +323,16 @@ def test_concurrent_connection_changes_preserve_independent_scores(store):
     result = store.get_connection(cid)
     assert (result["name"], result["score_measured"], result["skill_scores"], result["score_override"], result["tier"]) == (
         "Edited", 62, {"coding": 67}, 85, "strong")
+
+
+def test_short_single_skill_requests_skip_planning_and_review():
+    todo = classify('Build a todo app in Python', SKILLS)
+    assert todo['short'] and todo['difficulty'] == 'strong' and choose_mode(todo) == 'quick', 'one call, still on a strong model'
+    tracker = classify('Build a complete personal finance tracker app as a single HTML file', SKILLS)
+    assert choose_mode(tracker) == 'quick'
+    two_skills = classify('Build a coffee shop website with an order API and a database for orders', SKILLS)
+    assert choose_mode(two_skills) == 'deep', 'two skills keep the plan'
+    checkable = classify('Write a Python function that must raise ValueError on invalid input and only accept ASCII digits', SKILLS)
+    assert checkable['checkable'] and choose_mode(checkable) == 'reviewed', 'stated rules keep the review'
+    long_build = classify('Build a complete inventory app in Python. ' + 'It tracks stock levels, suppliers and orders for a small shop. ' * 5, SKILLS)
+    assert not long_build['short'] and choose_mode(long_build) != 'quick'

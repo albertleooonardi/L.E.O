@@ -12,6 +12,8 @@ TIERS = {"light": 0, "standard": 1, "strong": 2}
 EFFORT = {"light": "low", "standard": "low", "strong": "medium"}
 # Tokens assumed for one call before a model has history (input, output).
 TYPICAL_CALL = (3000, 1500)
+# A request this short, in one skill and without stated rules, is a small task: one call answers it (see fast_path).
+SHORT_CHARS = 280
 
 
 def call_tokens(c):
@@ -124,7 +126,7 @@ def classify(text, skills):
     if search:
         signals.append("needs web" if not urls else "reads given URL")
     return {"skill": skill, "difficulty": difficulty, "skills": matched[::-1], "signals": signals, "search": search, "urls": urls,
-            "checkable": checkable}
+            "checkable": checkable, "short": len(text) <= SHORT_CHARS}
 
 
 # Skills whose results a reviewer can check for correctness. Design, frontend, and writing reviews mostly
@@ -136,8 +138,17 @@ def wants_review(route, mode):
     return mode == "reviewed" or (mode == "deep" and (not route.get("auto") or route["skill"] in REVIEWABLE))
 
 
+def fast_path(route):
+    """A short request in one skill, with no rules to check and no separate parts: no planning call and no review call.
+    Its difficulty still picks the model, so a short app build goes to a strong model in one call."""
+    return (bool(route.get("short")) and not route.get("checkable") and len(route.get("skills", [])) <= 1
+            and not {"multiple parts", "long request"} & set(route.get("signals", [])))
+
+
 def choose_mode(route):
     """Auto mode: spend extra calls only where they are likely to pay off."""
+    if fast_path(route):
+        return "quick"
     if route["difficulty"] == "strong":
         return "deep" if len(route["skills"]) >= 2 or "build request" in route["signals"] else "reviewed"
     if route["difficulty"] == "standard" and route.get("checkable") and route["skill"] in REVIEWABLE:
