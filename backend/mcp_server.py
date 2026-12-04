@@ -80,7 +80,9 @@ def ask(client, args):
     if route:
         footer.insert(0, f"Route: {route.get('skill')} · {route.get('difficulty')} → {route.get('mode')} mode" + (" (auto)" if route.get("auto") else ""))
     footer += [f"Models: {steps or 'none'}", f"Usage: {_usage_line(usage)}"]
-    if usage.get("review_passed") is False:
+    if usage.get("unreviewed"):
+        footer.append("Review: unreviewed; no model other than the writer was available.")
+    elif usage.get("review_passed") is False:
         footer.append("Review: unresolved findings; inspect the answer.")
     if run["status"] != "completed":
         detail = "approval required in the L.E.O. app" if run["status"] == "waiting" else run.get("error") or "no detail"

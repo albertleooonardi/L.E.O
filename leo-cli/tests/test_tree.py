@@ -77,7 +77,7 @@ class Team:
         return reply(calls)
 
     def models_of(self, task):
-        return [c['model'] for c in self.calls if task in c['task']]
+        return [c['model'] for c in self.calls if task in c['task'] and 'SECOND OPINION' not in c['task']]
 
     def tools_of(self, task):
         return next(c['tools'] for c in self.calls if task in c['task'])
@@ -274,12 +274,12 @@ def reject(task, feedback='Not good enough'):
 
 def results(team, task='ROOT'):
     """The tool results in the latest request of this task."""
-    latest = next(c for c in reversed(team.calls) if task in c['task'])
+    latest = next(c for c in reversed(team.calls) if task in c['task'] and 'SECOND OPINION' not in c['task'])
     return [m['content'] for m in latest['body']['messages'] if m['role'] == 'tool']
 
 
 def messages(team, task='ROOT'):
-    return next(c for c in reversed(team.calls) if task in c['task'])['body']['messages']
+    return next(c for c in reversed(team.calls) if task in c['task'] and 'SECOND OPINION' not in c['task'])['body']['messages']
 
 
 async def test_evidence_comes_from_what_ran_not_the_report(members, project):
@@ -342,14 +342,15 @@ async def test_a_child_keeps_its_model_after_a_fallback(members, project, monkey
 
 
 async def test_a_third_reject_fails_and_reaches_the_answer(members, project):
-    team = Team({'ROOT': [[delegate('child work')], [reject('child work')], [reject('child work')], [reject('child work')], 'All done!'],
+    team = Team({'SECOND OPINION': ['{"passed": false, "issues": ["Still wrong"]}'],
+                 'ROOT': [[delegate('child work')], [reject('child work')], [reject('child work')], [reject('child work')], 'All done!'],
                  'child work': ['one', 'two', 'three']})
     _, session = await run(members(), project, team)
     assert by_task(session, 'child work')['status'] == 'failed' and 'no attempts' in results(team)[-1]
-    assert len(team.models_of('child work')) == 3
-    # The third try runs on the root's own (only) strong model, so that last review is by the same model, and says so.
-    assert session.run['output'] == ('All done!\n\n**Not finished:**\n- child work (failed)'
-                                     '\n\n**Reviewed by its own model:**\n- child work (strong-m)')
+    assert len([c for c in team.calls if 'child work' in c['task'] and 'SECOND OPINION' not in c['task']]) == 3
+    # The third try runs on the root's own (only) strong model, so another model gives that last verdict.
+    assert session.run['output'] == 'All done!\n\n**Not finished:**\n- child work (failed)'
+    assert not any(n.get('self_reviewed') for n in nodes(session).values())
 
 
 async def test_a_reject_needs_feedback(members, project):
@@ -568,7 +569,7 @@ async def test_an_unpriced_paid_model_is_skipped_for_another(members, project):
                                                tier='standard').model_dump(), user_id=account.user_id)
     team = Team({'ROOT': [[delegate('child work')], [accept('child work')], 'Done.'], 'child work': ['ok']})
     _, session = await run(account, project, team)
-    assert by_task(session, 'child work')['status'] == 'accepted' and 'standard-unpriced' not in team.models_of('child work')
+    assert by_task(session, 'child work')['status'] == 'not_reviewed' and 'standard-unpriced' not in team.models_of('child work')
 
 
 async def test_free_first_keeps_paid_models_as_a_backup(members, project):
@@ -814,13 +815,14 @@ async def test_a_review_goes_to_another_model(members, project):
 
 
 async def test_avoiding_the_workers_model_never_drops_the_reviewer_a_level(members, project):
-    # One strong model, which the worker fell back onto: the root reviews on it (marked), not on the light model.
+    # One strong model, which the worker fell back onto: the root stays on it, not on the light model; its verdict on
+    # its own model's work does not count, and light-m cannot review it either here, so the work is not reviewed.
     # A 400 is not retried, so light-m is not cooled down and stays available to the root.
     team = Team({'ROOT': [[delegate('WORK-A', size='small')], [accept('WORK-A')], 'done'], 'WORK-A': ['done A']},
                 fail_when=lambda call: call['model'] == 'light-m' and 'WORK-A' in call['task'], fail_status=400)
     sessions, session = await run(members(models=('strong-m', 'light-m')), project, team)
     assert set(team.models_of('ROOT')) == {'strong-m'} and not nodes(session)['main'].get('fell_back_to')
-    assert by_task(session, 'WORK-A')['self_reviewed'] is True
+    assert by_task(session, 'WORK-A')['status'] == 'not_reviewed'
 
 
 async def test_a_worker_stopped_for_changing_nothing_really_retries(members, project):
@@ -847,9 +849,30 @@ async def test_tasks_sent_as_a_json_string_still_run(members, project):
     assert team.models_of('WORK-A') and by_task(session, 'WORK-A')
 
 
-async def test_a_self_review_is_marked(members, project):
+NOT_REVIEWED = 'Not reviewed: no model other than the writer is available.'
+
+
+async def test_work_only_its_own_model_could_review_is_not_reviewed(members, project):
     team = Team({'ROOT': [[delegate('WORK-A')], [('review_work', {'agent': Child('WORK-A'), 'verdict': 'accept'})], 'done'],
                  'WORK-A': ['done A']}, fail_models=('standard-m', 'light-m'))  # only strong-m answers
-    _, session = await run(members(), project, team)
-    assert by_task(session, 'WORK-A')['self_reviewed'] is True
-    assert 'Reviewed by its own model' in session.run['output']
+    sessions, session = await run(members(), project, team)
+    node = by_task(session, 'WORK-A')
+    assert node['status'] == 'not_reviewed' and not node.get('self_reviewed')
+    assert NOT_REVIEWED in results(team)[-1]
+    assert any(NOT_REVIEWED in e['data']['message'] for e in sessions.events(session) if e['kind'] == 'warning')
+    assert '- WORK-A (not_reviewed)' in session.run['output']
+
+
+async def test_a_parent_on_its_childs_model_gets_a_second_opinion(members, project):
+    # light-m fails the worker, so the worker runs on strong-m, the root's own model. Another model (light-m) gives
+    # the verdict: it rejects the first try, whatever the root said, and accepts the second.
+    team = Team({'SECOND OPINION': ['{"passed": false, "issues": ["Add a test"]}', '{"passed": true, "issues": []}'],
+                 'ROOT': [[delegate('WORK-A', size='small')], [accept('WORK-A')], [accept('WORK-A')], 'done'],
+                 'WORK-A': ['done A', 'done A with a test']},
+                fail_when=lambda call: call['model'] == 'light-m' and 'SECOND OPINION' not in call['task'], fail_status=400)
+    _, session = await run(members(models=('strong-m', 'light-m')), project, team)
+    second = [c['model'] for c in team.calls if 'SECOND OPINION' in c['task']]
+    assert second == ['light-m', 'light-m']
+    node = by_task(session, 'WORK-A')
+    assert node['status'] == 'accepted' and node['attempt'] == 2
+    assert 'Add a test' in json.dumps(session.run['state']['agent']['transcripts'][node['id']])

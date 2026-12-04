@@ -827,7 +827,6 @@ What is still open, found by the audits and the benchmark above:
 
 **Routing and the one-model-per-agent rule**
 
-- [ ] Enforce reviewer independence: a pinned reviewer can still review its own answer.
 - [ ] Rank fallbacks correctly: an insufficient light specialist can outrank a stronger fallback model.
 - [ ] With a single connection, one failed call puts that model on cooldown and the next run fails at once.
 - [ ] Usage parsing edge cases: a late `message_delta` can overwrite input tokens; LiteLLM-style usage can count
