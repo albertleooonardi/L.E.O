@@ -290,6 +290,62 @@ async def test_models_shows_provider_quotas_once_even_when_models_are_filtered(a
     assert 'Free models rate limited' in out and 'retry' in out and 'requests left' not in out
 
 
+async def test_models_shows_score_and_source(tmp_path, monkeypatch):
+    """The score and its source survive the sync and show in /models; a model an older server sent without one shows its tier."""
+    import httpx
+
+    from leo_cli import theme
+    from leo_cli.account import Account
+    from leo_cli.ui import glyphs, models_table
+    monkeypatch.setenv('LEO_CLI_KEYRING', 'file')
+
+    def model(n, **extra):
+        return {'id': f's{n}', 'name': f'OpenRouter · Model {n}', 'base_url': 'https://openrouter.example/v1', 'model': f'm-{n}',
+                'api_key': 'sk-1', 'free': True, 'tools': True, 'tier': 'light', **extra}
+
+    payload = {'connections': [model(0, score=82, score_source='ranking', score_base=82, score_base_source='ranking'),
+                               model(1, score=100, score_source='measured+live'), model(2)],
+               'relayed': [], 'skills': [], 'preferences': {}, 'user': {'username': 'ann'}, 'device': {'name': 'laptop'}}
+
+    def server(request):
+        assert request.url.path == '/api/cli/sync'
+        return httpx.Response(200, json=payload)
+
+    account = Account(tmp_path / 'home', transport=httpx.MockTransport(server))
+    account.secrets.set('device-token', 't' * 43)
+    account.save(server='http://leo.test')
+    payload['skills'] = account.store().list_skills()
+    await account.sync()
+    for width in (80, 60):  # The wide layout's Strength column, and the narrow one's detail line.
+        console = theme.apply(Console(record=True, width=width, color_system=None))
+        console.print(models_table(account.store(), account.user_id, glyphs(unicode=True)))
+        text = console.export_text()
+        assert '82 · ranking' in text and '100 · measured+live' in text, text
+        assert re.search(r'Model 2\s+light\b' if width == 80 else r'\n\s+light · tools', text), text
+        assert all(len(line) <= width for line in text.splitlines())
+
+    import uuid
+    from backend.schemas import RunInput
+
+    store = account.store()
+    run = store.create_run(RunInput(prompt="Test model history", request_id=str(uuid.uuid4())), account.user_id)
+    for _ in range(5):
+        store.add_call(dict(id=str(uuid.uuid4()), run_id=run["id"], stage="answer", provider="Mock", model="m-0",
+                            status="failed", input_tokens=0, output_tokens=0, reserved_tokens=0, reserved_cost=0,
+                            cost=0, estimated=False, created_at=1.0))
+    console = theme.apply(Console(record=True, width=80, color_system=None))
+    console.print(models_table(store, account.user_id, glyphs(unicode=True)))
+    assert "67 · ranking+live" in console.export_text()
+
+
+def test_parse_score_handles_long_inputs():
+    from leo_cli.ui import parse_score
+
+    assert parse_score("9" * 5000) is False
+    assert parse_score("0" * 5000 + "50") == 50
+    assert parse_score("0") == 0 and parse_score("auto") is None
+
+
 async def test_one_shot_prints_the_answer_and_exit_code(account, project, capsys):
     model = Model(writes_hello)
     code = await app.dispatch(args('-p', 'Create hello.txt', '--autorun', '--project', str(project)), account, model.transport)
@@ -635,7 +691,7 @@ async def test_help_and_model_names_keep_their_brackets(ui, account):
     await ui.command('/help')
     await ui.command('/models')
     out = text_of(ui.console)
-    for usage in ('/models [add]', '/login [server]', '/new [--worktree]', '/theme [name]', '/autorun on|off [--save]'):
+    for usage in ('/models [add]', '/models score NAME 0-100|auto', '/login [server]', '/new [--worktree]', '/theme [name]', '/autorun on|off [--save]'):
         assert usage in out, usage
     assert 'Sessions' in out and 'Keys' in out, 'grouped'
     # /models groups by provider, so the name after " · " is what must keep its brackets.
@@ -677,7 +733,7 @@ def test_slash_commands_complete_with_what_they_do(ui, project):
         return [(c.text, c.display_meta_text) for c in SlashCompleter(ui).get_completions(Document(text), None)]
 
     assert ('/models', 'list your models, or add some (account sign-in or API key)') in complete('/mo')
-    assert [text for text, _ in complete('/models ')] == ['add', 'rerank'] and [text for text, _ in complete('/model a')] == ['add'], 'and what follows it'
+    assert [text for text, _ in complete('/models ')] == ['add', 'rerank', 'score'] and [text for text, _ in complete('/model a')] == ['add'], 'and what follows it'
     assert complete('/gr') == [('/greet', 'Say hello')], 'your skills complete too'
     assert complete('fix the tests') == [] and complete('/models add ') == [], 'only at the start of the message'
 
@@ -1092,6 +1148,55 @@ async def test_the_root_row_names_its_model_before_its_first_step_ends():
     renderer.event('tree', {'id': 'main', 'parent': None, 'kind': 'root', 'task': 'x', 'status': 'planning', 'model': None})
     renderer.event('model', {'stage': 'agent:main:1', 'model': 'vendor/strong-m:free'})
     assert renderer.tree['main']['model'] == 'vendor/strong-m:free'
+
+
+async def test_models_score_calls_the_server_then_syncs(ui, account, monkeypatch):
+    asked = []
+
+    async def score_model(search, score):
+        asked.append((search, score))
+        return {'model': 'gpt-5.6-sol', 'score': 85 if score is not None else 55, 'score_source': 'override' if score is not None else 'guess'}
+
+    monkeypatch.setattr(account, 'score_model', score_model)
+    await ui.command('/models score sol 85')
+    await ui.command('/models score sol auto')
+    await ui.command('/models score sol 101')
+    await ui.command('/models score sol')
+    await ui.command('/models score sol ²')
+    out = text_of(ui.console)
+    assert asked == [('sol', 85), ('sol', None)], 'a bad value never reaches the server'
+    assert 'gpt-5.6-sol → 85 · override' in out and 'gpt-5.6-sol → 55 · guess' in out
+    assert out.count('Use a number from 0 to 100, or auto.') == 3, 'a superscript digit is not a number either'
+
+
+async def test_leocode_models_score_works_without_the_prompt(account, monkeypatch, capsys):
+    asked = []
+
+    async def score_model(search, score):
+        asked.append((search, score))
+        return {'model': 'gpt-5.6-sol', 'score': 85, 'score_source': 'override'}
+
+    monkeypatch.setattr(account, 'score_model', score_model)
+    assert await app.dispatch(args('models', 'score', 'sol', '85'), account) == 0
+    assert await app.dispatch(args('models', 'score', 'sol', 'high'), account) == 1
+    out = capsys.readouterr().out
+    assert asked == [('sol', 85)] and 'gpt-5.6-sol → 85 · override' in out and 'Use a number from 0 to 100, or auto.' in out
+
+
+async def test_models_score_syncs_after_the_server_answers(account, monkeypatch):
+    calls = []
+
+    async def device_call(method, path, **kwargs):
+        calls.append((method, path, kwargs.get('json')))
+        return {'model': 'm', 'score': 40, 'score_source': 'override'}
+
+    async def sync():
+        calls.append('sync')
+
+    monkeypatch.setattr(account, 'device_call', device_call)
+    monkeypatch.setattr(account, 'sync', sync)
+    assert (await account.score_model('m', 40))['score'] == 40
+    assert calls == [('POST', '/api/cli/connections/score', {'search': 'm', 'score': 40}), 'sync']
 
 
 async def test_models_rerank_asks_the_server_then_syncs(ui, account, monkeypatch):

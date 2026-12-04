@@ -526,3 +526,45 @@ async def test_agent_calls_may_write_more_than_the_chat_output_limit(store):
     await engine.call('agent:main:1', 'generator', None, messages=[{'role': 'user', 'content': 'Build a page'}], tools=[tool])
     assert limits[0] == engine.prefs['max_output_tokens']
     assert limits[1] > engine.prefs['max_output_tokens']
+
+
+async def test_quota_failures_do_not_count_against_live_score(store):
+    store.save_connection(Connection(name='Free', base_url='http://local.test/v1', model='vendor/quota:free', free=True, priority=10).model_dump(), user_id=store.user_id)
+    store.save_connection(Connection(name='Backup', base_url='http://backup.test/v1', model='backup', free=True, priority=20).model_dump(), user_id=store.user_id)
+    def handler(request):
+        if request.url.host == 'local.test':
+            # The shared daily limit body test_providers.py uses for OpenRouter's free models.
+            return httpx.Response(429, text='{"error":{"message":"Rate limit exceeded: free-models-per-day. Add 10 credits"}}',
+                                  headers={'x-ratelimit-limit': '50', 'x-ratelimit-reset': str(int((time.time() + 7200) * 1000))})
+        return sse_response('Recovered')
+    result = await execute(store, make_run(store), handler)
+    assert result['output'] == 'Recovered'
+    assert store.model_usage().get('vendor/quota:free', {}).get('failed', 0) == 0  # Only limited calls: not listed at all.
+    assert [c['status'] for c in store.call_rows(result['id']) if c['model'] == 'vendor/quota:free'] == ['limited']
+
+
+async def test_server_errors_and_timeouts_still_count_as_failed(store):
+    add_provider(store)
+    store.save_connection(Connection(name='Backup', base_url='http://backup.test/v1', model='backup', free=True, priority=20).model_dump(), user_id=store.user_id)
+    store.save_connection(Connection(name='Slow', base_url='http://slow.test/v1', model='slow-model', free=True, priority=10).model_dump(), user_id=store.user_id)
+    def handler(request):
+        if request.url.host == 'local.test':
+            return httpx.Response(500, text='{"error":{"message":"boom"}}')  # No retry-after header: the default wait must not make it "limited".
+        if request.url.host == 'slow.test':
+            raise httpx.ReadTimeout('slow', request=request)
+        return sse_response('Recovered')
+    result = await execute(store, make_run(store), handler)
+    assert result['output'] == 'Recovered'
+    statuses = {c['model']: c['status'] for c in store.call_rows(result['id'])}
+    assert statuses['test-model'] == 'failed' and statuses['slow-model'] == 'failed'
+    assert store.model_usage()['test-model']['failed'] == 1
+
+
+async def test_plain_rate_limit_is_recorded_as_limited(store):
+    add_provider(store)
+    store.save_connection(Connection(name='Backup', base_url='http://backup.test/v1', model='backup', free=True, priority=20).model_dump(), user_id=store.user_id)
+    handler = lambda r: httpx.Response(429, headers={'retry-after': '900'}) if r.url.host == 'local.test' else sse_response('Fallback')
+    result = await execute(store, make_run(store), handler)
+    assert result['output'] == 'Fallback'
+    assert [c['status'] for c in store.call_rows(result['id']) if c['model'] == 'test-model'] == ['limited']
+    assert store.model_usage().get('test-model', {}).get('failed', 0) == 0

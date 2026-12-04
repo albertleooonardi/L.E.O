@@ -21,6 +21,7 @@ from .agent import EVENT_CHARS, SCHEMAS, STRING, SUB_MAX_STEPS, WORKSPACE, Agent
 from .orchestrator import BudgetExceeded
 from .privacy import PrivateStopped, service
 from .router import TIERS
+from .scoring import effective_score, tier_for
 
 MAX_AGENTS = 12  # Children in one run, not counting the root or retries.
 MAX_BATCH = 6  # Subtasks in one delegate call.
@@ -58,7 +59,7 @@ class TreeRun(AgentRun):
             usable = self.o.candidates("agent", tools=True, available_only=False)[0]
             if self.prefs["routing"] == "free_first":  # Paid models are a backup there, not the top of the tree.
                 usable = [p for p in usable if p["free"]] or usable
-            present = {p.get("tier", "standard") for p in usable}
+            present = {tier_for(effective_score(p)[0]) for p in usable}
             self.tree["levels"] = sorted(present, key=lambda tier: -TIERS.get(tier, 1)) or ["strong"]
         return self.tree["levels"]
 

@@ -155,3 +155,8 @@ def test_current_gpt_generations_rank_as_strong():
     assert profile('cx/gpt-5.5-mini')['tier'] == 'light', 'a small model stays small'
     for model in ('gh/gpt-4.1', 'cx/gpt-reserve', 'cx/gpt-5.6-luna-review', 'cx/codex-auto-review'):
         assert profile(model)['tier'] == 'standard', model
+
+
+def test_profile_reports_a_score_guess():
+    assert profile("gpt-5.6-sol")["score_guess"] == 75
+    assert profile("lfm3-1.7b")["score_guess"] == 30

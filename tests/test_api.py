@@ -123,3 +123,35 @@ def test_search_test_explains_missing_setup_and_settings_validate_url(client):
     assert bad.status_code == 422
     good = client.put('/api/settings', json={**client.get('/api/settings').json(), 'search_url': 'http://localhost:8888/'})
     assert good.status_code == 200 and good.json()['search_url'] == 'http://localhost:8888'
+
+
+def test_connection_rejects_out_of_range_scores(client):
+    body = Connection(name='Scored', base_url='https://example.test/v1', model='test').model_dump()
+    saved = client.post('/api/connections', json=body).json()
+    assert client.put('/api/connections/' + saved['id'], json={**body, 'score_override': 101}).status_code == 422
+    assert client.put('/api/connections/' + saved['id'], json={**body, 'score_override': -1}).status_code == 422
+    assert client.put('/api/connections/' + saved['id'], json={**body, 'skill_scores': {'coding': 101}}).status_code == 422
+    for bad in (True, 42.0, "42"):
+        assert client.put('/api/connections/' + saved['id'], json={**body, 'score_override': bad}).status_code == 422
+        assert client.put('/api/connections/' + saved['id'], json={**body, 'skill_scores': {'coding': bad}}).status_code == 422
+    forged = client.post('/api/connections', json={**body, 'score_measured': 90, 'skill_scores': {'coding': 70}, 'measured_at': 1}).json()
+    assert (forged['score_measured'], forged['skill_scores'], forged['measured_at']) == (None, {}, None)
+    accepted = client.put('/api/connections/' + saved['id'], json={**body, 'score_override': 80, 'skill_scores': {'coding': 70}})
+    assert accepted.status_code == 200 and accepted.json()['score_override'] == 80
+
+
+def test_editing_a_connection_keeps_its_scores_unless_the_override_is_set(client, store):
+    """The web UI sends only the fields it shows, so an edit must not wipe a measurement or a chosen score."""
+    body = {'name': 'Scored', 'base_url': 'https://example.test/v1', 'model': 'test'}
+    saved = client.post('/api/connections', json={**body, 'score_override': 80}).json()
+    store.save_measurement(saved['id'], 64, {'coding': 70}, 1.0)
+    assert client.put('/api/connections/' + saved['id'], json={**body, 'enabled': False}).status_code == 200
+    kept = store.get_connection(saved['id'])
+    assert (kept['score_override'], kept['score_measured'], kept['skill_scores'], kept['measured_at']) == (80, 64, {'coding': 70}, 1.0)
+    assert not kept['enabled']
+    assert client.put('/api/connections/' + saved['id'], json={**body, 'score_measured': 99, 'skill_scores': {'coding': 5}}).status_code == 200
+    kept = store.get_connection(saved['id'])
+    assert kept['score_measured'] == 64 and kept['skill_scores'] == {'coding': 70}, 'only a measurement run writes these'
+    assert client.put('/api/connections/' + saved['id'], json={**body, 'score_override': None}).status_code == 200
+    kept = store.get_connection(saved['id'])
+    assert kept['score_override'] is None and kept['score_measured'] == 64

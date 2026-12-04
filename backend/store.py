@@ -9,13 +9,17 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from sqlalchemy import (JSON, Boolean, Column, Float, Integer, MetaData, String, Table, Text, UniqueConstraint,
-                        and_, create_engine, delete, event, func, insert, inspect, or_, select, text, update)
+                        and_, case, create_engine, delete, event, func, insert, inspect, or_, select, text, update)
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 
 from .config import Config
 from .router import STARTER_SKILLS
+from .scoring import effective_score, tier_for
 from .schemas import Preferences
 
+
+# Connection fields written only by a measurement run, never by an edit.
+MEASUREMENT_FIELDS = ("score_measured", "skill_scores", "measured_at")
 
 metadata = MetaData()
 connections = Table("connections", metadata,
@@ -406,10 +410,13 @@ class Store:
         """Point a user's connections at `old_base…` to `new_base…` instead, keeping their keys; how many moved."""
         moved = 0
         with self.engine.begin() as db:
-            for row in db.execute(select(connections).where(connections.c.user_id == user_id)).mappings().all():
+            for row in db.execute(select(connections).where(connections.c.user_id == user_id).order_by(connections.c.id)).mappings().all():
                 base = row["config"].get("base_url", "")
                 if base == old_base or base.startswith(old_base + "/"):
-                    config = {**row["config"], "base_url": new_base + base[len(old_base):]}
+                    locked = self._locked_connection(db, row["id"], user_id)
+                    if not locked or locked["config"].get("base_url") != base:
+                        continue
+                    config = {**locked["config"], "base_url": new_base + base[len(old_base):]}
                     db.execute(update(connections).where(connections.c.id == row["id"]).values(config=config, cooldown_until=0))
                     moved += 1
         return moved
@@ -490,9 +497,12 @@ class Store:
     def delete_skill(self, skill_id):
         with self.engine.begin() as db:
             db.execute(delete(skills).where(skills.c.id == skill_id))
-            for row in db.execute(select(connections.c.id, connections.c.config)).mappings().all():
+            for row in db.execute(select(connections.c.id, connections.c.config).order_by(connections.c.id)).mappings().all():
                 if skill_id in row["config"].get("skills", []):
-                    config = {**row["config"], "skills": [s for s in row["config"]["skills"] if s != skill_id]}
+                    locked = self._locked_connection(db, row["id"])
+                    if not locked:
+                        continue
+                    config = {**locked["config"], "skills": [s for s in locked["config"].get("skills", []) if s != skill_id]}
                     db.execute(update(connections).where(connections.c.id == row["id"]).values(config=config))
 
     def list_connections(self, user_id: str | None = None, private=False):
@@ -504,16 +514,23 @@ class Store:
         return [{"skills": [], "tier": "standard", "reasoning": False, "tools": None, **row["config"], "id": row["id"], "has_key": bool(row["secret"]),
                  "cooldown_until": row["cooldown_until"], **({"secret": row["secret"]} if private else {})} for row in rows]
 
-    def model_usage(self):
-        """Per model: completed calls and their average input and output tokens, for cost-aware routing."""
-        query = select(calls.c.model, func.count(), func.avg(calls.c.input_tokens), func.avg(calls.c.output_tokens)).where(
-            calls.c.status == "completed").group_by(calls.c.model)
+    def model_usage(self, user_id=None):
+        """Per model: completed calls and their average input and output tokens, for cost-aware routing, and how many calls
+        completed (ok) or failed, for the live score adjustment. Calls stopped by a rate or quota limit count in neither."""
+        done = calls.c.status == "completed"
+        query = select(calls.c.model, func.sum(case((done, 1), else_=0)), func.sum(case((calls.c.status == "failed", 1), else_=0)),
+                       func.avg(case((done, calls.c.input_tokens))), func.avg(case((done, calls.c.output_tokens)))).where(
+            calls.c.status.in_(("completed", "failed"))).group_by(calls.c.model)
+        if user_id is not None:
+            query = query.join(runs, runs.c.id == calls.c.run_id).where(runs.c.user_id == user_id)
         with self.engine.connect() as db:
-            return {model: {"calls": n, "avg_input_tokens": round(a or 0), "avg_output_tokens": round(b or 0)} for model, n, a, b in db.execute(query)}
+            return {model: {"calls": int(ok), "ok": int(ok), "failed": int(failed), "avg_input_tokens": None if a is None else round(a),
+                            "avg_output_tokens": None if b is None else round(b)} for model, ok, failed, a, b in db.execute(query)}
 
-    def with_usage(self, connections_list):
-        usage = self.model_usage()
-        return [{**c, "calls": 0, "avg_input_tokens": None, "avg_output_tokens": None, **usage.get(c["model"], {})} for c in connections_list]
+    def with_usage(self, connections_list, user_id=None):
+        usage = self.model_usage(user_id)
+        return [{**c, "calls": 0, "ok": 0, "failed": 0, "avg_input_tokens": None, "avg_output_tokens": None, **usage.get(c["model"], {})}
+                for c in connections_list]
 
     def get_connection(self, connection_id: str, user_id: str | None = None, private=False):
         query = select(connections).where(connections.c.id == connection_id)
@@ -527,7 +544,23 @@ class Store:
         return {"skills": [], "tier": "standard", "reasoning": False, "tools": None, **row["config"], "id": row["id"], "has_key": bool(row["secret"]),
                 "cooldown_until": row["cooldown_until"], **({"secret": row["secret"]} if private else {})}
 
-    def save_connection(self, value, connection_id=None, user_id: str | None = None):
+    def _locked_connection(self, db, connection_id, user_id=None):
+        condition = connections.c.id == connection_id
+        if user_id is not None:
+            condition &= connections.c.user_id == user_id
+        if db.dialect.name == "sqlite":
+            # Acquire SQLite's write lock before reading, so concurrent JSON changes are serialized.
+            db.execute(update(connections).where(condition).values(config=connections.c.config))
+        return db.execute(select(connections).where(condition).with_for_update()).mappings().first()
+
+    @staticmethod
+    def _apply_override(config, score, usage):
+        guess = config.get("score_guess_tier") or config.get("tier_before_override") or config.get("tier", "standard")
+        config.update(score_override=score, score_guess_tier=guess)
+        config.pop("tier_before_override", None)
+        config["tier"] = tier_for(effective_score({**config, **usage})[0])
+
+    def save_connection(self, value, connection_id=None, user_id: str | None = None, *, trusted_measurement=True):
         data = dict(value)
         key = data.pop("api_key", None)
         key_from = data.pop("key_from", None)
@@ -535,25 +568,42 @@ class Store:
         unknown = [s for s in data.get("skills", []) if s not in known]
         if unknown:
             raise ValueError(f"Unknown skill: {', '.join(unknown)}")
-        existing = self.get_connection(connection_id, user_id, True) if connection_id else None
-        if connection_id and not existing:
-            raise KeyError(connection_id)
-        secret = existing.get("secret") if existing else None
-        if key is not None:
-            secret = self.cipher.encrypt(key.encode()).decode() if key else None
-        elif key_from:
-            source = self.get_connection(key_from, user_id, True)
+        source = self.get_connection(key_from, user_id, True) if key is None and key_from else None
+        if key is None and key_from:
             if not source or not source.get("secret"):
                 raise ValueError("The connection to copy a key from has no saved key")
-            # A key is only reused for the host it was saved for, so it can never be sent somewhere new.
             if urlsplit(source["base_url"]).hostname != urlsplit(data["base_url"]).hostname:
                 raise ValueError("A saved key can only be reused for the same provider host")
-            secret = source["secret"]
-        connection_id = connection_id or str(uuid.uuid4())
+        usage = self.model_usage(user_id).get(data["model"], {}) if "score_override" in data else {}
         with self.engine.begin() as db:
+            existing = self._locked_connection(db, connection_id, user_id) if connection_id else None
+            if connection_id and not existing:
+                raise KeyError(connection_id)
+            old = existing["config"] if existing else {}
+            if existing or not trusted_measurement:
+                for field in MEASUREMENT_FIELDS:
+                    if field in data:
+                        data[field] = {} if field == "skill_scores" else None
+                    if field in old:
+                        data[field] = old[field]
+            for field in ("score", "score_source", "score_base", "score_base_source", "score_server_adjustment"):
+                if field in old:
+                    data.setdefault(field, old[field])
+            if old and (old.get("score_override") is not None or data.get("tier") == old.get("tier", "standard")):
+                data["score_guess_tier"] = old.get("score_guess_tier") or old.get("tier_before_override") or old.get("tier", "standard")
+            if "score_override" in data and (existing or data["score_override"] is not None):
+                self._apply_override(data, data["score_override"], usage)
+            elif old.get("score_override") is not None:
+                self._apply_override(data, old["score_override"], {})
+            secret = existing["secret"] if existing else None
+            if key is not None:
+                secret = self.cipher.encrypt(key.encode()).decode() if key else None
+            elif source:
+                secret = source["secret"]
             if existing:
                 db.execute(update(connections).where(connections.c.id == connection_id).values(config=data, secret=secret, cooldown_until=0))
             else:
+                connection_id = str(uuid.uuid4())
                 db.execute(insert(connections).values(id=connection_id, user_id=user_id, config=data, secret=secret, cooldown_until=0))
         return self.get_connection(connection_id, user_id)
 
@@ -602,27 +652,53 @@ class Store:
         with self.engine.connect() as db:
             return db.execute(query).scalar()
 
-    def rerank(self, connection_id, **values):
-        """Change a connection's routing profile (tier, tools, priority), and nothing else."""
+    def _update_connection_config(self, connection_id, amend, user_id=None, *, missing_ok=False):
         with self.engine.begin() as db:
-            config = db.execute(select(connections.c.config).where(connections.c.id == connection_id)).scalar()
-            db.execute(update(connections).where(connections.c.id == connection_id).values(config={**config, **values}))
+            row = self._locked_connection(db, connection_id, user_id)
+            if row is None:
+                if missing_ok:
+                    return
+                raise KeyError(connection_id)
+            config = row["config"]
+            updated = dict(config)
+            amend(updated)
+            if updated != config:
+                db.execute(update(connections).where(connections.c.id == connection_id).values(config=updated))
+            return updated
+
+    def rerank(self, connection_id, *, only_unscored=False, **values):
+        """Change a connection's routing profile, preserving scores."""
+        def amend(config):
+            if only_unscored and any(config.get(field) is not None for field in ("score_override", "score_measured")):
+                return
+            config.update(values)
+            if "tier" in values and all(config.get(field) is None for field in ("score_override", "score_measured")):
+                config["score_guess_tier"] = values["tier"]
+        return self._update_connection_config(connection_id, amend)
+
+    def set_score_override(self, connection_id, score, user_id=None):
+        usage = self.model_usage(user_id)
+        def amend(config):
+            self._apply_override(config, score, usage.get(config["model"], {}))
+        config = self._update_connection_config(connection_id, amend, user_id)
+        return {**config, **usage.get(config["model"], {})}
+
+    def save_measurement(self, connection_id: str, overall: int, skill_scores: dict[str, int], measured_at: float) -> None:
+        """Record a measured score; the tier follows it unless the owner chose a score themselves."""
+        def amend(config):
+            config.setdefault("score_guess_tier", config.get("tier", "standard"))
+            config.update(score_measured=overall, skill_scores=dict(skill_scores), measured_at=measured_at)
+            if config.get("score_override") is None:
+                config["tier"] = tier_for(overall)
+        self._update_connection_config(connection_id, amend)
 
     def mark_reasoning(self, connection_id):
         """Record that a model thinks before answering, so later calls send it an effort limit."""
-        with self.engine.begin() as db:
-            row = db.execute(select(connections.c.config).where(connections.c.id == connection_id)).first()
-            if row:
-                db.execute(update(connections).where(connections.c.id == connection_id).values(config={**row[0], "reasoning": True}))
+        self._update_connection_config(connection_id, lambda config: config.update(reasoning=True), missing_ok=True)
 
     def mark_tools(self, connection_id, supported):
         """Record whether a model accepts native tool calls, learned from its first agent call."""
-        with self.engine.begin() as db:
-            row = db.execute(select(connections.c.config).where(connections.c.id == connection_id)).first()
-            if row and row[0].get("tools") != supported:
-                db.execute(update(connections).where(connections.c.id == connection_id).values(config={**row[0], "tools": supported}))
-
-    # -- workspaces -------------------------------------------------------
+        self._update_connection_config(connection_id, lambda config: config.update(tools=supported), missing_ok=True)
 
     def create_workspace(self, value, user_id: str | None):
         """A new conversation with its sandbox workspace record; the caller creates the sandbox itself."""

@@ -69,6 +69,7 @@ HELP = [
                    ("/diff [path]", "what changed in this folder since the last commit"),
                    ("/copy", "copy the last answer to the clipboard"), ("/status", "the welcome card: project, models, mode")]),
     ("Models and account", [("/models [add]", "list your models, or add some (account sign-in or API key)"),
+                            ("/models score NAME 0-100|auto", "set a model's strength yourself, or hand it back to L.E.O."),
                             ("/sync", "fetch model changes made on the website"), ("/cost", "tokens and cost of this session"),
                             ("/usage [all|search]", "calls, tokens, and cost of the models on this device"),
                             ("/calls [all]", "which service and model saw each step of this session (all: this folder)"),
@@ -125,6 +126,23 @@ def clip_left(text, limit):
 
 def plural(count, word, many=None):
     return f"{count} {word if count == 1 else many or word + 's'}"
+
+
+SCORE_USAGE = "Use a number from 0 to 100, or auto."
+
+
+def parse_score(value):
+    """The score typed after /models score NAME: a whole number 0-100, None for auto, or False if it is neither."""
+    if value.lower() == "auto":
+        return None
+    if not value.isascii() or not value.isdigit():
+        return False
+    digits = value.lstrip("0") or "0"
+    return int(digits) if len(digits) <= 3 and int(digits) <= 100 else False
+
+
+def score_line(result):
+    return f"{result['model']} → {result['score']} · {result['score_source']}"
 
 
 def tokens(n):
@@ -800,8 +818,9 @@ def fit(fragments, width, style="class:tb"):
     return out
 
 
-SUBCOMMANDS = {"/models": [("add", "sign in with an account, or add models with an API key"), ("rerank", "rank the models of signed-in accounts again")],
-               "/model": [("add", "sign in with an account, or add models with an API key"), ("rerank", "rank the models of signed-in accounts again")],
+MODELS_SUBCOMMANDS = [("add", "sign in with an account, or add models with an API key"), ("rerank", "rank the models of signed-in accounts again"),
+                      ("score", "set a model's strength 0–100, or auto")]
+SUBCOMMANDS = {"/models": MODELS_SUBCOMMANDS, "/model": MODELS_SUBCOMMANDS,
                "/autorun": [("on", "run edits and commands without asking"), ("off", "ask before edits and commands")]}
 
 
@@ -860,9 +879,11 @@ class SlashCompleter(Completer):
             return
         if not text.startswith("/") or space:
             return
+        seen = set()
         for usage, description in self.app.command_list():
             name = usage.split()[0]
-            if name.startswith(text):
+            if name.startswith(text) and name not in seen:  # /models has a second help row, for score.
+                seen.add(name)
                 yield Completion(name, start_position=-len(text), display=usage, display_meta=description)
 
 
@@ -1498,11 +1519,27 @@ class App:
                 return
             self.say(f"Ranked {plural(changed, 'model')} of your signed-in accounts again." if changed else "The ranks of your signed-in accounts are up to date.", "leo.ok")
             return
+        if arguments.split(" ", 1)[0] == "score":
+            await self.score_model(arguments.split()[1:])
+            return
         self.console.print(models_table(self.sessions.store, self.sessions.uid, self.g, query=arguments,
                                         synced=self.account.config()))
         self.say('/models add connects a provider · /sync refreshes quotas · /context shows session tokens')
 
     cmd_model = cmd_models
+
+    async def score_model(self, words):
+        """/models score NAME 0-100|auto: the owner's own strength for one model, or back to L.E.O.'s."""
+        score = parse_score(words[-1]) if len(words) >= 2 else False
+        if score is False:
+            self.say(SCORE_USAGE, "leo.error")
+            return
+        try:
+            result = await self.account.score_model(" ".join(words[:-1]), score)
+        except AccountError as exc:
+            self.say(str(exc), "leo.error")
+            return
+        self.say(score_line(result), "leo.ok")
 
     async def cmd_sync(self, arguments):
         try:
@@ -1610,7 +1647,7 @@ def models_table(store, uid, g=None, query='', synced=None):
     from backend.providers import quota_group
     from .views import ModelList
 
-    connections = store.list_connections(uid)
+    connections = store.with_usage(store.list_connections(uid), uid)
     # Filtering the visible model list must not change the count for a shared allowance.
     groups = {}
     for c in connections:

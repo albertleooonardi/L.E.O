@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from . import providers, tools
 from .context import parse_plan, parse_review, prepare_context, static_review, token_bound
 from .privacy import PrivateBlocked, allowed, private
+from .scoring import effective_score, tier_for
 from .router import EFFORT, SEARCH_CUES, TIERS, call_cost, choose_mode, classify, rank, wants_review
 from .sandbox import SandboxError
 from .store import LostLease
@@ -123,7 +124,7 @@ class Orchestrator:
         live = {p["id"]: p for p in self.store.list_connections(self.user_id)}
         now = time.time() if available_only else float("inf")
         choices = self.store.with_usage([{**p, "tools": live[p["id"]].get("tools")} for p in choices
-                                         if p["id"] in live and live[p["id"]]["enabled"] and live[p["id"]]["cooldown_until"] <= now])
+                                         if p["id"] in live and live[p["id"]]["enabled"] and live[p["id"]]["cooldown_until"] <= now], self.user_id)
         # A private project's work goes only to services its owner trusts, for every call: steps, retries, summaries.
         privacy = getattr(self.sandbox, "privacy", None)
         if private(privacy):
@@ -131,6 +132,8 @@ class Orchestrator:
         if tools:
             # Agents need native tool calling: models known not to support it are skipped, untried ones are tried last.
             choices = [p for p in choices if p.get("tools") is not False]
+        if role in ("reviewer", "planner", "agent") or tier:
+            scores = {p["id"]: effective_score(p, skill) for p in choices}
         if role in ("generator", "subagent") and skill and self.prefs.get("smart_routing", True):
             # The routing head picks the generator for each task; planner/reviewer assignments still apply.
             ordered, reason = rank(choices, skill, difficulty or "standard", self.prefs)
@@ -139,23 +142,27 @@ class Orchestrator:
             ordered = sorted(choices, key=lambda p: (p["id"] != selected if selected else False,
                              round(call_cost(p), 6) if route == "auto" else 0,
                              not p["local"] if route in ("local_first", "auto") else not p["free"] if route == "free_first" else False,
-                             p["priority"], p["id"]))
+                             -scores[p["id"]][0] if tier else 0, p["priority"], p["id"]))
             reason = "assigned in Settings" if selected and ordered and ordered[0]["id"] == selected else "fallback order"
         if role in ("reviewer", "planner", "agent"):
-            # Judging, planning, and leading an agent run need the strongest model available; a reviewer never grades its own answer.
+            # A reviewer never grades its own answer. Among comparable models, keep the cheaper choice first.
             writer = self.state.get("last_generator")
-            ordered = sorted(ordered, key=lambda p: (p["id"] != selected if selected else False, p["model"] == writer and role == "reviewer",
-                                                     -TIERS.get(p.get("tier", "standard"), 1), round(call_cost(p), 6), p["priority"], p["id"]))
+            def role_order(p):
+                score = scores[p["id"]][0]
+                return (p["id"] != selected if selected else False, p["model"] == writer and role == "reviewer",
+                        -TIERS[tier_for(score)], round(call_cost(p), 6), -score, p["priority"], p["id"])
+            ordered = sorted(ordered, key=role_order)
             reason = "assigned in Settings" if selected and ordered and ordered[0]["id"] == selected else "strongest available, not the answer's author"
         if tier:
-            def strength(p):
-                gap = TIERS.get(p.get("tier", "standard"), 1) - TIERS.get(tier, 1)
-                return 0 if gap == 0 else gap if gap > 0 else len(TIERS) - gap
             broken = self.state.get("broken_models", [])  # Last resort: they refused this run's requests.
-            # A model that did the work under review goes after the others of its strength, never below a weaker one:
-            # a second opinion must not cost the reviewer its level.
-            ordered = sorted(ordered, key=lambda p: (p["id"] in broken, strength(p), bool(avoid) and p["model"] in avoid,
-                                                     tools and p.get("tools") is not True))
+            def strength(p):
+                score = scores[p["id"]][0]
+                gap = TIERS[tier_for(score)] - TIERS.get(tier, 1)
+                distance = gap if gap >= 0 else len(TIERS) - gap
+                # A model that did the work under review goes after the others of its strength, never below a weaker one:
+                # a second opinion must not cost the reviewer its level.
+                return p["id"] in broken, distance, bool(avoid) and p["model"] in avoid, tools and p.get("tools") is not True
+            ordered = sorted(ordered, key=strength)
         elif avoid:
             ordered = sorted(ordered, key=lambda p: p["model"] in avoid)  # Never removed, so a review can still happen.
         if self.prefs["routing"] == "free_first" and not (selected and role != "generator"):
@@ -166,6 +173,9 @@ class Orchestrator:
                 reason += "; no free model available, using a paid backup"
         if tools and not tier:
             ordered = sorted(ordered, key=lambda p: p.get("tools") is not True)
+        if ordered and (role in ("reviewer", "planner", "agent") or tier):
+            score, source = scores[ordered[0]["id"]]
+            reason += f"; {tier_for(score)} tier (score {score}, {source})"
         if pin and any(p["id"] == pin for p in ordered):
             ordered = sorted(ordered, key=lambda p: p["id"] != pin)  # Last, so no other ordering can override it.
             reason = "kept for this agent"
@@ -408,9 +418,12 @@ class Orchestrator:
                 self.save(usage=self.usage(), **({"output": text} if visible else {}))
                 return result
             except (providers.ProviderError, TimeoutError) as exc:
-                self.store.update_call(call_id, status="failed", elapsed_ms=int((time.monotonic() - started) * 1000))
                 failed.append(provider["id"])
                 error = str(exc) or "Provider timed out"
+                # A rate or quota limit says nothing about the model's quality, so it stays out of its live score. Not
+                # `retry_after` alone: check_status gives every HTTP error a default wait, a 500 included.
+                limited = isinstance(exc, providers.ProviderError) and bool(exc.shared_seconds or "HTTP 429" in error)
+                self.store.update_call(call_id, status="limited" if limited else "failed", elapsed_ms=int((time.monotonic() - started) * 1000))
                 if isinstance(exc, providers.ProviderError) and exc.shared_seconds:
                     errors.append(f"{provider['name'].split(' · ')[0]}: the limit for this account is used up")
                     queue = self.hit_shared_limit(provider, exc, queue)

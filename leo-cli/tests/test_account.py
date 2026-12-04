@@ -13,6 +13,7 @@ from backend.api import create_app
 from backend.auth import Auth
 from backend.config import Config
 from backend.schemas import Connection, RunInput
+from backend.scoring import effective_score, tier_for
 from backend.store import Store, calls
 from leo_cli.account import Account, AccountError, SignedOut
 
@@ -73,10 +74,42 @@ async def test_login_syncs_models_keys_and_preferences(account, server):
     assert store.decrypt(synced['cx/gpt']) == account.secrets.get('device-token')
     assert store.decrypt(synced['m-free']) == 'sk-or-1' and synced['m-free']['tools'] is True
     assert store.preferences()['planner_id'] == synced['m-strong']['id'], 'role choices follow the models to their local ids'
+    assert all((c['score'], c['score_source']) == (55, 'guess') for c in synced.values()), 'the server\'s score comes down, relayed too'
     if os.name != 'nt':  # Windows has no mode bits; the file sits in the user's own %APPDATA%.
         assert (account.home / 'secrets.json').stat().st_mode & 0o777 == 0o600
     database = (account.home / 'leo.db').read_bytes().decode('latin-1')
     assert 'sk-or-1' not in database and 'sk-9r' not in database, 'keys are encrypted at rest; the router key never comes down'
+
+
+async def test_synced_skill_uses_server_adjustment_until_five_local_calls(account, server):
+    def record(store, run_id, status):
+        store.add_call(dict(id=str(uuid.uuid4()), run_id=run_id, stage="answer", provider="OpenRouter",
+                            model="m-free", status=status, input_tokens=0, output_tokens=0, reserved_tokens=0,
+                            reserved_cost=0, cost=0, estimated=False, created_at=time.time()))
+
+    store, uid = server["store"], server["user"]["id"]
+    source = next(c for c in store.list_connections(uid) if c["model"] == "m-free")
+    # The overall score clamps at zero. The full adjustment still applies to the skill score.
+    store.save_measurement(source["id"], 5, {"coding": 72}, 1.0)
+    run = store.create_run(RunInput(prompt="Server history", request_id=str(uuid.uuid4())), uid)
+    for _ in range(5):
+        record(store, run["id"], "failed")
+
+    await account.login("http://testserver", show=approver(server), sleep=no_wait)
+    local, local_uid = account.store(), account.user_id
+
+    def synced():
+        return next(c for c in local.with_usage(local.list_connections(local_uid), local_uid) if c["model"] == "m-free")
+
+    assert effective_score(synced()) == (0, "measured+live")
+    assert effective_score(synced(), "coding") == (57, "measured+live")
+    run = local.create_run(RunInput(prompt="Laptop history", request_id=str(uuid.uuid4())), local_uid)
+    for _ in range(4):
+        record(local, run["id"], "completed")
+    assert effective_score(synced(), "coding") == (57, "measured+live")
+    record(local, run["id"], "completed")
+    score, source = effective_score(synced(), "coding")
+    assert (score, source, tier_for(score)) == (77, "measured+live", "strong")
 
 
 async def test_chat_connectors_come_down_and_run_through_the_server(tmp_path, monkeypatch, server):
@@ -276,14 +309,16 @@ async def test_usage_is_reported_once_with_totals_only(account, server):
     store = account.store()
     run = store.create_run(RunInput(prompt='secret plan', mode='quick', request_id=str(uuid.uuid4())), account.user_id)
     with store.engine.begin() as db:
-        for tokens in (100, 300):
+        for status, tokens in (("completed", 100), ("completed", 300), ("limited", 0)):
             db.execute(calls.insert().values(id=str(uuid.uuid4()), run_id=run['id'], stage='generating', provider='OpenRouter · free', model='m-free',
-                                             status='completed', input_tokens=tokens, output_tokens=10, reserved_tokens=0, reserved_cost=0,
-                                             cost=0.001, estimated=False, created_at=time.time(), elapsed_ms=5))
+                                             status=status, input_tokens=tokens, output_tokens=10 if tokens else 0, reserved_tokens=0,
+                                             reserved_cost=0, cost=0.001 if tokens else 0, estimated=False, created_at=time.time(), elapsed_ms=5))
     assert await account.report_usage() == 1
     assert await account.report_usage() == 0, 'nothing is sent twice'
     report = server['browser'].get('/api/usage').json()['cli']
-    assert report['totals'] == {'calls': 2, 'input_tokens': 400, 'output_tokens': 20, 'cost': 0.002}
+    assert report['totals'] == {'calls': 3, 'input_tokens': 400, 'output_tokens': 20, 'cost': 0.002}
+    usage = store.model_usage(account.user_id)['m-free']
+    assert (usage['ok'], usage['failed']) == (2, 0)
 
 
 async def test_logout_revokes_the_device_and_removes_local_keys(account, server):
