@@ -15,6 +15,7 @@
 # To use a distribution other than the default one, first run:  $env:LEO_DISTRO = 'Debian'
 # To install a branch other than main (to try a change first):  $env:LEO_BRANCH = 'my-branch'
 # To set up (1) or skip (0) leocode for cmd and PowerShell without being asked:  $env:LEO_WINDOWS_CLI = '1'
+# To download search and the browser during setup: $env:LEO_WITH_EXTRAS = '1'
 # Plain ASCII on purpose: Windows PowerShell 5.1 misreads UTF-8 files that have no byte order mark.
 
 function Get-LeoWslDistros {
@@ -191,7 +192,8 @@ function Install-Leo {
 
     Write-Host "==> Installing L.E.O. inside $($distro.Name) (WSL$($distro.Version))..."
     # No double quotes in this command: Windows PowerShell 5.1 passes them to native programs incorrectly.
-    $command = "if ! command -v curl >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y curl git; fi && curl -fsSL $raw/install.sh | LEO_BRANCH=$branch bash"
+    $extraArg = if ($env:LEO_WITH_EXTRAS -eq '1') { ' --with-extras' } else { '' }
+    $command = "if ! command -v curl >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y curl git; fi && curl -fsSL $raw/install.sh | LEO_BRANCH=$branch bash -s --$extraArg"
     & wsl.exe -d $distro.Name --cd '~' --exec bash -lc $command
     # 130: L.E.O. was started at the end of the install and then stopped with Ctrl+C.
     if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 130) {

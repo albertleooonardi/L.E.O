@@ -25,10 +25,10 @@ if [ "${LEO_LOCAL_ROUTER:-1}" != "0" ]; then
   # Use the standalone server directly: no global 9router install, tray, or postinstall downloads.
   npm ci --prefix deploy/local-router --ignore-scripts --no-audit --no-fund
 fi
-if [ "${LEO_SEARCH:-1}" != "0" ]; then
+if [ "${LEO_SEARCH:-1}" != "0" ] && [ "${LEO_EXTRAS:-}" = "now" ]; then
   deploy/searxng/install.sh
 fi
-if [ "${LEO_BROWSER:-1}" != "0" ]; then
+if [ "${LEO_BROWSER:-1}" != "0" ] && [ "${LEO_EXTRAS:-}" = "now" ]; then
   deploy/browser/install.sh
 fi
 uv tool install --editable ./leo-cli --with-editable .

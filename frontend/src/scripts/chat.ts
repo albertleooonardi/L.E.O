@@ -6,7 +6,8 @@ type Mode = 'auto' | 'quick' | 'reviewed' | 'deep' | 'agent';
 type Provider = { id: string; name: string; protocol: string; base_url: string; model: string; local: boolean; free: boolean; enabled: boolean; has_key: boolean; priority: number; context_window: number; input_price: number | null; output_price: number | null; token_parameter: string; skills: string[]; tier: string; reasoning: boolean; tools?: boolean | null; calls?: number; avg_input_tokens?: number | null; avg_output_tokens?: number | null };
 type Skill = { id: string; name: string; description: string; keywords: string[]; instructions: string; enabled: boolean };
 type Preset = { id: string; name: string; protocol: string; base_url: string; local?: boolean; free?: boolean; hint: string; skills?: string[]; tier?: string; reasoning?: boolean };
-type Preferences = { generator_id: string | null; planner_id: string | null; reviewer_id: string | null; mode: Mode; routing: string; allow_paid: boolean; max_cost: number; max_calls: number; max_repairs: number; max_tool_calls: number; max_output_tokens: number; context_tokens: number; token_budget: number; timeout_seconds: number; max_run_seconds: number; system_prompt: string; smart_routing?: boolean; web_search?: string; search_url?: string; default_search_url?: string; search_pages?: number; page_photos?: boolean;
+type ExtraStatus = { state: 'missing' | 'installing' | 'ready' | 'failed'; message: string };
+type Preferences = { generator_id: string | null; planner_id: string | null; reviewer_id: string | null; mode: Mode; routing: string; allow_paid: boolean; max_cost: number; max_calls: number; max_repairs: number; max_tool_calls: number; max_output_tokens: number; context_tokens: number; token_budget: number; timeout_seconds: number; max_run_seconds: number; system_prompt: string; smart_routing?: boolean; web_search?: string; search_url?: string; default_search_url?: string; extras?: Record<string, ExtraStatus>; search_pages?: number; page_photos?: boolean;
   agent_max_steps: number; agent_max_calls: number; agent_token_budget: number; agent_max_cost: number; agent_max_run_seconds: number; agent_parallel: number; agent_command_timeout: number };
 type Usage = { route?: RouteInfo; calls?: number; input_tokens?: number; output_tokens?: number; estimated_cost?: number; estimated?: boolean; uncertain_calls?: number; context_messages_omitted?: number; review_passed?: boolean | null };
 type Run = { id: string; conversation_id: string; status: string; phase: string; output: string; error?: string; usage: Usage; mode: Mode; created_at?: number };
@@ -743,7 +744,9 @@ let defaultSearchUrl = '';
 function syncSearchHint() {
   const hint = el('search-url-hint');
   hint.hidden = !defaultSearchUrl || field('search-url').value.trim() !== '';
-  hint.textContent = `Using the built-in search at ${defaultSearchUrl}. Enter another address to use your own.`;
+  const extra = preferences?.extras?.search;
+  hint.textContent = extra ? `Built-in search: ${extra.message}. Enter another address to use your own.` : `Using the built-in search at ${defaultSearchUrl}. Enter another address to use your own.`;
+  el('download-search').hidden = !extra || extra.state === 'ready';
 }
 field('search-url').addEventListener('input', syncSearchHint);
 async function loadSettings() {
@@ -840,6 +843,8 @@ function connectorCard(c: Connector) {
   const name = node('strong', c.name); if (c.builtin) name.append(node('em', 'Built-in', 'connector-tag'));
   title.append(name, node('small', c.url));
   const status = node('span', STATUS_TEXT[c.status] || c.status, 'connector-status');
+  const browserExtra = c.builtin ? preferences?.extras?.browser : undefined;
+  if (browserExtra) status.textContent = browserExtra.message;
   const toggle = node('label', '', 'connector-switch');
   const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: c.enabled, title: 'Use this connector in chats' });
   box.addEventListener('change', () => void editConnector(c, { enabled: box.checked }));
@@ -867,6 +872,7 @@ function connectorCard(c: Connector) {
     actions.append(link);
   }
   button('Refresh tools', () => void refreshConnector(c));
+  if (browserExtra && browserExtra.state !== 'ready') button('Download browser now', () => void downloadExtra('browser'));
   const readOnly = c.tools.filter(t => t.read_only && c.permissions[t.name] !== 'allow');
   if (readOnly.length) button(`Allow all read-only (${readOnly.length})`, () => void editConnector(c, { permissions: Object.fromEntries(readOnly.map(t => [t.name, 'allow'])) }));
   if (!c.builtin) button('Remove', () => void removeConnector(c), 'text-button danger');  // The built-in browser can only be switched off.
@@ -1444,7 +1450,7 @@ el('provider-form').addEventListener('submit', async event => {
 });
 el('orchestration-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const { default_search_url: _builtin, ...stored } = preferences;  // read-only: the server ignores it and rejects other unknown fields
+  const { default_search_url: _builtin, extras: _extras, ...stored } = preferences;  // read-only fields
   const body: Preferences = { ...stored, mode: select('mode-select').value as Mode, routing: routingChoice(), allow_paid: field('allow-paid').checked, smart_routing: field('smart-routing').checked,
     web_search: select('web-search').value, search_url: field('search-url').value.trim(), search_pages: Number(field('search-pages').value), page_photos: field('page-photos').checked, system_prompt: el<HTMLTextAreaElement>('system-prompt').value };
   for (const key of numericFields) body[key] = Number(field(key.replaceAll('_', '-')).value);
@@ -1459,6 +1465,17 @@ el('test-search').addEventListener('click', async () => {
     el('settings-feedback').textContent = `Search works: ${result.results} results, e.g. “${result.titles[0] ?? ''}”.`;
   } catch (e) { el('settings-feedback').textContent = errorText(e); }
 });
+async function downloadExtra(name: 'search' | 'browser') {
+  el('settings-feedback').textContent = `Downloading ${name}…`;
+  try {
+    await send(`/extras/${name}`, 'POST');
+    preferences = await api<Preferences>('/settings');
+    syncSearchHint();
+    if (name === 'browser') await loadConnectors();
+    el('settings-feedback').textContent = `${name === 'search' ? 'Web search' : 'Agent browser'} is ready.`;
+  } catch (e) { el('settings-feedback').textContent = errorText(e); preferences = await api<Preferences>('/settings'); syncSearchHint(); }
+}
+el('download-search').addEventListener('click', () => void downloadExtra('search'));
 // The globe forces a web search for the next message; otherwise HEAD decides from the request.
 el('search-toggle').addEventListener('click', () => {
   const on = el('search-toggle').getAttribute('aria-pressed') !== 'true';

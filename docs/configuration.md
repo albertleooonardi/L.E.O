@@ -119,10 +119,10 @@ can take any task but loses ties to a specialist. Turn off **Match tasks to skil
   checked. Up to four go to the model with their author and licence; it must credit what it uses and may not invent
   other image URLs.
 
-**Personal installs need no setup.** `./setup.sh` downloads a pinned SearXNG into `deploy/searxng/runtime/`, and
-`./start.sh` runs it on `127.0.0.1:8888` (`LEO_SEARCH_PORT`). While **Settings → Web search** is empty, L.E.O. uses
-that built-in search and says so under the field; **Test search** checks it. `LEO_SEARCH=0` skips the download and
-the start. If a SearXNG already answers on the port, `./start.sh` uses it instead of starting its own.
+**Personal installs need no setup.** Search downloads a pinned SearXNG into `deploy/searxng/runtime/` the first time
+it is used. You can also use **Settings → Web search → Download search now**, or `./install.sh --with-extras` to download
+it during setup. An installed copy starts with `./start.sh` on `127.0.0.1:8888` (`LEO_SEARCH_PORT`). While the address
+field is empty, L.E.O. uses that built-in search; **Test search** checks it. `LEO_SEARCH=0` turns it off.
 
 **Your own SearXNG:** enter its address in **Settings → Web search**; a saved address always wins over the built-in
 one. It needs JSON output enabled, as in `deploy/searxng/settings.yml`. With Docker, Compose runs SearXNG for you and
@@ -274,9 +274,10 @@ process for this personal runtime. Docker deployments keep using sandboxd and do
 
 ### Built-in search and agent browser
 
-Setup downloads both extras, and `./start.sh` starts them before the app and stops them on **Ctrl+C**. A failed
-download or start prints one line (`Web search: off (...)`, `Agent browser: off (...)`) and the app starts without it.
-If an extra is missing at start, `./start.sh` tries its install once more.
+Web search and the agent browser are optional downloads. `./setup.sh` installs the app and CLI first; an extra downloads
+the first time it is used, or when you choose **Download now** in Settings. `./install.sh --with-extras` downloads both
+during setup. Already installed extras start with `./start.sh`; it stops them on **Ctrl+C**. A failed download appears
+in Settings and the next use retries it.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -289,14 +290,16 @@ If an extra is missing at start, `./start.sh` tries its install once more.
 Set them in the shell, for example `LEO_SEARCH=0 LEO_BROWSER=0 ./start.sh`; `./setup.sh` reads `LEO_SEARCH` and
 `LEO_BROWSER` too. `./start.sh` sets two more variables for the app, which you do not set yourself:
 `LEO_DEFAULT_SEARCH_URL` (the built-in search, used while Settings → Web search is empty) and `LEO_BROWSER_URL` (the
-browser's endpoint, including its secret). The app reads the browser's address from `LEO_BROWSER_URL` at every call and
+browser's endpoint, including its secret). For an extra that is not yet installed, the launcher sets `LEO_EXTRAS_DIR`
+and an on-demand flag so the app can download it on first use. The app reads the browser's current address at every call and
 never saves or shows the secret: Settings → Connectors and `leocode` show it as `http://127.0.0.1:<port>/…/mcp`.
 If neither `openssl` nor `/dev/urandom` can supply a secret, `./start.sh` prints
 `Agent browser: off (could not create a secret)` (or the same for web search) and starts without it.
 
 **Search.** SearXNG (AGPL-3.0) is downloaded from its own repository at a pinned commit into
 `deploy/searxng/runtime/` (about 120 MB with its Python environment) and runs as a separate program; its code is not
-copied into L.E.O. Setup needs `git`, and `uv` provides its Python 3.12. Its log is `deploy/searxng/runtime/searxng.log`.
+copied into L.E.O. Setup needs `git`, and `uv` provides its Python 3.12. Its log is in the app data directory after
+an on-demand start, or `deploy/searxng/runtime/searxng.log` when the launcher starts an installed copy.
 
 **Browser.** Playwright MCP 0.0.86 runs Playwright's pinned headless Chromium shell from `deploy/browser/runtime/`
 (about 100 MB to download), never your own Chrome. A small Node front (`deploy/browser/server.js`) serves it at

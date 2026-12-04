@@ -5,6 +5,7 @@ import os
 import uvicorn
 
 from .api import create_app
+from . import extras
 from .config import Config
 from .store import Store
 from .worker import serve
@@ -12,6 +13,7 @@ from .worker import serve
 
 async def main():
     config = Config()
+    extras.configure(config)
     port = int(os.getenv('LEO_PORT', '8000'))
     for hostname in ('localhost', '127.0.0.1'):
         origin = f'http://{hostname}:{port}'
@@ -32,6 +34,8 @@ async def main():
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+        if extras.manager:
+            extras.manager.stop()
         worker_store.engine.dispose()
 
 

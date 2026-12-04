@@ -94,6 +94,27 @@ def test_shared_settings_and_skills_are_admin_only(client, store):
     assert client.put('/api/settings', json={**prefs, 'allow_paid': True}).status_code == 200
 
 
+def test_optional_download_is_admin_only(client, store, monkeypatch):
+    from backend import extras
+
+    class Offered:
+        def offers(self, name):
+            return name == 'search'
+
+        def status(self):
+            return {'search': {'state': 'ready', 'message': 'Ready'}}
+
+        async def ensure(self, name):
+            return 'http://127.0.0.1:8888'
+
+    monkeypatch.setattr(extras, 'manager', Offered())
+    _, intruder = second_user(store)
+    with intruder:
+        assert intruder.post('/api/extras/search').status_code == 403
+    assert client.post('/api/extras/search').json()['status']['state'] == 'ready'
+    assert client.post('/api/extras/unknown').status_code == 404
+
+
 def test_users_cannot_post_into_or_delete_each_others_conversations(client, store):
     add_provider(store)
     run = make_run(store, prompt='private history')
