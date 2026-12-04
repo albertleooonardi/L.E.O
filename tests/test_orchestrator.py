@@ -11,7 +11,7 @@ from backend.orchestrator import Orchestrator
 from backend.schemas import Connection
 from backend.store import LostLease, runs
 from backend.worker import process_one
-from .conftest import add_provider, make_run, sse_response
+from .conftest import add_provider, add_reviewer, make_run, sse_response
 
 
 async def execute(store, run, handler):
@@ -62,6 +62,7 @@ async def test_review_and_repair_use_assigned_models(store):
 
 async def test_deep_adds_plan_before_generation(store):
     add_provider(store)
+    add_reviewer(store)
     def handler(request):
         body = json.loads(request.content)
         system = body['messages'][0]['content']
@@ -104,6 +105,7 @@ async def test_unknown_prices_block_paid_usage(store):
 
 async def test_call_limit_preserves_answer_but_marks_review_incomplete(store):
     add_provider(store)
+    add_reviewer(store)
     calls = []
     def handler(request):
         calls.append(request)
@@ -117,6 +119,7 @@ async def test_call_limit_preserves_answer_but_marks_review_incomplete(store):
 
 async def test_malformed_review_is_not_a_pass(store):
     add_provider(store)
+    add_reviewer(store)
     def handler(request):
         return sse_response('not json at all')
     result = await execute(store, make_run(store, mode='reviewed'), handler)
@@ -163,6 +166,7 @@ async def test_disabled_snapshot_connection_is_not_used(store):
 
 async def test_task_dependencies_and_synthesis(store):
     add_provider(store)
+    add_reviewer(store)
     seen = []
     def handler(request):
         body = json.loads(request.content)
@@ -215,6 +219,7 @@ def crash_after(store, run, completed, in_flight=None):
 
 async def test_deep_recovery_resumes_remaining_tasks_only(store):
     add_provider(store)
+    add_reviewer(store)
     run = make_run(store, mode='deep')
     plan = json.dumps({'tasks': [{'instruction': 'Define interface', 'depends_on': []},
                                  {'instruction': 'Implement interface', 'depends_on': [1]}]})
@@ -568,3 +573,56 @@ async def test_plain_rate_limit_is_recorded_as_limited(store):
     assert result['output'] == 'Fallback'
     assert [c['status'] for c in store.call_rows(result['id']) if c['model'] == 'test-model'] == ['limited']
     assert store.model_usage().get('test-model', {}).get('failed', 0) == 0
+
+
+NOT_REVIEWED = 'Not reviewed: no model other than the writer is available.'
+
+
+def answer_or_verdict(request):
+    body = json.loads(request.content)
+    if 'Return only JSON' in body['messages'][0]['content']:
+        return sse_response('{"passed": true, "issues": []}')
+    return sse_response('```python\ndef add(a, b):\n    return a + b\n```')
+
+
+async def test_one_model_skips_the_review_and_labels_the_answer(store):
+    add_provider(store)
+    models = []
+    def handler(request):
+        models.append(json.loads(request.content)['model'])
+        return answer_or_verdict(request)
+    result = await execute(store, make_run(store, mode='reviewed'), handler)
+    assert result['status'] == 'completed' and 'return a + b' in result['output']
+    assert len(models) == 1, 'no review call'
+    assert result['usage']['unreviewed'] is True
+    assert NOT_REVIEWED in [e['data'].get('message') for e in store.get_events(result['id'])]
+
+
+async def test_two_models_the_reviewer_is_not_the_writer(store):
+    add_provider(store)
+    store.save_connection(Connection(name='Other', base_url='http://other.test/v1', model='other', free=True, priority=20).model_dump(), user_id=store.user_id)
+    calls = []
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append(('review' if 'Return only JSON' in body['messages'][0]['content'] else 'write', body['model']))
+        return answer_or_verdict(request)
+    result = await execute(store, make_run(store, mode='reviewed'), handler)
+    writer = next(m for kind, m in calls if kind == 'write')
+    reviewers = [m for kind, m in calls if kind == 'review']
+    assert reviewers and all(m != writer for m in reviewers)
+    assert not result['usage'].get('unreviewed') and result['usage']['review_passed'] is True
+
+
+async def test_an_assigned_reviewer_that_wrote_the_answer_is_replaced(store):
+    writer = add_provider(store)
+    store.save_connection(Connection(name='Other', base_url='http://other.test/v1', model='other', free=True, priority=20).model_dump(), user_id=store.user_id)
+    store.set_preferences({**store.preferences(), 'generator_id': writer['id'], 'reviewer_id': writer['id']})
+    calls = []
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append(('review' if 'Return only JSON' in body['messages'][0]['content'] else 'write', body['model']))
+        return answer_or_verdict(request)
+    result = await execute(store, make_run(store, mode='reviewed'), handler)
+    assert ('write', writer['model']) in calls
+    assert [m for kind, m in calls if kind == 'review'] == ['other']
+    assert result['usage']['review_passed'] is True

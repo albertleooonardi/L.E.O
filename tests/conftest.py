@@ -36,6 +36,11 @@ def add_provider(store, **kwargs):
     return store.save_connection(Connection(name='Local test', protocol='openai', base_url='http://local.test/v1', model='test-model', free=True, local=True, **kwargs).model_dump(), user_id=store.user_id)
 
 
+def add_reviewer(store, **kwargs):
+    """A second model, so a review is possible: the model that wrote an answer never reviews it."""
+    return store.save_connection(Connection(name='Second', protocol='openai', base_url='http://second.test/v1', model='second-model', free=True, priority=20, **kwargs).model_dump(), user_id=store.user_id)
+
+
 def make_run(store, mode='quick', prompt='Write a Python add function', **kwargs):
     import uuid
     return store.create_run(RunInput(prompt=prompt, mode=mode, request_id=str(uuid.uuid4()), **kwargs), store.user_id)

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from backend.api import create_app
 from backend.chat_tools import LIMIT_NOTE
 from backend.worker import process_one
-from .conftest import add_provider, make_run
+from .conftest import add_provider, add_reviewer, make_run
 from .test_agent import tool_reply
 from .test_connectors import MCP_URL, FakeMCP
 
@@ -173,6 +173,7 @@ async def test_deep_mode_gives_tools_only_to_the_assigned_task(store):
 
 async def test_review_and_repair_never_call_tools_but_see_the_log(store):
     add_provider(store, tools=True)
+    add_reviewer(store, tools=True)
     run = make_run(store, mode='reviewed', prompt='File a Linear issue: fix login', connectors=[linear(store, create_issue='allow')['id']])
     reviews = []
 
