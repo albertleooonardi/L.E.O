@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from . import providers, tools
 from .context import parse_plan, parse_review, prepare_context, static_review, token_bound
+from .privacy import PrivateBlocked, allowed, private
 from .router import EFFORT, SEARCH_CUES, TIERS, call_cost, choose_mode, classify, rank, wants_review
 from .sandbox import SandboxError
 from .store import LostLease
@@ -106,19 +107,27 @@ class Orchestrator:
                 "review_passed": self.state.get("review_passed"), "static_checks": self.state.get("checks", []),
                 "route": self.state.get("route")}
 
-    def candidates(self, role, skill=None, difficulty=None, tools=False, tier=None, pin=None):
+    def candidates(self, role, skill=None, difficulty=None, tools=False, tier=None, pin=None, available_only=True, avoid=None):
         """Eligible connections in the order to try them, and why the first was chosen.
 
         With a `tier`, models of that strength come first, then stronger ones (nearest first), then weaker ones.
-        A `pin` (a connection ID) goes first while it is still eligible: an agent keeps the model it started with."""
+        A `pin` (a connection ID) goes first while it is still eligible: an agent keeps the model it started with.
+        `available_only=False` keeps models that are cooling down or at a shared limit (they change minute to minute),
+        for questions about which models the owner has rather than which one to call now.
+        `avoid`: models that did the work under review; they go after the others of the same strength."""
         selected = self.prefs.get(f"{role}_id")
-        blocked = self.store.blocked_quotas()
+        blocked = self.store.blocked_quotas() if available_only else {}
         choices = [{"skills": [], "tier": "standard", "reasoning": False, **p} for p in self.state["providers"]
                    if p["enabled"] and (p["free"] or self.prefs["allow_paid"]) and providers.quota_group(p) not in blocked]
         # Live disabled/deleted connections are never used, even by queued snapshots.
         live = {p["id"]: p for p in self.store.list_connections(self.user_id)}
+        now = time.time() if available_only else float("inf")
         choices = self.store.with_usage([{**p, "tools": live[p["id"]].get("tools")} for p in choices
-                                         if p["id"] in live and live[p["id"]]["enabled"] and live[p["id"]]["cooldown_until"] <= time.time()])
+                                         if p["id"] in live and live[p["id"]]["enabled"] and live[p["id"]]["cooldown_until"] <= now])
+        # A private project's work goes only to services its owner trusts, for every call: steps, retries, summaries.
+        privacy = getattr(self.sandbox, "privacy", None)
+        if private(privacy):
+            choices = [p for p in choices if allowed(p, privacy)]
         if tools:
             # Agents need native tool calling: models known not to support it are skipped, untried ones are tried last.
             choices = [p for p in choices if p.get("tools") is not False]
@@ -143,7 +152,12 @@ class Orchestrator:
                 gap = TIERS.get(p.get("tier", "standard"), 1) - TIERS.get(tier, 1)
                 return 0 if gap == 0 else gap if gap > 0 else len(TIERS) - gap
             broken = self.state.get("broken_models", [])  # Last resort: they refused this run's requests.
-            ordered = sorted(ordered, key=lambda p: (p["id"] in broken, strength(p), tools and p.get("tools") is not True))
+            # A model that did the work under review goes after the others of its strength, never below a weaker one:
+            # a second opinion must not cost the reviewer its level.
+            ordered = sorted(ordered, key=lambda p: (p["id"] in broken, strength(p), bool(avoid) and p["model"] in avoid,
+                                                     tools and p.get("tools") is not True))
+        elif avoid:
+            ordered = sorted(ordered, key=lambda p: p["model"] in avoid)  # Never removed, so a review can still happen.
         if self.prefs["routing"] == "free_first" and not (selected and role != "generator"):
             # Paid models are a backup: after a few free attempts, before the call limit is spent on the rest.
             free, paid = [p for p in ordered if p["free"]], [p for p in ordered if not p["free"]]
@@ -264,7 +278,7 @@ class Orchestrator:
         return call_id
 
     async def call(self, stage, role, prompt, history=None, system=None, output_limit=None, visible=False, skill=None, difficulty=None,
-                   messages=None, tools=None, stream=False, tier=None, pin=None):
+                   messages=None, tools=None, stream=False, tier=None, pin=None, avoid=None):
         """One model call with fallback across eligible connections; completed stages are reused on recovery.
 
         Agents pass a whole transcript as `messages` and tool schemas as `tools`; the result is then
@@ -273,7 +287,7 @@ class Orchestrator:
         self.check()
         if stage in self.state["completed"]:
             return self.state["completed"][stage]
-        choices, reason = self.candidates(role, skill, difficulty, bool(tools), tier, pin)
+        choices, reason = self.candidates(role, skill, difficulty, bool(tools), tier, pin, avoid=avoid)
         tool_bytes = len(json.dumps(tools)) // 3 if tools else 0
         # Match thinking effort to the task: simple work should not run at full effort.
         effort = EFFORT.get(difficulty or "light") if self.prefs.get("smart_routing", True) else None
@@ -427,6 +441,15 @@ class Orchestrator:
                 self.store.event(self.id, "warning", {"message": f"{provider['name']}: {error.rstrip('.')}." + (" Trying the next eligible connection." if more else "")})
                 # Retain full reservations for failed/ambiguous requests: they may have been billed.
         blocked = self.store.blocked_quotas()
+        privacy = getattr(self.sandbox, "privacy", None)
+        if private(privacy):
+            # Fail closed: the trusted services are all there is. The agent asks the owner instead of going elsewhere.
+            if errors:
+                raise PrivateBlocked(short_errors(errors))
+            if privacy.get("unreadable"):
+                raise PrivateBlocked("this project's .leo-cli/settings.json could not be read, so it counts as private with only local models trusted")
+            raise PrivateBlocked(f"no enabled model is on a trusted service ({', '.join(privacy.get('trusted') or []) or 'local models only'})"
+                                 + (" that is not at its limit" if blocked else ""))
         if not errors and blocked:
             raise ValueError(f"All your models are at their limits; the first comes back in {wait_words(min(blocked.values()) - time.time())}.")
         raise ValueError(short_errors(errors) or "No eligible connection is available. Check enabled providers, paid usage, and rate-limit cooldowns.")

@@ -13,7 +13,7 @@ from prompt_toolkit.utils import get_cwidth
 from rich.table import Table
 from rich.text import Text
 
-FINISHED = {"accepted", "failed", "not_reviewed"}
+FINISHED = {"accepted", "failed", "not_reviewed", "skipped"}
 UNFINISHED_WHEN_STOPPED = {"waiting", "planning", "working", "in_review", "retrying"}
 WORDS = {"in_review": "in review", "not_reviewed": "not reviewed"}
 MAX_LINES = 10
@@ -88,10 +88,25 @@ def status_of(node, nodes, activity=None, run_status=None):
     return WORDS.get(status, status)
 
 
+def marks(node):
+    """What the tree did not plan: a level's model that was not available, a review by the model that did the work."""
+    found = [f"on {node['fell_back_to']}"] if node.get("fell_back_to") else []
+    return found + (["self-reviewed"] if node.get("self_reviewed") else [])
+
+
+def model_label(node):
+    """`OpenRouter · nemotron-3-ultra`: where the work was sent, and the model."""
+    model = short_model(node.get("model"))
+    where = node.get("service")
+    return f"{where} · {model}" if where and model and where != model else model
+
+
 def glyph_of(node, g, frame):
     status = node["status"]
     if status == "accepted":
         return g.ok, "class:tb.ok"
+    if status == "skipped":
+        return g.warn, "class:tb.autorun"
     if status in ("failed", "not_reviewed"):
         return g.fail, "class:tb.error"
     if status == "retrying":
@@ -125,9 +140,9 @@ def line(left, right, width, g):
 def right_side(node, nodes, usage, width, activity):
     used = usage.get(node["id"]) or {}
     total = (used.get("input_tokens") or 0) + (used.get("output_tokens") or 0)
-    parts = [status_of(node, nodes, activity)]
+    parts = [status_of(node, nodes, activity), *marks(node)]
     if width >= 70 and node["id"] != "main" and node.get("model"):
-        parts.insert(0, short_model(node["model"])[:24])
+        parts.insert(0, model_label(node)[:36])
     if total:
         parts.append(tokens(total))
     return "  ".join(parts)
@@ -211,7 +226,7 @@ def box_lines(node, nodes, usage, inner, run_status, unicode=False):
     if node.get("attempt", 1) > 1 and state not in ("stopped", "accepted", "failed"):
         numbers = f"try {node['attempt']}/{ATTEMPTS} {sep} {numbers}"  # First, so a narrow box keeps it.
     kind = node.get("kind", "worker")
-    body = [cut(plain(text), inner, more) for text in (node.get("task"), short_model(node.get("model")) or "no model yet")]
+    body = [cut(plain(text), inner, more) for text in (node.get("task"), " ".join([model_label(node) or "", *marks(node)]).strip() or "no model yet")]
     return kind, plain(state), body + [cut(numbers, inner, more)]
 
 
@@ -375,14 +390,16 @@ def full(nodes, usage, g, run_status=None):
         total = (used.get("input_tokens") or 0) + (used.get("output_tokens") or 0)
         state = status_of(node, nodes, run_status=run_status) if node else ""
         style = "leo.ok" if state == "accepted" else "leo.error" if state in ("failed", "not reviewed") else "leo.warn" if state == "stopped" else "leo.muted"
-        table.add_row(label, Text(short_model(node.get("model")) if node else "", style="leo.muted"), Text(state, style=style), str(used.get("calls", 0)),
+        shown = ", ".join([state, *marks(node)]) if node else ""
+        table.add_row(label, Text(model_label(node) if node else "", style="leo.muted"), Text(shown, style=style), str(used.get("calls", 0)),
                       tokens(total), money(used.get("cost")))
 
     root = nodes.get("main")
     if root:
         row(Text(f"{g.agent} {' '.join(str(root.get('task') or '').split())[:60]}", style="bold"), root, usage.get("main"))
     for node, lead in walk(nodes, g):
-        row(Text(lead + " ".join(str(node.get("task") or "").split())[:80]), node, usage.get(node["id"]))
+        after = f"  (after {', '.join(node['after'])})" if node.get("after") else ""
+        row(Text(lead + " ".join(str(node.get("task") or "").split())[:80] + after), node, usage.get(node["id"]))
     if usage.get("compact"):
         row(Text("context summaries", style="leo.muted"), None, usage["compact"])
     return table

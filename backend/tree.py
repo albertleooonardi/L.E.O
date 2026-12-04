@@ -14,13 +14,18 @@ A workspace asks for this with `tree = True` (L.E.O.C.O.D.E does); the server's 
 import asyncio
 import contextlib
 import hashlib
+import json
 import os
 
 from .agent import EVENT_CHARS, SCHEMAS, STRING, SUB_MAX_STEPS, WORKSPACE, AgentRun, clip, schema
 from .orchestrator import BudgetExceeded
+from .privacy import PrivateStopped, service
 from .router import TIERS
 
 MAX_AGENTS = 12  # Children in one run, not counting the root or retries.
+MAX_BATCH = 6  # Subtasks in one delegate call.
+IDLE_NUDGE = 15  # Steps without a file change before a worker is reminded to report,
+IDLE_STOP = 25  # and before it is stopped with what it has.
 MAX_ATTEMPTS = 3
 MAX_REMINDERS = 2  # Replies to a parent that tries to finish with unreviewed children, before the run carries on without.
 # Requests a tree needs: a child costs at least a few, and a review more. Below these, there is no room for one.
@@ -29,7 +34,13 @@ QUOTA_FOR_A_CHILD = 5
 ROOT_RETRY_SECONDS = 35  # A model that timed out cools down for 30 seconds; try the final message once more after that.
 EVIDENCE_CHARS = 4000
 EVIDENCE_CUT = "… (evidence cut; read the files to check more)"
-PRIVATE = {"files", "commands", "collisions", "reviews", "nudges"}  # A node's working notes, not for the display.
+PRIVATE = {"files", "commands", "collisions", "reviews", "nudges", "models", "idle_steps", "idle_nudged"}  # A node's working notes, not for the display.
+
+
+def batch_node_id(call_id, task_id):
+    """A child's node ID, the same every time the call is run again: the single form by its call, a batch task by call and task."""
+    key = call_id if task_id is None else f"{call_id}:{task_id}"
+    return "sub-" + hashlib.sha1(key.encode()).hexdigest()[:8]
 
 
 class TreeRun(AgentRun):
@@ -44,7 +55,7 @@ class TreeRun(AgentRun):
     def levels(self):
         """The strengths among usable models, strongest first; fixed for the run, so a resume sees the same tree."""
         if not self.tree["levels"]:
-            usable = self.o.candidates("agent", tools=True)[0]
+            usable = self.o.candidates("agent", tools=True, available_only=False)[0]
             if self.prefs["routing"] == "free_first":  # Paid models are a backup there, not the top of the tree.
                 usable = [p for p in usable if p["free"]] or usable
             present = {p.get("tier", "standard") for p in usable}
@@ -101,6 +112,9 @@ class TreeRun(AgentRun):
         if "main" not in self.tree["nodes"]:
             levels = self.levels()
             self.add_node("main", None, "root", 0, self.o.run["prompt"])
+            if (getattr(self.sandbox, "privacy", None) or {}).get("unreadable"):
+                self.store.event(self.o.id, "warning", {"message": "This project's .leo-cli/settings.json could not be read, so it counts as private: "
+                                                                   "only local models may see the work until the file is fixed."})
             left = self.requests_left()
             if len(levels) > 1 and left is not None and left < QUOTA_FOR_A_TREE:
                 self.tree["solo"] = True
@@ -110,6 +124,8 @@ class TreeRun(AgentRun):
             try:
                 answer = await super().run()
                 break
+            except PrivateStopped:
+                raise  # The owner said no: the run stops, without the wait-and-retry below.
             except ValueError as exc:  # No model could answer the root.
                 if not self.work_done():
                     raise
@@ -121,19 +137,55 @@ class TreeRun(AgentRun):
             return None  # Paused for an approval.
         self.close_reviews("main")
         self.update("main", status="done")
-        unfinished = [node for node in self.tree["nodes"].values() if node["status"] in ("failed", "not_reviewed")]
+        unfinished = [node for node in self.tree["nodes"].values() if node["status"] in ("failed", "not_reviewed", "skipped")]
         if unfinished:
             answer += "\n\n**Not finished:**\n" + "\n".join(f"- {node['task']} ({node['status']})" for node in unfinished)
+        own = [node for node in self.tree["nodes"].values() if node.get("self_reviewed")]
+        if own:
+            answer += "\n\n**Reviewed by its own model:**\n" + "\n".join(f"- {node['task']} ({node.get('model') or 'unknown model'})" for node in own)
         return answer
 
     def call_options(self, name):
-        return {**super().call_options(name), "tier": self.tree["nodes"][name]["tier"]}
+        # A parent with work to judge avoids the models that did that work, so a review is a second opinion.
+        avoid = sorted({model for child in self.tree["nodes"].values() if child["parent"] == name and child["status"] == "in_review"
+                        for model in child.get("models", [])})
+        return {**super().call_options(name), "tier": self.tree["nodes"][name]["tier"], **({"avoid": avoid} if avoid else {})}
 
     def current_tools(self, name, tools):
         return self.toolset(name, lead=name == "main")  # Running low on requests can change them.
 
     def after_step(self, name, result):
-        self.update(name, model=result.get("model"))
+        node = self.tree["nodes"][name]
+        provider = next((p for p in self.o.state["providers"] if p["model"] == result.get("model")), None)
+        tier = provider.get("tier", "standard") if provider else node["tier"]
+        changes = {"model": result.get("model"), **({"service": service(provider)} if provider else {})}
+        if result.get("model") and result["model"] not in node.setdefault("models", []):
+            node["models"].append(result["model"])
+        if tier != node["tier"] and not node.get("fell_back_to"):
+            # Fallback put this agent on another level's model: say so once, instead of letting the tree look as planned.
+            changes["fell_back_to"] = tier
+            label = provider["name"].split(" · ")[-1]
+            self.store.event(self.o.id, "warning", {"message": f"{name} is a {node['tier']} {node['kind']} but is running on a {tier} model ({label}): "
+                                                               f"no {node['tier']} model was available."})
+        if node["kind"] == "worker":
+            node["idle_steps"] = node.get("idle_steps", 0) + 1  # A file change resets it (record).
+        self.update(name, **changes)
+
+    def early_report(self, name, t):
+        """A worker that keeps going without changing a file is reminded once, then stopped with what it has, so its
+        parent can review or retry instead of waiting for the step limit."""
+        node = self.tree["nodes"][name]
+        idle = node.get("idle_steps", 0)
+        if node["kind"] != "worker" or idle < IDLE_NUDGE:
+            return None
+        if idle >= IDLE_STOP:
+            ran = [f"Ran `{run['command']}`: {run['exit']}" for run in node["commands"][-3:]]
+            return f"(Stopped after {IDLE_STOP} steps without changing a file.)" + ("\n" + "\n".join(ran) if ran else "")
+        if not node.get("idle_nudged"):
+            node["idle_nudged"] = True
+            t.append({"role": "user", "content": f"You have run {IDLE_NUDGE} steps without changing a file. Report what you found and what is blocking you."})
+            self.o.save()
+        return None
 
     def slot(self):
         return contextlib.nullcontext()  # A parent waiting for its children must not hold a worker's place.
@@ -165,6 +217,7 @@ class TreeRun(AgentRun):
             return
         node, args = self.tree["nodes"][name], call["arguments"]
         if call["name"] in ("write_file", "edit_file"):
+            node["idle_steps"], node["idle_nudged"] = 0, False
             path = os.path.relpath(self.where(args["path"]), self.root)
             if path not in node["files"]:
                 node["files"].append(path)
@@ -243,14 +296,20 @@ class TreeRun(AgentRun):
         skills = [s["id"] for s in self.skills] or ["general"]
         catalog = "; ".join(f"{s['id']}: {s.get('description', '')}" for s in self.skills)
         kinds = ["worker", "manager"] if node["kind"] == "root" and len(self.levels()) == 3 else ["worker"]
-        return schema("delegate", f"Give a self-contained subtask to a child agent on a weaker model, and get back its report. Several calls in one turn "
-                                  f"run in parallel. Skills: {catalog}",
-                      {"agent": {"type": "string", "enum": skills, "description": "The skill the subtask needs"}, "task": STRING,
-                       "kind": {"type": "string", "enum": kinds, "description": "worker: does the subtask itself. manager: splits it further and reviews "
-                                                                                "its own workers; only for a subtask too large for one worker."},
-                       "size": {"type": "string", "enum": ["small", "normal"], "description": "small: simple, clear work for the cheapest model. normal: work that "
-                                                                                              "needs some judgment."}},
-                      ["agent", "task"])
+        item = {"type": "object", "properties": {
+            "id": {"type": "string", "description": "A short name for this subtask, unique in this call"},
+            "agent": {"type": "string", "enum": skills, "description": "The skill the subtask needs"}, "task": STRING,
+            "kind": {"type": "string", "enum": kinds, "description": "worker: does the subtask itself. manager: splits it further and reviews "
+                                                                     "its own workers; only for a subtask too large for one worker."},
+            "size": {"type": "string", "enum": ["small", "normal"], "description": "small: simple, clear work for the cheapest model. normal: work that "
+                                                                                   "needs some judgment."},
+            "after": {"type": "array", "items": {"type": "string"}, "description": "IDs of earlier subtasks in this call whose results this one needs; "
+                                                                                    "it starts when they have reported"}},
+            "required": ["id", "agent", "task"]}
+        return schema("delegate", f"Give subtasks to child agents on weaker models, and get back their reports. Put every piece of a split in one call: "
+                                  f"pieces run at the same time, except that a piece waits for the pieces named in its after. Up to {MAX_BATCH} per call. "
+                                  f"Skills: {catalog}",
+                      {"tasks": {"type": "array", "items": item, "minItems": 1, "maxItems": MAX_BATCH}}, ["tasks"])
 
     # -- prompts ----------------------------------------------------------
 
@@ -258,7 +317,7 @@ class TreeRun(AgentRun):
         return """- Give each child a self-contained subtask: what to do, which files, and how to verify it. Children see nothing else.
 - Never give two children the same files; children running at once share this folder.
 - You cannot edit files or run commands: read to understand, delegate the changes.
-- Several delegate calls in one turn run in parallel, and each costs model calls, so split only as far as the work needs.
+- Split in one delegate call: list every piece in tasks. Pieces run at the same time; give a piece after=[ids] when it needs another piece's result. Each child costs model calls, so split only as far as the work needs.
 - Every child's work comes back to you with evidence of what it really did. Review each one with review_work, and accept it only on the evidence. If you want a check run, ask for it in your feedback."""
 
     def quota_line(self):
@@ -326,6 +385,8 @@ How to work:
                 self.update(node_id, status="planning")
                 report = await self.loop(node_id, system, node["task"], tools, "subagent", node["skill"], node["tier"], limit)
                 self.close_reviews(node_id)
+        except PrivateStopped:
+            raise  # The owner said no: that stops the whole run, not just this child.
         except ValueError as exc:  # No model left for it, or its allowance ran out: its siblings carry on.
             return self.fail(node_id, exc)
         self.update(node_id, status="in_review")
@@ -344,6 +405,10 @@ How to work:
             if verdict == "reject" and not str(feedback).strip():
                 return "Error: say what is wrong: a reject needs feedback."
             node["reviews"].append(call["id"])
+            reviewer = self.tree["nodes"][name].get("model")
+            if reviewer and reviewer in node.get("models", []) and not node.get("self_reviewed"):
+                node["self_reviewed"] = True
+                self.store.event(self.o.id, "warning", {"message": f"The work on \"{node['task'][:80]}\" was reviewed by the same model that did it."})
             if verdict == "accept":
                 self.update(agent, status="accepted")
                 return f"Accepted the work of {agent}."
@@ -354,6 +419,7 @@ How to work:
             self.state["transcripts"][agent].append({"role": "user", "content": f"Your parent reviewed your work and sent it back:\n{feedback}"})
             self.state["steps"][agent] = 0
             # The last try goes to the next stronger model, with the same conversation.
+            node["idle_steps"], node["idle_nudged"] = 0, False  # A worker stopped for changing nothing gets a real retry.
             if attempt == MAX_ATTEMPTS and self.state["models"].pop(agent, None):
                 self.store.event(self.o.id, "warning", {"message": f"{agent}: moves to a new model for its last attempt at a stronger tier."})
             self.update(agent, attempt=attempt, status="retrying", tier=self.levels()[node["level"] - 1] if attempt == MAX_ATTEMPTS else node["tier"])
@@ -363,32 +429,112 @@ How to work:
             return f"{agent} has no attempts left, so this subtask counts as failed. Carry on without it, and report it as not done."
         return self.reported(agent, await self.run_child(agent))
 
-    async def tool_delegate(self, name, call, agent, task, kind="worker", size="normal"):
-        parent = self.tree["nodes"][name]
+    def batch_problem(self, name, tasks, legacy):
+        """Why this batch cannot start, or None. Nothing starts unless every task in it is valid."""
+        if not isinstance(tasks, list) or not 1 <= len(tasks) <= MAX_BATCH:
+            return f"Error: tasks must be a list of 1 to {MAX_BATCH} subtasks."
         skills = [s["id"] for s in self.skills]
-        if not isinstance(task, str) or not task.strip():
-            return "Error: give the child a task to do, as text."
-        if kind not in ("worker", "manager") or (kind == "manager" and (name != "main" or len(self.levels()) != 3)):
-            return f"Error: kind must be one of the kinds listed for delegate here, not {kind!r}."
-        if size not in ("small", "normal"):
-            return f"Error: size must be small or normal, not {size!r}."
-        if skills and agent not in skills:
-            return f"Error: there is no skill called {agent!r}. Use one of: {', '.join(skills)}."
-        node_id = "sub-" + hashlib.sha1(call["id"].encode()).hexdigest()[:8]
-        if node_id not in self.tree["nodes"]:
+        seen = []
+        for item in tasks:
+            if not isinstance(item, dict):
+                return "Error: each entry of tasks must be an object with id, agent, and task."
+            ident = item.get("id")
+            label = "" if legacy else f"Task {ident!r}: "
+            if not legacy and (not isinstance(ident, str) or not ident.strip() or ident in seen):
+                return f"Error: every task needs its own id; {ident!r} is missing or used twice."
+            task, kind, size, agent = item.get("task"), item.get("kind") or "worker", item.get("size") or "normal", item.get("agent")
+            if not isinstance(task, str) or not task.strip():
+                return f"Error: {label}give the child a task to do, as text."
+            if kind not in ("worker", "manager") or (kind == "manager" and (name != "main" or len(self.levels()) != 3)):
+                return f"Error: {label}kind must be one of the kinds listed for delegate here, not {kind!r}."
+            if size not in ("small", "normal"):
+                return f"Error: {label}size must be small or normal, not {size!r}."
+            if skills and agent not in skills:
+                return f"Error: {label}there is no skill called {agent!r}. Use one of: {', '.join(skills)}."
+            after = item.get("after") or []
+            if not isinstance(after, list) or any(a not in seen for a in after):
+                return f"Error: {label}after may only name tasks listed before it in this call."
+            seen.append(ident)
+        return None
+
+    async def tool_delegate(self, name, call, tasks=None, agent=None, task=None, kind="worker", size="normal"):
+        if isinstance(tasks, str):  # Some models send the list as JSON text.
+            try:
+                tasks = json.loads(tasks)
+            except ValueError:
+                return "Error: tasks must be a list of subtasks, not text that is not JSON."
+        legacy = tasks is None
+        if legacy:  # The single form, which transcripts saved before batches still contain.
+            tasks = [{"id": None, "agent": agent, "task": task, "kind": kind, "size": size}]
+        problem = self.batch_problem(name, tasks, legacy)
+        if problem:
+            return problem
+        parent = self.tree["nodes"][name]
+        ids = {item["id"]: batch_node_id(call["id"], item["id"]) for item in tasks}
+        new = [item for item in tasks if ids[item["id"]] not in self.tree["nodes"]]
+        if new:
             left = self.requests_left()
+            if left is not None and QUOTA_FOR_A_CHILD <= left < QUOTA_FOR_A_CHILD * len(new):
+                room = left // QUOTA_FOR_A_CHILD  # Some children fit: ask for fewer instead of giving up on the tree.
+                return (f"Error: only about {left} requests are left today, room for about {room} "
+                        f"{'child' if room == 1 else 'children'}, not {len(new)}. Send fewer subtasks in one call.")
             if left is not None and left < QUOTA_FOR_A_CHILD:
                 if name != "main":
-                    return f"Error: only about {left} requests are left today, too few for another child. Report what is not done."
+                    return f"Error: only about {left} requests are left today, too few for {'another child' if len(new) == 1 else 'these children'}. Report what is not done."
                 self.tree["solo"] = True
                 self.update("main", status="working")
                 return (f"Error: only about {left} requests are left today, too few for another child. You now have bash, write_file, and edit_file, "
                         "and can no longer delegate: finish the rest yourself, and verify it by running it.")
-            if len(self.tree["nodes"]) - 1 >= MAX_AGENTS:
+            if len(self.tree["nodes"]) - 1 + len(new) > MAX_AGENTS:
                 return (f"Error: this run has reached its limit of {MAX_AGENTS} agents. Give the remaining work to the agents you have, "
                         "or report it as not done.")
-            small = size == "small" and kind == "worker"
-            self.add_node(node_id, name, kind, len(self.levels()) - 1 if small else parent["level"] + 1, task, agent)
-            self.store.event(self.o.id, "subagent", {"agent": node_id, "skill": agent, "task": clip(task, EVENT_CHARS), "status": "started"})
+            for item in new:
+                kind_, small = item.get("kind") or "worker", (item.get("size") or "normal") == "small"
+                node_id = ids[item["id"]]
+                self.add_node(node_id, name, kind_, len(self.levels()) - 1 if small and kind_ == "worker" else parent["level"] + 1, item["task"], item.get("agent"))
+                if not legacy:
+                    self.update(node_id, batch=call["id"], after=[ids[a] for a in item.get("after") or []])
+                self.store.event(self.o.id, "subagent", {"agent": node_id, "skill": item.get("agent"), "task": clip(item["task"], EVENT_CHARS), "status": "started"})
             self.o.save()
-        return self.reported(node_id, await self.run_child(node_id))
+        reports = await self.run_batch([(item, ids[item["id"]]) for item in tasks], ids)
+        return "\n\n".join(reports[node_id] for node_id in (ids[item["id"]] for item in tasks))
+
+    async def run_batch(self, order, ids):
+        """Run a batch's children: each as soon as the tasks it comes after have reported, the rest at the same time.
+        A child whose dependency failed or was skipped is skipped. Each child's report as its parent sees it, by node."""
+        reports, running, pending = {}, {}, list(order)
+
+        def settled(node_id):
+            return node_id in reports or self.tree["nodes"][node_id]["status"] in ("failed", "skipped")
+
+        try:
+            while pending or running:
+                for item, node_id in list(pending):
+                    node = self.tree["nodes"][node_id]
+                    deps = [ids[a] for a in item.get("after") or []]
+                    broken = next((d for d in deps if settled(d) and self.tree["nodes"][d]["status"] in ("failed", "skipped")), None)
+                    if node["status"] in ("failed", "skipped") or broken:
+                        if node["status"] != "failed":
+                            reason = node.get("reason") or f"it comes after {next(a for a in item['after'] if ids[a] == broken)!r}, which did not finish"
+                            self.update(node_id, status="skipped", reason=reason)
+                            reports[node_id] = f"Skipped {item['id']}: {reason}."
+                        else:
+                            reports[node_id] = f"Error: this subtask failed earlier: {node_id}."
+                        pending.remove((item, node_id))
+                    elif all(d in reports for d in deps):
+                        running[node_id] = asyncio.ensure_future(self.run_child(node_id))
+                        pending.remove((item, node_id))
+                if not running:
+                    continue
+                done, _ = await asyncio.wait(running.values(), return_when=asyncio.FIRST_COMPLETED)
+                for node_id, child in list(running.items()):
+                    if child in done:
+                        del running[node_id]
+                        reports[node_id] = self.reported(node_id, child.result())
+        except BaseException:
+            # An approval or a stop in one child pauses them all; their transcripts resume later.
+            for child in running.values():
+                child.cancel()
+            await asyncio.gather(*running.values(), return_exceptions=True)
+            raise
+        return reports

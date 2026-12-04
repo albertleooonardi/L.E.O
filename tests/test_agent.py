@@ -330,6 +330,7 @@ async def test_long_transcripts_are_compacted(store):
     assert result['status'] == 'completed', result['error']
     assert any(e['kind'] == 'compacted' for e in store.get_events(run['id']))
     assert any('Summary of your earlier steps' in m['content'] for b in steps for m in b['messages'] if m['role'] == 'user')
+    assert any(c['stage'] == 'agent:compact:main:1' for c in store.call_rows(run['id'])), 'a summary call names the agent it was for'
 
 
 async def test_agent_run_without_sandbox_fails_clearly(store):

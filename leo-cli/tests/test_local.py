@@ -10,7 +10,7 @@ import pytest
 from backend.sandbox import SandboxError
 from leo_cli.policy import Policy, risky
 from leo_cli.skills import Skills
-from leo_cli.workspace import LocalWorkspace
+from leo_cli.workspace import LocalWorkspace, scrubbed_environment
 
 
 @pytest.fixture
@@ -177,3 +177,31 @@ async def test_cancelling_a_command_stops_it_and_what_it_started(project):
     await asyncio.gather(task, return_exceptions=True)
     await asyncio.sleep(1.2)
     assert not (project / 'finished').exists() and not (project / 'child-finished').exists()
+
+
+def test_secrets_stay_out_of_commands():
+    env = {'PATH': '/bin', 'HOME': '/h', 'OPENROUTER_API_KEY': 'k', 'GITHUB_TOKEN': 't', 'LEO_CLI_KEYRING': 'file',
+           'SSH_AUTH_SOCK': '/s', 'TERM_SESSION_ID': 'x', 'LC_ALL': 'C', 'NVM_DIR': '/n', 'DATABASE_URL': 'pg://', 'EDITOR': 'vim'}
+    kept = scrubbed_environment(env, allow=['SSH_AUTH_SOCK'])
+    assert set(kept) == {'PATH', 'HOME', 'SSH_AUTH_SOCK', 'LC_ALL', 'NVM_DIR', 'DATABASE_URL', 'EDITOR'}
+
+
+def test_a_git_identity_is_not_a_secret():
+    env = {'GIT_AUTHOR_NAME': 'A', 'GIT_AUTHOR_EMAIL': 'a@x', 'GIT_COMMITTER_NAME': 'A', 'GIT_COMMITTER_EMAIL': 'a@x', 'GIT_ASKPASS_TOKEN': 't'}
+    assert set(scrubbed_environment(env)) == {'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'}
+
+
+async def test_a_command_cannot_print_a_key(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'sk-secret')
+    workspace = LocalWorkspace(tmp_path)
+    result = await workspace.exec('s', 'echo "[$OPENROUTER_API_KEY]"')
+    assert '[sk-secret]' not in result['output'] and '[]' in result['output']
+
+
+async def test_a_project_can_keep_a_variable(tmp_path, monkeypatch):
+    monkeypatch.setenv('SERVICE_TOKEN', 'kept')
+    (tmp_path / '.leo-cli').mkdir()
+    (tmp_path / '.leo-cli' / 'settings.json').write_text('{"env": {"allow": ["SERVICE_TOKEN"]}}')
+    workspace = LocalWorkspace(tmp_path, Policy(tmp_path))
+    result = await workspace.exec('s', 'echo "[$SERVICE_TOKEN]"')
+    assert '[kept]' in result['output']

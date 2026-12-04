@@ -32,8 +32,9 @@ class Team:
     """Answers each request by its task: a script is a list of turns. A string is a final message; a list of
     (tool, arguments) is a turn of tool calls. When a script runs out, the agent reports `finished`."""
 
-    def __init__(self, scripts, fail_models=(), fail_tasks=(), hook=None, plain_ids=False, fail_status=500, limited=(), fail_once=()):
+    def __init__(self, scripts, fail_models=(), fail_tasks=(), hook=None, plain_ids=False, fail_status=500, limited=(), fail_once=(), fail_when=None):
         self.scripts, self.hook, self.limited = {key: list(steps) for key, steps in scripts.items()}, hook, set(limited)
+        self.fail_when = fail_when  # A function of the recorded call: True makes this one request fail.
         self.plain_ids, self.fail_status = plain_ids, fail_status  # plain_ids: every turn's first call is call_0, as without provider IDs.
         self.fail_models, self.fail_tasks, self.calls, self.ids = fail_models, fail_tasks, [], itertools.count(1)
         self.children, self.fail_once = {}, set(fail_once)  # fail_once: models that fail their first call only.
@@ -56,7 +57,7 @@ class Team:
         if model in self.fail_once:
             self.fail_once.discard(model)
             return httpx.Response(500, text='briefly broken')
-        if model in self.fail_models:
+        if model in self.fail_models or (self.fail_when and self.fail_when(self.calls[-1])):
             return httpx.Response(self.fail_status, text='this model is broken')
         if any(key in task for key in self.fail_tasks):
             return httpx.Response(400, text='no access')
@@ -67,7 +68,10 @@ class Team:
         calls = []
         for index, (name, arguments) in enumerate(step):
             ident = f'call_{index}' if self.plain_ids else f'call-{next(self.ids)}'
-            if name == 'delegate' and isinstance(arguments['task'], str):
+            if name == 'delegate' and isinstance(arguments.get('tasks'), list):
+                for item in arguments['tasks']:
+                    self.children[item['task']] = f"{ident}:{item['id']}"
+            elif name == 'delegate' and isinstance(arguments.get('task'), str):
                 self.children[arguments['task']] = ident
             calls.append((ident, name, {k: self.resolve(v, body) for k, v in arguments.items()}))
         return reply(calls)
@@ -81,6 +85,11 @@ class Team:
 
 def delegate(task, kind='worker', agent='coding', size='normal'):
     return ('delegate', {'agent': agent, 'task': task, 'kind': kind, 'size': size})
+
+
+def batch(*tasks):
+    """tasks: (id, task, after) with after a list of ids; kind worker, agent coding."""
+    return ('delegate', {'tasks': [{'id': i, 'agent': 'coding', 'task': t, **({'after': a} if a else {})} for i, t, a in tasks]})
 
 
 def write(path):
@@ -174,7 +183,7 @@ async def test_parents_cannot_work_and_workers_cannot_delegate(members, project)
 
 def kinds_offered(call):
     delegating = next(t for t in call['body']['tools'] if t['function']['name'] == 'delegate')
-    return delegating['function']['parameters']['properties']['kind']['enum']
+    return delegating['function']['parameters']['properties']['tasks']['items']['properties']['kind']['enum']
 
 
 async def test_manager_kind_is_only_offered_on_three_levels(members, project, tmp_path):
@@ -338,7 +347,9 @@ async def test_a_third_reject_fails_and_reaches_the_answer(members, project):
     _, session = await run(members(), project, team)
     assert by_task(session, 'child work')['status'] == 'failed' and 'no attempts' in results(team)[-1]
     assert len(team.models_of('child work')) == 3
-    assert session.run['output'] == 'All done!\n\n**Not finished:**\n- child work (failed)'
+    # The third try runs on the root's own (only) strong model, so that last review is by the same model, and says so.
+    assert session.run['output'] == ('All done!\n\n**Not finished:**\n- child work (failed)'
+                                     '\n\n**Reviewed by its own model:**\n- child work (strong-m)')
 
 
 async def test_a_reject_needs_feedback(members, project):
@@ -537,7 +548,7 @@ async def test_a_manager_stopped_by_its_step_limit_hides_nothing(members, projec
 
 
 async def test_the_evidence_cut_keeps_the_latest_commands(members, project):
-    noisy = [[('bash', {'command': f'echo {n} {"x" * 280}'})] for n in range(30)]
+    noisy = [[('bash', {'command': f'echo {n} {"x" * 280}'})] for n in range(20)]  # Under the 25-step stop, over the evidence limit.
     team = Team({'ROOT': [[delegate('child work')], [reject('child work', 'Run the tests')], [accept('child work')], 'Done.'],
                  'child work': [*noisy, 'Wrote it.', [write('a.txt'), ('bash', {'command': 'echo FINAL TEST RUN'})], 'Tests pass.']})
     await run(members(), project, team)
@@ -627,7 +638,7 @@ async def test_an_account_limit_stops_every_model_on_it_at_once(members, project
     sessions, session = await run(account, project, team)
     assert session.run['output'] == 'Answered by the other one.'
     assert sum(c['model'] in free for c in team.calls) == 1, 'one refusal is enough to know'
-    warnings = [e['data']['message'] for e in sessions.store.events_of(session.run_id, 'warning')]
+    warnings = [e['data']['message'] for e in sessions.store.events_of(session.run_id, 'warning') if 'limit' in e['data']['message']]
     assert len(warnings) == 1 and '3 other models' in warnings[0] and '60 minutes' in warnings[0]
     before = len(team.calls)
     await sessions.send(session, 'ROOT again')
@@ -706,3 +717,139 @@ async def test_quota_running_out_mid_tree_stops_new_children(members, project):
     _, session = await run(account, project, team)
     refused = [r for r in results(team) if r.startswith('Error') and 'requests' in r]
     assert refused and 'second part' not in [n['task'] for n in nodes(session).values()] and (project / 'b.txt').exists()
+
+
+# -- batch delegation -------------------------------------------------------------------------------------------------
+
+async def test_a_batch_runs_independent_children_at_once(members, project):
+    # A real command gives the event loop a wait, as a real model call would; the mock models answer at once.
+    team = Team({'ROOT': [[batch(('a', 'WORK-A', None), ('b', 'WORK-B', None))], 'done'],
+                 'WORK-A': [[('bash', {'command': 'sleep 0.3'})], 'done A'], 'WORK-B': [[('bash', {'command': 'sleep 0.3'})], 'done B']})
+    _, session = await run(members(), project, team)
+    order = [c['task'] for c in team.calls]
+    first_b = next(i for i, t in enumerate(order) if 'WORK-B' in t)
+    last_a = max(i for i, t in enumerate(order) if 'WORK-A' in t)
+    assert first_b < last_a, 'B started before A finished'
+    assert {by_task(session, 'WORK-A')['status'], by_task(session, 'WORK-B')['status']} <= {'in_review', 'accepted', 'not_reviewed'}
+
+
+async def test_after_waits_for_the_named_task(members, project):
+    team = Team({'ROOT': [[batch(('a', 'WORK-A', None), ('c', 'WORK-C', ['a']))], 'done'],
+                 'WORK-A': [[write('a.txt')], 'done A'], 'WORK-C': ['done C']})
+    await run(members(), project, team)
+    order = [c['task'] for c in team.calls]
+    assert min(i for i, t in enumerate(order) if 'WORK-C' in t) > max(i for i, t in enumerate(order) if 'WORK-A' in t)
+
+
+async def test_a_failed_dependency_skips_its_dependents(members, project):
+    team = Team({'ROOT': [[batch(('a', 'WORK-A', None), ('c', 'WORK-C', ['a']))], 'done']}, fail_tasks=('WORK-A',))
+    _, session = await run(members(), project, team)
+    assert by_task(session, 'WORK-C')['status'] == 'skipped' and not team.models_of('WORK-C')
+    not_finished = session.run['output'].split('**Not finished:**')[1]
+    assert 'WORK-A' in not_finished and 'WORK-C' in not_finished, 'a skipped piece is not done either'
+
+
+@pytest.mark.parametrize('tasks', [
+    [('a', 'WORK-A', None), ('a', 'WORK-B', None)],              # duplicate id
+    [('a', 'WORK-A', ['b']), ('b', 'WORK-B', None)],             # after names a later id
+    [(f't{i}', f'WORK-{i}', None) for i in range(7)],             # more than 6
+    [],                                                           # none
+    [('a', 'WORK-A', ['nobody'])],                                # after names no task
+])
+async def test_a_bad_batch_starts_nothing(members, project, tasks):
+    team = Team({'ROOT': [[batch(*tasks)], 'gave up']})
+    _, session = await run(members(), project, team)
+    assert list(nodes(session)) == ['main']
+    assert 'Error' in next(m['content'] for m in team.calls[-1]['body']['messages'] if m['role'] == 'tool')
+
+
+async def test_a_resumed_batch_does_not_rerun_finished_children(members, project):
+    # WORK-B writes a file and autorun is off, so B pauses for approval after A has reported.
+    team = Team({'ROOT': [[batch(('a', 'WORK-A', None), ('b', 'WORK-B', ['a']))], 'done'],
+                 'WORK-A': ['done A'], 'WORK-B': [[write('b.txt')], 'done B']})
+    sessions, session = await run(members(), project, team, autorun=False)
+    assert session.status == 'waiting'
+    calls_for_a = len(team.models_of('WORK-A'))
+    sessions.answer(session, 'once')
+    await asyncio.wait_for(session.task, 30)
+    assert len(team.models_of('WORK-A')) == calls_for_a and session.status == 'completed'
+
+
+async def test_levels_come_from_enabled_models_even_when_one_is_cooling_down(members, project):
+    account = members()
+    store = account.store()
+    light = next(c for c in store.list_connections(account.user_id) if c['model'] == 'light-m')
+    store.cooldown(light['id'], 600)
+    team = Team({'ROOT': ['nothing to do']})
+    _, session = await run(account, project, team)
+    assert session.run['state']['agent']['tree']['levels'] == ['strong', 'standard', 'light']
+
+
+async def test_a_worker_on_another_levels_model_is_marked(members, project):
+    team = Team({'ROOT': [[delegate('WORK-A', size='small')], 'done'], 'WORK-A': [[('list_files', {})], 'done A']}, fail_models=('light-m',))
+    sessions, session = await run(members(), project, team)
+    node = by_task(session, 'WORK-A')
+    assert node['tier'] == 'light' and node['fell_back_to'] == 'standard' and node['service'] == 'standard-m'
+    warnings = [e['data']['message'] for e in sessions.events(session) if e['kind'] == 'warning']
+    assert sum('is a light worker but is running on a standard model' in w for w in warnings) == 1
+
+
+async def test_a_worker_that_changes_nothing_reports_early(members, project):
+    team = Team({'ROOT': [[delegate('WORK-A')], 'done'], 'WORK-A': [[('bash', {'command': 'echo hi'})]] * 40})
+    _, session = await run(members(), project, team)
+    assert len(team.models_of('WORK-A')) == 25
+    later = [c for c in team.calls if 'WORK-A' in c['task']][15:]
+    assert any('You have run 15 steps without changing a file' in (m.get('content') or '') for c in later for m in c['body']['messages'])
+    assert by_task(session, 'WORK-A')['status'] in ('in_review', 'accepted', 'not_reviewed')
+
+
+async def test_a_review_goes_to_another_model(members, project):
+    # Two strong models and a light one that fails: the worker falls back onto a strong model, the root's own level.
+    team = Team({'ROOT': [[delegate('WORK-A', size='small')], [('review_work', {'agent': Child('WORK-A'), 'verdict': 'accept'})], 'done'],
+                 'WORK-A': ['done A']}, fail_models=('light-m',))
+    await run(members(models=('strong-m', 'strong-n', 'light-m')), project, team)
+    worker_model = team.models_of('WORK-A')[-1]
+    review_call = [c for c in team.calls if 'ROOT' in c['task']][1]
+    assert worker_model.startswith('strong') and review_call['model'] != worker_model
+
+
+async def test_avoiding_the_workers_model_never_drops_the_reviewer_a_level(members, project):
+    # One strong model, which the worker fell back onto: the root reviews on it (marked), not on the light model.
+    # A 400 is not retried, so light-m is not cooled down and stays available to the root.
+    team = Team({'ROOT': [[delegate('WORK-A', size='small')], [accept('WORK-A')], 'done'], 'WORK-A': ['done A']},
+                fail_when=lambda call: call['model'] == 'light-m' and 'WORK-A' in call['task'], fail_status=400)
+    sessions, session = await run(members(models=('strong-m', 'light-m')), project, team)
+    assert set(team.models_of('ROOT')) == {'strong-m'} and not nodes(session)['main'].get('fell_back_to')
+    assert by_task(session, 'WORK-A')['self_reviewed'] is True
+
+
+async def test_a_worker_stopped_for_changing_nothing_really_retries(members, project):
+    team = Team({'ROOT': [[delegate('WORK-A')], [reject('WORK-A', 'Write the file')], [accept('WORK-A')], 'done'],
+                 'WORK-A': [[('bash', {'command': 'echo hi'})]] * 25 + [[write('a.txt')], 'wrote it']})
+    await run(members(), project, team)
+    assert len(team.models_of('WORK-A')) == 27 and (project / 'a.txt').exists(), 'the retry reads the feedback and works'
+
+
+async def test_a_batch_too_big_for_the_quota_asks_for_fewer(members, project):
+    account = members(FREE, shared_host=True)
+    quota(account, used=30)
+    six = [(f't{i}', f'PART-{i}', None) for i in range(6)]
+    team = Team({'ROOT': [[batch(*six)], [batch(*six[:3])], 'Done.']})
+    _, session = await run(account, project, team)
+    assert not session.run['state']['agent']['tree']['solo']
+    assert len(nodes(session)) == 4, 'the smaller batch ran'
+
+
+async def test_tasks_sent_as_a_json_string_still_run(members, project):
+    tasks = json.dumps([{'id': 'a', 'agent': 'coding', 'task': 'WORK-A'}])
+    team = Team({'ROOT': [[('delegate', {'tasks': tasks})], 'done'], 'WORK-A': ['done A']})
+    _, session = await run(members(), project, team)
+    assert team.models_of('WORK-A') and by_task(session, 'WORK-A')
+
+
+async def test_a_self_review_is_marked(members, project):
+    team = Team({'ROOT': [[delegate('WORK-A')], [('review_work', {'agent': Child('WORK-A'), 'verdict': 'accept'})], 'done'],
+                 'WORK-A': ['done A']}, fail_models=('standard-m', 'light-m'))  # only strong-m answers
+    _, session = await run(members(), project, team)
+    assert by_task(session, 'WORK-A')['self_reviewed'] is True
+    assert 'Reviewed by its own model' in session.run['output']

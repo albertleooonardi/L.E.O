@@ -8,6 +8,8 @@ import json
 import re
 from pathlib import Path
 
+from backend.privacy import UNREADABLE, parse
+
 GUARDED = {"write_file", "edit_file", "bash", "install_skill", "git_push"}
 RISKY = [re.compile(p) for p in (
     r"\bsudo\b",
@@ -46,6 +48,22 @@ class Policy:
         self.session_commands, self.session_edits, self.session_tools = [], False, []
         self.external = None  # name -> {server, tool, read_only, allowed} for MCP tools, set by the session's MCP servers.
 
+    @property
+    def privacy(self):
+        """This project's privacy setting, read fresh each time. A settings file that exists but cannot be read counts as
+        private with only local models trusted: a broken file must never quietly mean open."""
+        try:
+            text = self.settings_path.read_text()
+        except FileNotFoundError:
+            return parse(None)
+        except OSError:
+            return dict(UNREADABLE)
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return dict(UNREADABLE)
+        return parse(value.get("privacy")) if isinstance(value, dict) else dict(UNREADABLE)
+
     def load(self):
         try:
             value = json.loads(self.settings_path.read_text())
@@ -57,6 +75,20 @@ class Policy:
         settings = self.load()
         settings["autorun"] = self.autorun
         settings["allow"] = {"commands": self.project_commands, "edits": self.project_edits, "mcp": self.project_tools}
+        self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+        self.settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+
+    @property
+    def env_allow(self):
+        """Environment variables this project lets the agent's commands keep, though named like secrets."""
+        env = self.load().get("env")
+        allow = env.get("allow") if isinstance(env, dict) else None
+        return [str(name) for name in allow] if isinstance(allow, list) else []
+
+    def set_privacy(self, mode, trusted):
+        """Save this project's privacy setting, keeping everything else in its settings file."""
+        settings = self.load()
+        settings["privacy"] = {"mode": mode, "trusted": list(trusted)}
         self.settings_path.parent.mkdir(parents=True, exist_ok=True)
         self.settings_path.write_text(json.dumps(settings, indent=2) + "\n")
 

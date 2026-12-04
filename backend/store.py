@@ -883,6 +883,15 @@ class Store:
         with self.engine.connect() as db:
             return [dict(r) for r in db.execute(query.order_by(calls.c.created_at)).mappings()]
 
+    def calls_of(self, conversation_ids: list[str], user_id: str):
+        """Every model call of these conversations' runs, oldest first: which service and model saw each step."""
+        if not conversation_ids:
+            return []
+        query = (select(calls).join(runs, runs.c.id == calls.c.run_id)
+                 .where(runs.c.conversation_id.in_(list(conversation_ids)), runs.c.user_id == user_id).order_by(calls.c.created_at))
+        with self.engine.connect() as db:
+            return [dict(r) for r in db.execute(query).mappings()]
+
     def usage_report(self, conversation_id: str | None = None, recent: int = 60, user_id: str | None = None):
         """Per-model and per-conversation usage from the call ledger, plus each conversation's latest context size.
 

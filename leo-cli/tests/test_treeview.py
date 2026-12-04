@@ -99,9 +99,10 @@ def test_usage_adds_up_from_the_ledger():
     def row(stage, status='completed', tokens=(100, 10), cost=0.5):
         return {'stage': stage, 'status': status, 'input_tokens': tokens[0], 'output_tokens': tokens[1], 'cost': cost}
 
-    usage = treeview.agent_usage([row('agent:main:1'), row('agent:main:2'), row('agent:sub-1:1'), row('agent:compact:1'), row('agent:sub-1:2', 'failed')])
+    usage = treeview.agent_usage([row('agent:main:1'), row('agent:main:2'), row('agent:sub-1:1'), row('agent:compact:1'), row('agent:sub-1:2', 'failed'),
+                                  row('agent:compact:sub-1:2')])
     assert usage['main'] == {'calls': 2, 'input_tokens': 200, 'output_tokens': 20, 'cost': 1.0}
-    assert usage['sub-1']['calls'] == 1 and usage['compact']['calls'] == 1, 'a failed call is not counted'
+    assert usage['sub-1']['calls'] == 1 and usage['compact']['calls'] == 2, 'a failed call is not counted; summaries count apart from agents'
 
 
 def test_the_full_view_shows_every_agent_with_its_usage():
@@ -189,3 +190,38 @@ def test_the_totals_line_counts_agents_and_what_they_used():
 def test_a_root_alone_has_one_live_line():
     assert len(lines(treeview.live(tree(), {}, 100, 60, G, 0))) == 1
     assert treeview.live({}, {}, 100, 60, G, 0) == []
+
+
+def test_markers_show_fallback_self_review_and_skips():
+    nodes = tree({**node('a', status='working'), 'fell_back_to': 'standard'},
+                 {**node('b', status='accepted'), 'self_reviewed': True},
+                 {**node('c', status='skipped'), 'after': ['a']})
+    for g in (G, glyphs(unicode=False)):
+        console = theme.apply(Console(record=True, width=120, color_system=None))
+        console.print(treeview.full(nodes, {}, g))
+        out = console.export_text()
+        assert 'on standard' in out and 'self-reviewed' in out and 'skipped' in out and 'after a' in out
+    live = '\n'.join(lines(treeview.live(nodes, {}, 100, 60, G, 0)))
+    assert 'on standard' in live and 'skipped' in live
+
+
+def test_rows_name_the_service():
+    nodes = tree({**node('a', model='openrouter/x/yonder:free'), 'service': 'OpenRouter'})
+    assert 'OpenRouter · yonder' in full_text(nodes)
+
+
+def test_the_calls_view_names_agent_service_and_status():
+    from leo_cli.panels import calls_view
+
+    def row(at, stage, provider, model, status='completed'):
+        return {'created_at': at, 'stage': stage, 'provider': provider, 'model': model, 'status': status, 'input_tokens': 1200, 'output_tokens': 210}
+
+    rows = [row(0, 'agent:main:1', 'OpenRouter · NVIDIA: Nemotron 3 Ultra (free)', 'openrouter/nvidia/nemotron-3-ultra:free'),
+            row(1, 'agent:sub-2c3f1949:1', 'OpenRouter · LiquidAI: LFM3', 'openrouter/liquid/lfm-3-1.7b:free', 'failed'),
+            row(2, 'agent:compact:sub-2c3f1949:1', 'ChatGPT (Codex) · gpt-6-astra', 'gpt-6-astra')]
+    console = theme.apply(Console(record=True, width=140, color_system=None))
+    console.print(calls_view(rows, G))
+    out = console.export_text()
+    assert 'root' in out and 'sub-2c3f1949' in out and 'failed' in out
+    assert 'compaction' in out and '(for sub-2c3f1949)' in out and 'ChatGPT (Codex)' in out and 'OpenRouter' in out
+    assert '1.2K' in out, 'tokens are shown short, as /usage shows them'
