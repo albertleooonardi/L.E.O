@@ -176,7 +176,10 @@ class Orchestrator:
         if ordered and (role in ("reviewer", "planner", "agent") or tier):
             score, source = scores[ordered[0]["id"]]
             reason += f"; {tier_for(score)} tier (score {score}, {source})"
-        if pin and any(p["id"] == pin for p in ordered):
+        pinned = next((p for p in ordered if p["id"] == pin), None) if pin else None
+        if pinned and avoid and pinned["model"] in avoid:
+            reason += "; a second opinion, not the model that did the work"  # Independence beats keeping the agent's model.
+        elif pinned:
             ordered = sorted(ordered, key=lambda p: p["id"] != pin)  # Last, so no other ordering can override it.
             reason = "kept for this agent"
         return ordered, reason
@@ -413,7 +416,7 @@ class Orchestrator:
                 if cached_tokens:
                     self.state["cached_tokens"] = self.state.get("cached_tokens", 0) + cached_tokens
                 result = ({"text": text, "tool_calls": tool_calls, "model": provider["model"], "provider_id": provider["id"],
-                           "cached_tokens": cached_tokens, "failed": failed} if tools else text)
+                           "cached_tokens": cached_tokens, "failed": failed, "second_opinion": bool(avoid)} if tools else text)
                 self.state["completed"][stage] = result
                 self.save(usage=self.usage(), **({"output": text} if visible else {}))
                 return result
