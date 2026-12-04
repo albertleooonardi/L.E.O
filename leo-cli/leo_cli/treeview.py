@@ -371,6 +371,8 @@ def alone_note(run):
     tree = (((run or {}).get("state") or {}).get("agent") or {}).get("tree") or {}
     if len(tree.get("levels") or []) == 1:
         return "Only one model strength is usable, so the root works alone. Other strengths in /models would let it split work."
+    if tree.get("shape") == "flat":
+        return "This task uses one agent, so the root worked alone."
     if tree.get("solo"):
         return "Too few requests are left today for a tree, so the root worked alone."
     if run and run.get("status") == "completed":

@@ -3,7 +3,8 @@
 The root reads the project, then answers or splits the task; an easy task goes to one small worker on the cheapest level.
 Only the bottom level of a branch edits files and runs commands; parents read, split, and review. Each level uses one
 strength of model (strong, standard, light), so a tree has at most 3 levels, and the root decides for each subtask whether
-it splits again. A root works alone only with one strength of model, or when too few requests are left for a tree.
+it splits again. A root works alone (no planning, no review) with one strength of model, when too few requests are left
+for a tree, or when the task does not split into independent parts (choose_shape; the agent_shape setting can force it).
 
 A parent reviews what its children did, on evidence the engine collects itself: rejected work gets one more try, then
 one try on a stronger model, then the failure goes up, and the final answer lists whatever was not finished. Work that was
@@ -16,6 +17,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 
 from .agent import EVENT_CHARS, SCHEMAS, STRING, SUB_MAX_STEPS, WORKSPACE, AgentRun, clip, schema
 from .context import parse_review
@@ -36,6 +38,19 @@ QUOTA_FOR_A_CHILD = 5
 ROOT_RETRY_SECONDS = 35  # A model that timed out cools down for 30 seconds; try the final message once more after that.
 EVIDENCE_CHARS = 4000
 EVIDENCE_CUT = "… (evidence cut; read the files to check more)"
+# The flat/tree choice (choose_shape). On the agent benchmark one agent won `fix`, `build` and `deck`, and the tree won
+# `long`: a tree pays off only when the task splits into parts that children can do at the same time.
+SMALL_REPO_FILES = 3  # A project this small has nothing to divide.
+SHAPE_FILE_LIMIT = 200  # Files counted to size the project; more than this is big enough.
+NAMED_FILE = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w-]+\.(?:py|pyi|js|mjs|ts|tsx|jsx|html|css|scss|md|json|toml|ya?ml|txt|go|rs|java|kt|rb|php|"
+                        r"c|cc|cpp|h|hpp|cs|swift|sh|sql|vue|svelte))(?![\w-])", re.I)
+LIST_ITEM = re.compile(r"(?m)^\s*(?:[-*\u2022]|\d+[.)])\s+\S")
+KINDS_OF_WORK = {
+    "code": re.compile(r"\b(add|build|create|implement|fix|refactor|migrate|port|rewrite|remove)\b", re.I),
+    "tests": re.compile(r"\b(write|add|create|cover)\b[^.\n]{0,40}?\btests?\b", re.I),
+    "docs": re.compile(r"\b(document|documentation|docs|readme)\b", re.I),
+    "research": re.compile(r"\b(compare|comparison|evaluate|research|investigate|pros and cons|trade-?offs?)\b", re.I),
+}
 PRIVATE = {"files", "commands", "collisions", "reviews", "nudges", "models", "idle_steps", "idle_nudged"}  # A node's working notes, not for the display.
 
 
@@ -43,6 +58,28 @@ def batch_node_id(call_id, task_id):
     """A child's node ID, the same every time the call is run again: the single form by its call, a batch task by call and task."""
     key = call_id if task_id is None else f"{call_id}:{task_id}"
     return "sub-" + hashlib.sha1(key.encode()).hexdigest()[:8]
+
+
+def choose_shape(task, files):
+    """("flat" or "tree", why) for a task in a project of `files` files (None: unknown).
+
+    The task splits when it lists 2 or more items, or asks for 3 or more kinds of work (code, tests, docs, research).
+    Only a task that splits, in a project bigger than SMALL_REPO_FILES, gets a tree; anything else is one agent's work.
+    """
+    items = len(LIST_ITEM.findall(task))
+    kinds = [kind for kind, words in KINDS_OF_WORK.items() if words.search(task)]
+    parts = items if items >= 2 else len(kinds) if len(kinds) >= 3 else 0
+    small = files is not None and files <= SMALL_REPO_FILES
+    if parts and small:
+        return "flat", f"{parts} parts, but a small repo" if files else f"{parts} parts, but an empty workspace"
+    if parts:
+        return "tree", f"{parts} independent parts" + (f" ({', '.join(kinds)})" if items < 2 else "")
+    named = list(dict.fromkeys(NAMED_FILE.findall(task)))
+    if len(named) == 1:
+        return "flat", f"names one file ({named[0]})"
+    if small:
+        return "flat", "small repo" if files else "empty workspace"
+    return "flat", "one piece of work"
 
 
 class TreeRun(AgentRun):
@@ -103,6 +140,18 @@ class TreeRun(AgentRun):
                     f"Check that nothing else was planned.\n\n{record}")
         raise ValueError(f"No model could finish this ({reason}). What exists so far:\n{record}")
 
+    async def shape(self):
+        """flat or tree for this run, and why: the agent_shape setting, or on auto, choose_shape on the task and project."""
+        chosen = self.prefs.get("agent_shape", "auto")
+        if chosen != "auto":
+            return chosen, "set in Settings"
+        try:
+            entries = await self.sandbox.list_files(self.ws, ".", 4, SHAPE_FILE_LIMIT)
+            files = sum(1 for entry in entries if entry["type"] == "file")
+        except Exception:  # The size is only a hint: an unreadable project counts as unknown.
+            files = None
+        return choose_shape(self.o.run["prompt"], files)
+
     def works(self, node_id):
         """Whether this node has the tools that change things: a worker, or a root with nobody below it."""
         node = self.tree["nodes"][node_id]
@@ -117,8 +166,13 @@ class TreeRun(AgentRun):
             if (getattr(self.sandbox, "privacy", None) or {}).get("unreadable"):
                 self.store.event(self.o.id, "warning", {"message": "This project's .leo-cli/settings.json could not be read, so it counts as private: "
                                                                    "only local models may see the work until the file is fixed."})
+            if len(levels) > 1:
+                shape, reason = await self.shape()
+                self.tree["shape"] = shape
+                self.store.event(self.o.id, "shape", {"shape": shape, "reason": reason})
+                self.tree["solo"] = shape == "flat"  # One agent: the root does the work itself, with no planning or review.
             left = self.requests_left()
-            if len(levels) > 1 and left is not None and left < QUOTA_FOR_A_TREE:
+            if len(levels) > 1 and not self.tree["solo"] and left is not None and left < QUOTA_FOR_A_TREE:
                 self.tree["solo"] = True
                 self.store.event(self.o.id, "warning", {"message": f"About {left} requests are left today on these models, too few for a tree, so the root works alone."})
         self.update("main", status="working" if self.works("main") else "planning")

@@ -84,6 +84,8 @@ class Preferences(StrictModel):
     agent_max_cost: float = Field(default=1.0, gt=0, le=1000, allow_inf_nan=False)
     agent_max_run_seconds: int = Field(default=7200, ge=300, le=86400)
     agent_parallel: int = Field(default=3, ge=1, le=8)
+    # L.E.O.C.O.D.E's agents: one agent or a tree. auto picks the tree only for a task that splits (backend/tree.py, choose_shape).
+    agent_shape: Literal["auto", "tree", "flat"] = "auto"
     agent_command_timeout: int = Field(default=300, ge=10, le=3600)
     system_prompt: str = Field(default="You are L.E.O., a helpful assistant. Answer accurately and concisely. State uncertainty. For code, provide complete usable examples and explain assumptions.", max_length=4000)
 
