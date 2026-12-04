@@ -210,7 +210,8 @@ class AgentRun:
             self.after_step(name, result)
 
     def keep_model(self, name, result):
-        """An agent keeps the model that answered its last step. It moves only when that model fails and another answers."""
+        """An agent keeps the model that answered its last step. It moves only when that model fails, or is no longer eligible
+        (a cooldown from another agent's failure, an account limit), and another answers."""
         models = self.state["models"]
         before = models.get(name)
         if result.get("provider_id") in (None, before):
@@ -218,7 +219,9 @@ class AgentRun:
         if before and not self.as_good(result["provider_id"], before):
             return  # A cheaper or weaker stand-in covers this step only; the agent goes back once its own model can answer.
         if before:
-            self.store.event(self.o.id, "warning", {"message": f"{name}: moved from {self.model_name(before)} to {result['model']} after a failed call."})
+            old = self.model_name(before)
+            why = "after a failed call" if before in result.get("failed", [before]) else f"because {old} is not available right now"
+            self.store.event(self.o.id, "warning", {"message": f"{name}: moved from {old} to {result['model']} {why}."})
         models[name] = result["provider_id"]
         self.o.save()
 
