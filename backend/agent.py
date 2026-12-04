@@ -24,6 +24,9 @@ from .schemas import GIT_REF
 TOOL_OUTPUT_CHARS = 12000
 READ_LINES = 400
 SUB_MAX_STEPS = 40
+# Requests an agent's task counts as still needing, for quota steering: its whole step budget (80 by default) would call
+# a 50-a-day free account too small from the first step.
+TASK_REQUESTS = 10
 COMPACT_AT = 0.6  # Share of the context allowance at which older steps are summarized.
 EVENT_CHARS = 1500
 
@@ -196,7 +199,7 @@ class AgentRun:
             try:
                 await self.compact(name, t, tools)  # A summary is a model call too: it gets the same answers below.
                 result = await self.o.call(stage, role, None, messages=t, tools=tools, skill=skill, difficulty=difficulty, stream=name == "main",
-                                           **self.call_options(name))
+                                           need=min(limit - steps, TASK_REQUESTS), **self.call_options(name))
             except BudgetExceeded as exc:
                 extensions = self.o.state.get("budget_extensions", 0)
                 if "price" in str(exc) or not self.approval(f"budget:{extensions}", "budget", f"{exc}. Give the agent another allowance of the same size?",
@@ -226,11 +229,13 @@ class AgentRun:
         before = models.get(name)
         if result.get("provider_id") in (None, before) or result.get("second_opinion"):
             return  # A review sent to another model for a second opinion does not move the agent.
-        if before and not self.as_good(result["provider_id"], before):
+        if before and not result.get("quota_move") and not self.as_good(result["provider_id"], before):
             return  # A cheaper or weaker stand-in covers this step only; the agent goes back once its own model can answer.
         if before:
             old = self.model_name(before)
-            why = "after a failed call" if before in result.get("failed", [before]) else f"because {old} is not available right now"
+            why = ("after a failed call" if before in result.get("failed", [before])
+                   else f"because {result['quota_move']}, fewer than this task may need" if result.get("quota_move")
+                   else f"because {old} is not available right now")
             self.store.event(self.o.id, "warning", {"message": f"{name}: moved from {old} to {result['model']} {why}."})
         models[name] = result["provider_id"]
         self.o.save()

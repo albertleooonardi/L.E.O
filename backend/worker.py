@@ -14,11 +14,14 @@ from .store import Store
 logger = logging.getLogger("leo.worker")
 
 
-async def process_one(store, owner, transport=None, sandbox=None, run_id=None):
+async def process_one(store, owner, transport=None, sandbox=None, run_id=None, codex_quota=None):
     run = store.claim(owner, run_id=run_id)
     if not run:
         return False
     user_id = run.get("user_id")
+    if codex_quota is not None:
+        run["state"]["codex_quota"] = codex_quota
+        store.checkpoint(run["id"], owner, user_id, state=run["state"])
     engine = Orchestrator(store, run, owner, transport, sandbox)
     task = asyncio.create_task(engine.execute())
     try:

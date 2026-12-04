@@ -499,3 +499,44 @@ async def test_a_weaker_fallback_does_not_replace_the_agents_model(store, monkey
     assert result['status'] == 'completed'
     assert hosts == ['local.test', 'local.test', 'b.test', 'local.test', 'local.test']  # The weaker model only covered one step.
     assert result['state']['agent']['models']['main'] == strong['id']
+
+
+async def test_a_pinned_agent_moves_once_when_its_quota_nears_zero(store):
+    # Two models as strong; 13 requests a day on a's account: an agent's task counts as needing 10 more, so it moves after the 4th step, once.
+    store.save_connection(Connection(name='A', base_url='http://a.test/v1', model='a-model:free', free=True, local=True, tier='strong', priority=1).model_dump(),
+                          user_id=store.user_id)
+    store.save_connection(Connection(name='B', base_url='http://b.test/v1', model='b-model', free=True, local=True, tier='strong', priority=50).model_dump(),
+                          user_id=store.user_id)
+    store.note_quota('a.test:free', 13, 0)
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.url.host)
+        if len(results(json.loads(request.content))) < 6:
+            return tool_reply([(f'w{len(hosts)}', 'write_file', {'path': f'f{len(hosts)}.py', 'content': '1'})])
+        return tool_reply(text='Done')
+
+    run, result = await run_agent(store, FakeSandbox(), handler)
+    assert result['status'] == 'completed'
+    assert hosts == ['a.test'] * 4 + ['b.test'] * 3
+    messages = [json.loads(e['data'])['message'] if isinstance(e['data'], str) else e['data']['message'] for e in store.events_of(run['id'], 'warning')]
+    moves = [m for m in messages if 'moved from' in m]
+    assert moves == ['main: moved from a-model:free to b-model because a-model:free has about 9 requests left today, fewer than this task may need.']
+
+
+async def test_no_move_when_the_limit_is_unknown(store):
+    store.save_connection(Connection(name='A', base_url='http://a.test/v1', model='a-model:free', free=True, local=True, priority=1).model_dump(),
+                          user_id=store.user_id)
+    store.save_connection(Connection(name='B', base_url='http://b.test/v1', model='b-model', free=True, local=True, priority=50).model_dump(),
+                          user_id=store.user_id)
+    store.note_quota('a.test:free', None, 0)
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.url.host)
+        if len(results(json.loads(request.content))) < 6:
+            return tool_reply([(f'w{len(hosts)}', 'write_file', {'path': f'f{len(hosts)}.py', 'content': '1'})])
+        return tool_reply(text='Done')
+
+    run, result = await run_agent(store, FakeSandbox(), handler)
+    assert result['status'] == 'completed' and set(hosts) == {'a.test'}
