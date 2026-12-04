@@ -170,6 +170,7 @@ def rank(connections, skill, difficulty, prefs, pinned=None):
         return (
             c["id"] != pinned if pinned else False,
             not enough,  # Never hand a task to a model too light for it while a capable one is available.
+            0 if enough else need - tier,  # When none is strong enough, the strongest first: a skill does not make up a tier.
             not has, not generalist and not has,
             round(call_cost(c), 6) if auto else 0,
             bool(c.get("reasoning")) and need == 0,  # Among fitting models, avoid hidden reasoning tokens on light work.
