@@ -128,7 +128,9 @@ def test_public_addresses_refuses_non_public_ip_literals(literal):
 def test_public_addresses_accepts_public_ip_literals():
     assert tools.public_addresses('8.8.8.8', resolver_for({})) == ['8.8.8.8']
     assert tools.public_addresses('2606:4700:4700::1111', resolver_for({})) == ['2606:4700:4700::1111']
-    assert tools.public_addresses('::ffff:8.8.8.8', resolver_for({})) == ['::ffff:8.8.8.8']
+    # Python before 3.12.11 prints an IPv4-mapped address as '::ffff:808:808', later ones as '::ffff:8.8.8.8'.
+    assert [ipaddress.ip_address(a) for a in tools.public_addresses('::ffff:8.8.8.8', resolver_for({}))] \
+        == [ipaddress.ip_address('::ffff:8.8.8.8')]
     assert tools.public_addresses('64:ff9b::808:808', resolver_for({})) == ['64:ff9b::808:808']
 
 

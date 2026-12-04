@@ -10,6 +10,7 @@ Connect your accounts, API providers, and local models.
 Let L.E.O. route the work, search the web, browse safely, and track every call.
 
 ![Status: experimental](https://img.shields.io/badge/status-experimental-D99A38)
+[![Check](https://github.com/albertleooonardi/L.E.O/actions/workflows/check.yml/badge.svg)](https://github.com/albertleooonardi/L.E.O/actions/workflows/check.yml)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB)
 ![Astro 7](https://img.shields.io/badge/Astro-7-BC52EE)
 ![Local first](https://img.shields.io/badge/local-first-525252)

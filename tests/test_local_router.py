@@ -99,6 +99,9 @@ async def test_a_router_that_crashes_later_is_started_again(runtime, monkeypatch
             await asyncio.sleep(.05)
         else:
             pytest.fail('the crashed router was not started again')
+        # The new process is recorded before it answers; ensure_router waits on the restart's lock until it is ready.
+        assert await manager.ensure_router('alice', 'a') == url
+        assert manager.processes['alice'] is current
         async with httpx.AsyncClient(trust_env=False) as client:
             assert (await client.get(url + '/api/health')).is_success
         # Stopping on purpose (last account disconnected) is not a crash.
