@@ -9,9 +9,10 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from sqlalchemy import (JSON, Boolean, Column, Float, Integer, MetaData, String, Table, Text, UniqueConstraint,
-                        and_, case, create_engine, delete, event, func, insert, inspect, or_, select, text, update)
-from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
+                        and_, case, create_engine, delete, event, func, insert, inspect, or_, select, update)
+from sqlalchemy.exc import IntegrityError
 
+from . import migrations
 from .config import Config
 from .router import STARTER_SKILLS
 from .scoring import effective_score, tier_for
@@ -129,8 +130,8 @@ class Store:
         # Check whether the skills table already exists before create_all, so we
         # seed starter skills only on brand-new databases (not on every restart).
         seed_skills = not inspect(self.engine).has_table("skills")
-        metadata.create_all(self.engine)
-        self._add_user_id_columns()
+        # Creates what is missing and applies numbered schema steps (backend/migrations.py) under a lock.
+        migrations.upgrade(self.engine, metadata, config.data_dir)
         key = encryption_key or os.getenv("LEO_ENCRYPTION_KEY")  # L.E.O.C.O.D.E passes the key from the OS keychain.
         if not key:
             path = config.data_dir / "secret.key"
@@ -162,37 +163,6 @@ class Store:
                                                          config={k: v for k, v in skill.items() if k != "id"} | {"enabled": True}))
             except IntegrityError:
                 pass
-
-    def _add_user_id_columns(self):
-        """Add user_id (and the session/ownership indexes) to databases created before accounts existed."""
-        for table in ("connections", "conversations", "runs"):
-            self._migrate(lambda: "user_id" in {c["name"] for c in inspect(self.engine).get_columns(table)},
-                          f"ALTER TABLE {table} ADD COLUMN user_id VARCHAR(36)")
-            self._migrate(None, f"CREATE INDEX IF NOT EXISTS ix_{table}_user_id ON {table} (user_id)")
-        with self.engine.begin() as db:
-            # Sessions issued before tokens were stored as SHA-256 digests can never match again.
-            db.execute(delete(user_sessions).where(func.length(user_sessions.c.token_hash) != 64))
-        self._migrate(None, "CREATE UNIQUE INDEX IF NOT EXISTS ix_user_sessions_token_hash ON user_sessions (token_hash)")
-        self._migrate(None, "CREATE INDEX IF NOT EXISTS ix_user_sessions_user_id ON user_sessions (user_id)")
-        for column, kind in (("email", "VARCHAR(255)"), ("display_name", "VARCHAR(120)"), ("avatar_url", "TEXT")):
-            self._migrate(lambda: column in {c["name"] for c in inspect(self.engine).get_columns("users")},
-                          f"ALTER TABLE users ADD COLUMN {column} {kind}")
-        self._migrate(None, "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email ON users (email)")
-
-    def _migrate(self, done, statement):
-        """Apply one schema change unless `done()` says it is already there (None: the statement is idempotent)."""
-        if done and done():
-            return
-        try:
-            with self.engine.begin() as db:
-                db.execute(text(statement))
-        except (OperationalError, ProgrammingError, IntegrityError):
-            # The API and worker can start together; the other process may have applied it first.
-            if done is None:
-                with self.engine.begin() as db:
-                    db.execute(text(statement))  # IF NOT EXISTS is a no-op once the other process has committed.
-            elif not done():
-                raise
 
     # -- preferences ------------------------------------------------------
 
