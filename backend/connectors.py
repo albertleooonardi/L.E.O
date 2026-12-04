@@ -7,7 +7,7 @@ import threading
 import time
 from urllib.parse import urlsplit, urlunsplit
 
-from . import connector_sessions, mcp_auth
+from . import connector_sessions, extras, mcp_auth
 from .mcp_client import MCPClient, MCPError, NeedsAuth, check_url
 
 PERMISSIONS = ("ask", "allow", "deny")
@@ -52,7 +52,8 @@ def address(connector, config):
 def ensure_builtin_browser(store, user_id):
     """The user's built-in Browser connector, created on first use; None when off. Its row holds the redacted address
     (for display), never the secret, and a row saved with a full address by an older version is overwritten here."""
-    url = store.config.browser_url
+    url = store.config.browser_url or (f"http://127.0.0.1:{extras.manager.ports['browser']}/…/mcp"
+                                      if extras.manager and extras.manager.offers("browser") else "")
     if not url:
         return None
     shown = redacted(url)
@@ -81,7 +82,7 @@ def usable_permissions(connector):
 
 def visible(connector, config):
     """Whether the user sees and can use this connector: the built-in browser only while the launcher runs one."""
-    return not is_builtin_browser(connector) or bool(config.browser_url)
+    return not is_builtin_browser(connector) or bool(config.browser_url) or bool(extras.manager and extras.manager.offers("browser"))
 
 
 def default_permission(connector, tool):
@@ -163,6 +164,11 @@ class Connectors:
         """The address to connect to, refusing one that is not allowed. Every call goes through here, pooled or not.
         The one exception is the built-in browser: it connects only to the address the launcher configured (loopback),
         never to a stored URL, so no other connector, whatever its URL or name, can borrow it."""
+        if is_builtin_browser(connector) and extras.manager and extras.manager.offers("browser"):
+            try:
+                self.store.config.browser_url = await extras.manager.ensure("browser")
+            except extras.ExtraError as exc:
+                raise MCPError(str(exc)) from exc
         url = address(connector, self.store.config)
         if not is_builtin_browser(connector):
             await check_url(url, self.allow_private)

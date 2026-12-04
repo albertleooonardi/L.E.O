@@ -50,8 +50,8 @@ use **L.E.O.C.O.D.E** for coding in your terminal. Both share routing, fallback,
 
 > [!NOTE]
 > **Experimental software.** The core paths have live verification, with known routing defects tracked below.
-> Model quality, free-tier availability, and cost savings depend on your providers and workload. Database migrations
-> are not available yet.
+> Model quality, free-tier availability, and cost savings depend on your providers and workload. Database upgrades
+> use versioned migrations; back up your data directory before upgrading.
 
 ## What's inside
 
@@ -77,7 +77,7 @@ cheaper developers edit files and run tests, and each keeps one model for its wh
 <tr>
 <td valign="top">
 
-**Web search, built in.** A pinned SearXNG runs next to the app. Chat searches only when a request needs current
+**Web search, built in.** A pinned SearXNG downloads on first use. Chat searches only when a request needs current
 information, then cites the pages it read. Nothing to configure.
 
 </td>
@@ -383,8 +383,8 @@ browser's libraries on Linux, and WSL2 and Git for Windows on Windows.
 | **L.E.O.** | `~/L.E.O` | A Git clone of this repository |
 | **uv and Node.js 24** | `~/L.E.O/.tools` | Only when your computer has no suitable copy; used by L.E.O. alone |
 | **App, Python environment, model router** | `~/L.E.O/.venv`, `frontend/dist`, `deploy/local-router` | The router (9Router) runs one loopback-only process per user |
-| **Web search** | `deploy/searxng/runtime` | A pinned [SearXNG](https://github.com/searxng/searxng) (AGPL-3.0, downloaded, not part of this repository) on `127.0.0.1:8888`. Off: `LEO_SEARCH=0`; port: `LEO_SEARCH_PORT` |
-| **Agent browser** | `deploy/browser` | Headless Chromium (Playwright MCP, about 100 MB) behind a proxy that opens public addresses only, on ports 8931 and 8932. Never your own Chrome. Off: `LEO_BROWSER=0`; ports: `LEO_BROWSER_PORT`, `LEO_BROWSER_PROXY_PORT` |
+| **Web search** | `deploy/searxng/runtime` | Downloads on first use (or `./install.sh --with-extras`); a pinned [SearXNG](https://github.com/searxng/searxng) (AGPL-3.0) on `127.0.0.1:8888`. Off: `LEO_SEARCH=0`; port: `LEO_SEARCH_PORT` |
+| **Agent browser** | `deploy/browser` | Downloads on first use (or `./install.sh --with-extras`); headless Chromium behind a public-address-only proxy on ports 8931 and 8932. Off: `LEO_BROWSER=0`; ports: `LEO_BROWSER_PORT`, `LEO_BROWSER_PROXY_PORT` |
 | **`leocode`** | `~/.local/bin` | uv's tool folder |
 | **Windows only: `leocode` and `leo-start.cmd`** | `%USERPROFILE%\.local\bin` | When you answer yes; that folder is added to your PATH |
 
@@ -835,7 +835,6 @@ What is still open, found by the audits and the benchmark above:
 
 **Running it**
 
-- [ ] Add database migrations before shared deployments.
 - [ ] Verify WSL2 on a real Windows PC (install, restart, first Ubuntu launch) and the nine sign-in connectors.
 - [ ] Verify the Docker agent browser on Linux Docker Engine.
 

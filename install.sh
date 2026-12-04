@@ -10,7 +10,7 @@
 # - the checkout: cloned into ~/L.E.O (or --dir) when not run from one; an existing clone there is updated.
 # - uv and Node.js 24: downloaded into .tools/ inside the checkout, and checked against their published SHA-256 sums,
 #   only when this computer has no suitable copy. A Node.js or uv you installed yourself is left as it is.
-# - everything ./setup.sh installs: the app, web search, the agent browser, and the leocode command.
+# - everything ./setup.sh installs: the app and leocode. Search and the browser download on first use.
 # - on Linux and WSL, the system libraries the agent browser needs (asks first; needs sudo).
 # Then it offers to start L.E.O. Run it again at any time: it skips what is already there.
 set -euo pipefail
@@ -24,12 +24,13 @@ usage() {
   cat <<EOF
 Install L.E.O. for personal use on macOS, Linux, or Windows (WSL2).
 
-Usage: install.sh [--dir PATH] [--yes] [--start | --no-start] [--detect]
+Usage: install.sh [--dir PATH] [--yes] [--start | --no-start] [--with-extras] [--detect]
 
   --dir PATH   where to put L.E.O. when not run from a checkout (default: ~/L.E.O, or \$LEO_DIR)
   --yes        answer yes to every question (sudo installs, PATH, starting L.E.O.)
   --start      start L.E.O. when the install is done, without asking
   --no-start   do not start it, and do not ask
+  --with-extras  download web search and the agent browser during setup
   --detect     print the detected system and exit
 
 On Windows, run this in PowerShell instead:
@@ -328,6 +329,7 @@ main() {
   START=""
   DIR=""
   local detect_only=""
+  local with_extras=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --dir) [ $# -ge 2 ] || die "--dir needs a path"; DIR="$2"; shift 2 ;;
@@ -335,6 +337,7 @@ main() {
       -y | --yes) ASSUME_YES=1; shift ;;
       --start) START=yes; shift ;;
       --no-start) START=no; shift ;;
+      --with-extras) with_extras=1; shift ;;
       --detect) detect_only=1; shift ;;
       -h | --help) usage; return 0 ;;
       *) die "unknown option $1 (see --help)" ;;
@@ -369,8 +372,8 @@ then run the install again. Your files in Linux are kept."
   trap 'rm -rf "$TMP"' EXIT
 
   ensure_runtimes
-  LEO_INSTALLING=1 "$ROOT/setup.sh"  # So setup.sh does not hand back to this script.
-  ensure_browser_libraries
+  LEO_INSTALLING=1 LEO_EXTRAS="${with_extras:+now}" "$ROOT/setup.sh"  # So setup.sh does not hand back to this script.
+  if [ -n "$with_extras" ]; then ensure_browser_libraries; fi
   ensure_cli_on_path
   print_summary
 

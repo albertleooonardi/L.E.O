@@ -148,6 +148,12 @@ async def fetch_page(url, transport=None, resolver=None, timeout=20):
 
 
 async def web_search(query, search_url, transport=None, limit=5):
+    from . import extras
+    if extras.manager and search_url == extras.manager.planned_search_url:
+        try:
+            search_url = await extras.manager.ensure("search")
+        except extras.ExtraError as exc:
+            raise ToolError(str(exc)) from exc
     """Results from a SearXNG instance's JSON API (enable `json` under search.formats in its settings.yml)."""
     if not search_url:
         raise ToolError("Web search is not set up. Add your SearXNG address in Settings → Web search.")

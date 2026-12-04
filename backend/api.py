@@ -26,6 +26,7 @@ from .config import Config
 from . import connector_sessions, mcp_auth
 from .connector_catalog import CATALOG as CONNECTOR_CATALOG
 from .connectors import Connectors, ensure_builtin_browser, is_builtin_browser, public as public_connector, usable_tools, visible
+from . import extras
 from .mcp_client import MCPClient, MCPError, NeedsAuth, check_url, quiet_http_logs
 from .oauth import OAuth, OAuthError, email_allowed, pkce_pair
 from .ninerouter import ACCOUNTS, KEY_PROVIDERS, MODEL_PROVIDERS, RISK_NOTICE, NineRouter, RouterError, RouterUnavailable, SignIns, serve_callback
@@ -652,7 +653,23 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
     @app.get("/api/settings")
     def read_settings():
         # The stored values, so saving the form never writes the built-in search address; the default is shown alongside.
-        return {**store.preferences(effective=False), "default_search_url": config.default_search_url}
+        return {**store.preferences(effective=False), "default_search_url": config.default_search_url,
+                "extras": extras.manager.status() if extras.manager else {}}
+
+    @app.post("/api/extras/{name}")
+    async def download_extra(name: str, user: CurrentUser = Depends(require_admin)):
+        if not extras.manager or not extras.manager.offers(name):
+            raise HTTPException(404, "This extra is not offered by the personal install")
+        try:
+            url = await extras.manager.ensure(name)
+            if name == "browser":
+                config.browser_url = url
+                browser = ensure_builtin_browser(store, user.owner_id)
+                if browser:
+                    await connectors.refresh_tools(browser)
+        except (extras.ExtraError, MCPError) as exc:
+            raise HTTPException(502, str(exc)) from exc
+        return {"ok": True, "status": extras.manager.status()[name]}
 
     @app.put("/api/settings")
     def write_settings(body: Preferences, user: CurrentUser = Depends(require_admin)):
@@ -1133,7 +1150,7 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         """The user's connectors as they may see them: with the built-in browser when the launcher runs one, its tools
         read on first sight (a browser that is not up yet is listed with the error), and without it when it is off."""
         browser = ensure_builtin_browser(store, uid)
-        if browser and not browser.get("tools"):
+        if browser and not browser.get("tools") and not (extras.manager and extras.manager.offers("browser") and not config.browser_url):
             try:
                 await connectors.refresh_tools(browser)
             except MCPError:

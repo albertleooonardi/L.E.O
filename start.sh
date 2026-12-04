@@ -17,6 +17,9 @@ export LEO_PORT="${LEO_PORT:-8000}"
 LEO_SEARCH_PORT="${LEO_SEARCH_PORT:-8888}"
 LEO_BROWSER_PORT="${LEO_BROWSER_PORT:-8931}"
 LEO_BROWSER_PROXY_PORT="${LEO_BROWSER_PROXY_PORT:-8932}"
+export LEO_SEARCH_PORT LEO_BROWSER_PORT LEO_BROWSER_PROXY_PORT
+export LEO_EXTRAS_DIR="$PWD"
+unset LEO_SEARCH_ON_DEMAND LEO_BROWSER_ON_DEMAND
 for var in LEO_PORT LEO_SEARCH_PORT LEO_BROWSER_PORT LEO_BROWSER_PROXY_PORT; do
   if ! [[ "${!var}" =~ ^[0-9]+$ ]] || [ "${!var}" -lt 1 ] || [ "${!var}" -gt 65535 ]; then
     echo "$var must be a port between 1 and 65535." >&2
@@ -32,10 +35,8 @@ if port_busy "$LEO_PORT"; then
   exit 1
 fi
 
-ran_setup=""
 if ! tools_ready || [ ! -d .venv ] || [ ! -d frontend/node_modules ] || { [ "$LEO_LOCAL_ROUTER" != "0" ] && [ ! -f deploy/local-router/node_modules/9router/app/server.js ]; }; then
   ./setup.sh
-  ran_setup=1  # setup.sh already tried the SearXNG install.
   use_local_tools "$PWD"  # setup.sh may have just downloaded uv and Node.js into .tools/.
 else
   uv sync --frozen
@@ -72,16 +73,13 @@ elif port_busy "$LEO_SEARCH_PORT"; then
   echo "Web search: off (port $LEO_SEARCH_PORT is used by another program; set LEO_SEARCH_PORT)"
 else
   if [ -z "${SEARXNG_DIR:-}" ]; then
-    # Install, or repair a half-finished install, unless setup.sh already tried during this start.
-    if ! searxng_installed && [ -z "$ran_setup" ]; then
-      deploy/searxng/install.sh
-    fi
     if searxng_installed; then SEARXNG_DIR="$SEARXNG_RUNTIME"; bundled=1; else SEARXNG_DIR="$LEO_DATA_DIR/searxng"; fi
   fi
   searxng_secret="${SEARXNG_SECRET:-}"
   if [ -z "$searxng_secret" ]; then searxng_secret="$(random_hex 24)" || searxng_secret=""; fi
   if [ ! -x "$SEARXNG_DIR/venv/bin/python" ]; then
-    echo "Web search: off (SearXNG is not installed; run deploy/searxng/install.sh)"
+    echo "Web search: downloads the first time it is used"
+    export LEO_SEARCH_ON_DEMAND=1
   elif [ -z "$searxng_secret" ]; then
     echo "Web search: off (could not create a secret)"
   else
@@ -107,11 +105,9 @@ elif [ "$(printf '%s\n' "$LEO_PORT" "$LEO_SEARCH_PORT" "$LEO_BROWSER_PORT" "$LEO
 elif ! browser_secret="$(random_hex 32)"; then
   echo "Agent browser: off (could not create a secret)"
 else
-  if ! browser_installed deploy/browser && [ -z "$ran_setup" ]; then
-    deploy/browser/install.sh
-  fi
   if ! browser_installed deploy/browser; then
-    echo "Agent browser: off (it is not installed; run deploy/browser/install.sh)"
+    echo "Agent browser: downloads the first time it is used"
+    export LEO_BROWSER_ON_DEMAND=1
   elif port_busy "$LEO_BROWSER_PORT"; then
     echo "Agent browser: off (port $LEO_BROWSER_PORT is in use; set LEO_BROWSER_PORT / LEO_BROWSER_PROXY_PORT)"
   elif port_busy "$LEO_BROWSER_PROXY_PORT"; then

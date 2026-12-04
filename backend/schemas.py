@@ -94,8 +94,8 @@ class Preferences(StrictModel):
     def without_default_search_url(cls, value):
         """GET /api/settings adds the read-only built-in search address; a page that sends it back (an older cached one)
         is not refused for it, and it is dropped here so it is never saved."""
-        if isinstance(value, dict) and "default_search_url" in value:
-            value = {key: item for key, item in value.items() if key != "default_search_url"}
+        if isinstance(value, dict):
+            value = {key: item for key, item in value.items() if key not in ("default_search_url", "extras")}
         return value
 
     @field_validator("search_url")
