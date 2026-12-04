@@ -8,7 +8,7 @@ type Skill = { id: string; name: string; description: string; keywords: string[]
 type Preset = { id: string; name: string; protocol: string; base_url: string; local?: boolean; free?: boolean; hint: string; skills?: string[]; tier?: string; reasoning?: boolean };
 type Preferences = { generator_id: string | null; planner_id: string | null; reviewer_id: string | null; mode: Mode; routing: string; allow_paid: boolean; max_cost: number; max_calls: number; max_repairs: number; max_tool_calls: number; max_output_tokens: number; context_tokens: number; token_budget: number; timeout_seconds: number; max_run_seconds: number; system_prompt: string; smart_routing?: boolean; web_search?: string; search_url?: string; default_search_url?: string; search_pages?: number; page_photos?: boolean;
   agent_max_steps: number; agent_max_calls: number; agent_token_budget: number; agent_max_cost: number; agent_max_run_seconds: number; agent_parallel: number; agent_command_timeout: number };
-type Usage = { route?: RouteInfo; calls?: number; input_tokens?: number; output_tokens?: number; estimated_cost?: number; estimated?: boolean; uncertain_calls?: number; context_messages_omitted?: number; review_passed?: boolean | null };
+type Usage = { route?: RouteInfo; calls?: number; input_tokens?: number; output_tokens?: number; estimated_cost?: number; estimated?: boolean; uncertain_calls?: number; context_messages_omitted?: number; review_passed?: boolean | null; unreviewed?: boolean };
 type Run = { id: string; conversation_id: string; status: string; phase: string; output: string; error?: string; usage: Usage; mode: Mode; created_at?: number };
 type Conversation = { id: string; title: string; updated_at: number; active_run: string | null; workspace?: boolean };
 type Workspace = { id: string; name: string; source: string; repo_url: string | null; branch: string | null; has_token: boolean; status?: string; error?: string };
@@ -102,7 +102,7 @@ function messageNode(message: Message, pending = false) {
     const page = extractPage(message.content);
     if (page) { const preview = document.createElement('button'); preview.className = 'message-action preview-action'; preview.textContent = 'Open preview'; preview.addEventListener('click', () => canvas.show(page)); actions.prepend(preview); }
     const run = current?.runs.find(r => r.id === message.run_id);
-    if (run) { const label = document.createElement('span'); label.className = 'message-meta'; label.textContent = `${run.usage.route ? routeLabel(run.usage.route) : run.mode} · ${run.usage.calls || 0} calls${run.usage.review_passed === false ? ' · review unresolved' : ''}${run.status === 'failed' ? ' · incomplete run' : ''}`; actions.append(label); }
+    if (run) { const label = document.createElement('span'); label.className = 'message-meta'; label.textContent = `${run.usage.route ? routeLabel(run.usage.route) : run.mode} · ${run.usage.calls || 0} calls${run.usage.unreviewed ? ' · unreviewed' : run.usage.review_passed === false ? ' · review unresolved' : ''}${run.status === 'failed' ? ' · incomplete run' : ''}`; actions.append(label); }
     article.append(actions);
   }
   return article;
@@ -177,7 +177,7 @@ function usageText(usage: Usage) {
 }
 function showRun(run: Run) {
   el('run-panel').hidden = false;
-  el('run-status').textContent = run.error || (run.status === 'completed' ? (run.usage.review_passed === false ? 'Finished · review unresolved' : 'Finished') : run.phase);
+  el('run-status').textContent = run.error || (run.status === 'completed' ? (run.usage.unreviewed ? 'Finished · unreviewed' : run.usage.review_passed === false ? 'Finished · review unresolved' : 'Finished') : run.phase);
   el('run-usage').textContent = usageText(run.usage);
   el('status-dot').dataset.status = run.status;
 }
