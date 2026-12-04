@@ -127,9 +127,10 @@ def art(nodes, usage=None, width=100, **kwargs):
 def test_a_root_alone_is_still_drawn():
     usage = {'main': {'calls': 3, 'input_tokens': 10600, 'output_tokens': 3300, 'cost': 0}}
     out = art(tree(root_status='done'), usage)
-    assert out[0].startswith('+--') and out[-1].startswith('+--') and all(line[0] in '+|' for line in out)
+    assert out[0].startswith('╭─ ◆ ROOT') and out[0].endswith('✔ done ─╮') and out[-1].startswith('╰─') and out[-1].endswith('╯')
+    assert len(out) == treeview.BOX_HEIGHT and len({len(line) for line in out}) == 1, 'a closed box, every row the same width'
     text = '\n'.join(out)
-    assert 'ROOT' in text and 'done' in text and 'the task' in text and 'strong-m' in text and '3 calls' in text and '13.9K' in text and 'free' in text
+    assert 'the task' in text and 'strong-m' in text and '3 calls' in text and '13.9K' in text and 'free' in text
 
 
 def test_children_hang_under_their_parent_with_connectors():
@@ -138,23 +139,21 @@ def test_children_hang_under_their_parent_with_connectors():
     out = art(nodes, width=100)
     text = '\n'.join(out)
     assert all(word in text for word in ('ROOT', 'MANAGER', 'WORKER', 'Auth module', 'Login route', 'Tests', 'Docs', 'accepted', 'working', 'waiting'))
-    assert text.isascii() and all(len(line) <= 100 for line in out)
-    # Row by row: the root is above its children, and the manager above its own.
+    assert all(len(line) <= 100 for line in out)
     row = lambda word: next(i for i, line in enumerate(out) if word in line)  # noqa: E731
     assert row('the task') < row('Auth module') == row('Docs') < row('Login route') == row('Tests')
-    # The manager's connector starts under the middle of its box, and reaches both of its workers.
     column = lambda word: out[row(word)].index(word)  # noqa: E731
     assert column('Login route') < column('Auth module') < column('Tests')
-    bars = [i for i, line in enumerate(out) if set(line.strip()) == {'+', '-'} and line.count('+') >= 3]
-    assert len(bars) == 2, 'a horizontal bar joins each set of siblings'
-    assert out[bars[0] - 1].strip() == '|', 'one line down from the parent'
+    bars = [i for i, line in enumerate(out) if '╭' in line and '┴' in line and '╮' in line and '│' not in line]
+    assert len(bars) == 2, 'a branch joins each set of siblings'
+    assert '┬' in out[bars[0] - 1], 'it leaves from under the parent'
+    assert out[bars[0] + 1].count('▾') == 2 and out[bars[1] + 1].count('▾') == 2, 'an arrow into every child'
 
 
 def test_one_child_is_a_straight_line():
     out = art(tree(node('a', status='working')))
-    assert not any('-' in line and '+' in line and line.strip().count('+') == 1 for line in out)
-    joints = [line for line in out if line.strip() == '|']
-    assert joints and len({line.index('|') for line in joints}) == 1
+    joint = next(i for i, line in enumerate(out) if line.strip() == '│')
+    assert out[joint + 1].strip() == '▾' and out[joint].index('│') == out[joint + 1].index('▾') == out[joint - 1].index('┬')
 
 
 def test_boxes_shrink_to_fit_then_it_gives_up():
@@ -163,17 +162,28 @@ def test_boxes_shrink_to_fit_then_it_gives_up():
     assert len(wide[0]) > len(narrow[0]) and all(len(line) <= 60 for line in narrow)
     assert art(many, width=30) is None, 'three boxes do not fit in 30 columns'
     assert art(tree(), width=30) is not None and art(tree(), width=8) is None
+    for box in treeview.BOX_WIDTHS:  # The smallest box still closes its borders.
+        out = art(tree(node('a', status='retrying', kind='manager')), width=box)
+        assert out and all(len(line) <= box for line in out)
 
 
-def test_the_graph_is_ascii_whatever_the_text():
-    out = art(tree(node('a', task='修复 the “bug” — now', model='vendor/模型:free')))
-    assert '\n'.join(out).isascii() and 'the' in '\n'.join(out)
+def test_the_graph_is_ascii_when_the_terminal_is():
+    out = '\n'.join(art(tree(node('a', task='修复 the “bug” — now', model='vendor/模型:free')), {'a': {'calls': 1, 'input_tokens': 5}}, unicode=False))
+    assert out.isascii() and 'the' in out and '+- * ROOT' in out and '+- o WORKER' in out and 'v' in out
+    unicode = '\n'.join(art(tree(node('a', task='修复 the bug'))))
+    assert '修' not in unicode, 'wide characters would break the columns'
 
 
 def test_retries_and_stops_show_in_the_box():
     retrying = dict(node('a', status='retrying'), attempt=2)
     assert 'try 2/3' in '\n'.join(art(tree(retrying)))
     assert 'stopped' in '\n'.join(art(tree(node('a')), run_status='cancelled'))
+
+
+def test_the_totals_line_counts_agents_and_what_they_used():
+    nodes = tree(node('a', status='accepted'), node('b', status='failed'))
+    usage = {'main': {'calls': 2, 'input_tokens': 1000, 'output_tokens': 500, 'cost': 0}, 'a': {'calls': 1, 'input_tokens': 100, 'output_tokens': 0, 'cost': 0}}
+    assert treeview.totals_line(nodes, usage) == '3 agents · 1 accepted · 1 failed · 3 calls · 1.6K tokens · free'
 
 
 def test_a_root_alone_has_one_live_line():

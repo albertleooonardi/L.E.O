@@ -509,11 +509,40 @@ h1 { font-size: clamp(26px, 2.5vw, 32px); font-weight: 400; letter-spacing: -.65
 .message-content a { color: var(--text); text-decoration: underline; text-decoration-color: var(--subtle); text-underline-offset: 3px; }
 .message-content a:hover { text-decoration-color: var(--text); }
 .inline-code { font-family: var(--mono); font-size: .85em; padding: .1em .38em; border-radius: 5px; background: var(--hover); border: 1px solid var(--border); overflow-wrap: anywhere; }
-.md-table { overflow-x: auto; margin: 0 0 1em; border: 1px solid var(--border); border-radius: 8px; }
-.md-table table { border-collapse: collapse; width: 100%; font-size: 13.5px; line-height: 1.5; }
-.md-table th, .md-table td { padding: 8px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }
-.md-table th { font-weight: 600; background: var(--hover); white-space: nowrap; }
-.md-table tr:last-child td { border-bottom: 0; }
+/* Answers: clear hierarchy, readable tables, quiet citations. */
+.message.assistant .message-content { overflow-wrap: break-word; }
+.message-content h3.md-heading { font-size: 19px; letter-spacing: -.25px; margin-top: 1.6em; }
+.message-content h4.md-heading { font-size: 16.5px; margin-top: 1.5em; }
+.message-content h5.md-heading, .message-content h6.md-heading { font-size: 15px; color: var(--text); margin-top: 1.3em; }
+.message-content > .md-heading:first-child { margin-top: 0; }
+.message-content p > strong:only-child { display: block; font-size: 16.5px; line-height: 1.4; margin-top: .4em; }
+.message-content strong { font-weight: 600; }
+.message-content li { margin: .35em 0; }
+.message-content blockquote { border-left-color: var(--subtle); background: var(--hover); border-radius: 0 8px 8px 0; padding: 8px 14px; }
+.message-content blockquote > :last-child { margin-bottom: 0; }
+
+.md-table { overflow-x: auto; margin: .35em 0 1.2em; border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
+  scrollbar-width: thin; overscroll-behavior-x: contain; }
+.md-table table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 13.5px; line-height: 1.55; }
+.md-table th, .md-table td { padding: 10px 14px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border);
+  overflow-wrap: normal; word-break: normal; hyphens: manual; }
+.md-table td { min-width: 9ch; }
+.md-table td:nth-child(2) { min-width: 22ch; }
+.md-table th { position: sticky; top: 0; font-size: 11.5px; font-weight: 600; letter-spacing: .3px; text-transform: uppercase;
+  color: var(--muted); background: var(--hover); white-space: nowrap; }
+.md-table td:first-child { font-weight: 500; min-width: 11ch; max-width: 22ch; }
+.md-table tbody tr:last-child td { border-bottom: 0; }
+.md-table tbody tr:hover td { background: color-mix(in srgb, var(--hover) 55%, transparent); }
+.md-table td.cite-cell { min-width: 0; width: 1%; white-space: nowrap; }
+.md-table .cell-list { margin: .3em 0 .1em; padding-left: 1.05em; }
+.md-table .cell-list li { margin: .2em 0; padding-left: .1em; }
+.md-table .cell-list:first-child { margin-top: 0; }
+
+.cite-group { display: inline-flex; gap: 3px; margin: 0 1px 0 3px; vertical-align: 1px; }
+.cite { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 5px; border-radius: 99px;
+  font: 500 10.5px/1 'IBM Plex Sans', sans-serif; font-variant-numeric: tabular-nums; color: var(--muted);
+  background: var(--hover); border: 1px solid var(--border); text-decoration: none !important; }
+a.cite:hover { color: var(--accent-text); background: var(--accent); border-color: var(--accent); }
 .code-block { margin: 4px 0 1em; border-radius: 10px; background: var(--sidebar); }
 .code-heading { background: transparent; border-bottom: 1px solid var(--border); padding: 3px 6px 3px 14px; font: 11px var(--mono); }
 .code-copy { font: 11px 'IBM Plex Sans', sans-serif; color: var(--muted); padding: 5px 9px; border-radius: 6px; }
@@ -790,6 +819,7 @@ h1 { font-size: clamp(26px, 2.5vw, 32px); font-weight: 400; letter-spacing: -.65
 .provider-connected::before { content: ''; width: 5px; height: 5px; background: currentColor; border-radius: 50%; }
 .provider-connected[data-active='false'] { color: var(--muted); }
 #panel-models .choose-models { color: var(--text); font-size: 11px; padding: 7px 9px; }
+#panel-models .remove-provider-group { font-size: 11px; padding: 7px 9px; }
 .provider-detail-bar { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; background: var(--bg); border-bottom: 1px solid var(--border); color: var(--muted); }
 .provider-detail-bar small { font-size: 10px; }
 .provider-detail-bar .text-button { font-size: 10px; }

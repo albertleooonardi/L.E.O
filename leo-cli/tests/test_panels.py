@@ -35,6 +35,29 @@ async def test_usage_lists_every_model_and_the_totals(account, project):
     assert 'this folder' in out and 'this device' in out and '~ estimated' not in out
 
 
+async def test_usage_stays_compact_with_many_models(account, project):
+    from leo_cli.panels import TOP
+    from prompt_toolkit.utils import get_cwidth
+    g = glyphs(unicode=True)
+    sessions, session = await finished_session(account, project)
+    store, calls = account.store(), account.store().call_rows(session.run_id)
+    rows = [dict(m, model=f'extra-{n}', provider=f'Prov · Extra {n}', input_tokens=1000 * (n + 1), output_tokens=0, calls=1,
+                 uncertain=n % 2, estimated=False, cost=0, last_used=0) for n, m in enumerate([store.usage_report(user_id=account.user_id, recent=0)['models'][0]] * 20)]
+    real = store.usage_report
+
+    def report(**kwargs):
+        found = real(**kwargs)
+        return dict(found, models=found['models'] + rows)
+    store.usage_report = report
+    for width in (50, 80, 120):
+        out = shown(usage_view(store, account.user_id, session.id, [], g, width=width), width)
+        assert len(out.strip().splitlines()) <= TOP + 8, width
+        assert all(get_cwidth(line) <= width for line in out.splitlines()), width
+        assert '+ 13 more' in out and '/usage all' in out and 'Extra 19' in out, width
+    assert 'test-model' in shown(usage_view(store, account.user_id, g=g, query='all'))
+    assert 'Extra 3' in shown(usage_view(store, account.user_id, g=g, query='extra 3'))
+
+
 async def test_context_shows_what_fills_the_window(account, project):
     g = glyphs(unicode=True)
     empty = shown(context_view(None, account.store(), account.user_id, g=g))
@@ -107,7 +130,7 @@ async def test_usage_starts_with_the_latest_tree(tmp_path, monkeypatch, project)
     await session.task
     await ui.command('/usage')
     out = console.export_text()
-    assert 'child work' in out and out.index('child work') < out.index('Model usage on this device') and 'accepted' in out
+    assert 'child work' in out and out.index('child work') < out.index('models on this device') and 'accepted' in out
     await ui.command('/new')
     await ui.sessions.send(ui.sessions.current, 'plain question')
     await ui.sessions.current.task

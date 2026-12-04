@@ -250,6 +250,46 @@ async def test_models_lists_what_was_synced(account, capsys):
     assert 'Local test' in out and 'yes' in out
 
 
+async def test_models_shows_provider_quotas_once_even_when_models_are_filtered(account, capsys):
+    from backend.providers import quota_group
+    from backend.schemas import Connection, RunInput
+
+    store, uid = account.store(), account.user_id
+    for name, model in (('OpenRouter · Alpha', 'openrouter/alpha:free'),
+                        ('OpenRouter · Beta', 'openrouter/beta:free'),
+                        ('ChatGPT (Codex) · Sol', 'cx/sol')):
+        saved = store.save_connection(Connection(name=name, model=model, free=True,
+                                                base_url='http://leo.test/api/cli/relay/model').model_dump(), user_id=uid)
+        if name.endswith('Alpha'):
+            free_group = quota_group(saved)
+    now = time.time()
+    run = store.create_run(RunInput(prompt='test', request_id='quota-count'), uid)
+    store.add_call({'id': 'quota-call', 'run_id': run['id'], 'stage': 'generate', 'provider': 'OpenRouter · Alpha',
+                    'model': 'openrouter/alpha:free', 'status': 'completed', 'input_tokens': 10, 'output_tokens': 10,
+                    'reserved_tokens': 20, 'reserved_cost': 0, 'cost': 0, 'estimated': False, 'created_at': now})
+    assert await app.dispatch(args('models', 'Beta'), account) == 0
+    out = capsys.readouterr().out
+    assert '1 completed request this UTC day' in out and 'limit unavailable' in out
+
+    store.note_quota(free_group, 50, now - 600)
+    account.save(codex_quota_at=now, codex_quota=[
+        {'window': 'Session', 'percent_left': 62, 'reset_at': now + 3600},
+        {'window': 'Weekly', 'percent_left': 12, 'reset_at': now - 3600},
+    ])
+    assert await app.dispatch(args('models'), account) == 0
+    out = capsys.readouterr().out
+    assert out.count('~49/50 requests left') == 1 and 'device estimate' in out
+    assert 'Session 62% left' in out and 'Weekly 12%' not in out
+    assert await app.dispatch(args('models', 'Beta'), account) == 0
+    out = capsys.readouterr().out
+    assert '~49/50 requests left' in out and 'Alpha' not in out
+
+    store.note_quota(free_group, 50, now + 600)
+    assert await app.dispatch(args('models', 'Beta'), account) == 0
+    out = capsys.readouterr().out
+    assert 'Free models rate limited' in out and 'retry' in out and 'requests left' not in out
+
+
 async def test_one_shot_prints_the_answer_and_exit_code(account, project, capsys):
     model = Model(writes_hello)
     code = await app.dispatch(args('-p', 'Create hello.txt', '--autorun', '--project', str(project)), account, model.transport)
@@ -957,9 +997,9 @@ async def test_tree_command_draws_the_graph_with_a_note_for_a_root_alone(tree_ui
     await session.task
     await ui.command('/tree')
     out = text_of(ui.console)
-    assert 'ROOT' in out and '+--' in out and 'answered this one itself' in out
+    assert 'ROOT' in out and '╭─' in out and 'answered this one itself' in out
     await ui.command('/usage')
-    assert text_of(ui.console).count('answered this one itself') == 2, '/usage shows it too'
+    assert text_of(ui.console).count('answered this one itself') == 1, '/usage keeps compact: a lone root is not a tree'
     await ui.sessions.close()
 
 
@@ -993,7 +1033,7 @@ async def test_a_root_alone_prints_no_graph_by_itself(tree_ui):
     await ui.sessions.send(session, 'ROOT task')
     await session.task
     ui.follow(session)
-    assert 'ROOT' not in text_of(ui.console) and '+--' not in text_of(ui.console)
+    assert 'ROOT' not in text_of(ui.console) and '╭─ ◆' not in text_of(ui.console)
     await ui.sessions.close()
 
 

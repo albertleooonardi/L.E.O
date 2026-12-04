@@ -203,7 +203,7 @@ class Account:
             if listener:
                 listener.close()
         self.secrets.set("device-token", answer["token"])
-        self.save(server=server, device_name=name)
+        self.save(server=server, device_name=name, codex_quota=[], codex_quota_at=None)
         return await self.sync()
 
     async def _listen(self, returned):
@@ -271,7 +271,14 @@ class Account:
             listed.write_text(json.dumps(data["connectors"], indent=2) + "\n")
         else:
             listed.unlink(missing_ok=True)
-        self.save(username=data["user"]["username"], device_name=data["device"]["name"], synced_at=time.time(), relayed=len(relayed))
+        synced_at = time.time()
+        quota = {}
+        if "codex_quota" in data:
+            quota = {"codex_quota": data["codex_quota"], "codex_quota_at": synced_at}
+        elif self.config().get("username") != data["user"]["username"]:
+            quota = {"codex_quota": [], "codex_quota_at": None}
+        self.save(username=data["user"]["username"], device_name=data["device"]["name"], synced_at=synced_at,
+                  relayed=len(relayed), **quota)
         return {"models": len(data["connections"]) + len(relayed), "relayed": len(relayed), "username": data["user"]["username"]}
 
     async def call_connector(self, connector_id, tool, arguments):
@@ -383,7 +390,7 @@ class Account:
             store.delete_connection(old["id"], self.user_id)  # Keys leave the laptop with the token.
         self.secrets.delete("device-token")
         (self.home / "chat-connectors.json").unlink(missing_ok=True)
-        self.save(synced_at=None)
+        self.save(synced_at=None, codex_quota=[], codex_quota_at=None)
 
     def stale(self, hours=1):
         return time.time() - (self.config().get("synced_at") or 0) > hours * 3600

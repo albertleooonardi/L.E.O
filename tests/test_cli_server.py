@@ -74,7 +74,16 @@ def test_a_device_token_only_opens_the_cli_endpoints(client, store):
     assert client.get('/api/cli/sync').status_code == 401
 
 
-def test_per_user_router_models_are_relayed_without_their_key(client, store):
+def test_per_user_router_models_are_relayed_without_their_key(client, store, monkeypatch):
+    from backend.ninerouter import NineRouter
+
+    expected_quota = [{"window": "Session", "percent_left": 62, "reset_at": None}]
+
+    async def codex_quota(router):
+        assert router.url == 'http://leo-router-x:20128'
+        return expected_quota
+
+    monkeypatch.setattr(NineRouter, 'codex_quota', codex_quota)
     store.save_router(store.user_id, 'http://leo-router-x:20128', 'p' * 24)
     store.save_connection(Connection(name='ChatGPT (Codex) · gpt-5', base_url='http://leo-router-x:20128/v1', model='cx/gpt-5', free=True,
                                      api_key='sk-9r').model_dump(), user_id=store.user_id)
@@ -86,6 +95,7 @@ def test_per_user_router_models_are_relayed_without_their_key(client, store):
     [relayed] = synced['relayed']
     # Called through /api/cli/relay/<id>: neither the router's address nor its key goes to the laptop.
     assert relayed['model'] == 'cx/gpt-5' and 'base_url' not in relayed and 'api_key' not in relayed and 'secret' not in relayed
+    assert synced['codex_quota'] == expected_quota
     assert 'sk-9r' not in str(synced)
 
 

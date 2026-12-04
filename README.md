@@ -18,7 +18,7 @@ Let L.E.O. route the work, search the web, browse safely, and track every call.
 ![One-command install](https://img.shields.io/badge/install-one%20command-4B8B60)
 [![MIT License](https://img.shields.io/badge/license-MIT-4B8B60)](LICENSE)
 
-[What's inside](#whats-inside) · [Install](#get-started): [macOS](#install-on-macos) · [Linux](#install-on-linux) · [Windows](#install-on-windows) · [Connect models](#connect-models) · [CLI](#leocode) · [How it works](#how-it-works) · [Benchmarks](#benchmarks-leocode-against-codex-and-hermes) · [Docs](#documentation)
+[What's inside](#whats-inside) · [Benchmarks](#benchmarks) · [Install](#get-started): [macOS](#install-on-macos) · [Linux](#install-on-linux) · [Windows](#install-on-windows) · [Connect models](#connect-models) · [CLI](#leocode) · [How it works](#how-it-works) · [Docs](#documentation)
 
 ![L.E.O. Chat with a generated landing page in the live preview](docs/screenshots/hero.jpg)
 
@@ -112,6 +112,109 @@ apps such as Notion and Linear sign in with your own account.
 </table>
 
 More in the [screenshot gallery](docs/gallery.md).
+
+## Benchmarks
+
+Everything below was measured on real models with hidden tests or a browser check, not on mocks. Samples are small
+(one run per cell unless stated), so read differences as indications, not guarantees.
+
+### L.E.O.C.O.D.E against Codex CLI, same model
+
+Four coding tasks, each in its own empty folder with its own Python environment, graded by tests the agent never
+sees. `leocode` and Codex CLI both ran **gpt-5.6-sol** through the same ChatGPT sign-in, so the model is held
+constant and only the agent differs. 3 December 2026.
+
+![Bar chart: tokens, time, and outcome per task for leocode tree, leocode flat, Codex CLI, and Hermes Agent](docs/screenshots/bench-coding.png)
+
+| Task | leocode · tree | leocode · flat | Codex CLI |
+| --- | --- | --- | --- |
+| **fix** a library so its tests pass | ✅ 65 s · 100K | ✅ 65 s · 105K | ✅ **44 s** · 181K |
+| **build** a todo app from an empty folder | ✅ 107 s · 95K | ✅ **89 s** · **76K** | ✅ 108 s · 180K |
+| **long:** add auth to an API and document it | ✅ **175 s** · **133K** | ✅ 220 s · 189K | ❌ 201 s · 281K |
+| **deck:** a 7-slide website, checked in Chrome | ❌ 236 s · 97K | ✅ **195 s** · **74K** | ✅ 289 s · 435K |
+| **Passed** | 3 of 4 | **4 of 4** | 3 of 4 |
+
+<sub>Time · total tokens (input + output). Codex reports most of its input as cached, which providers bill at a lower
+rate; leocode's cached share was 36–61%.</sub>
+
+- **Fewer tokens on every task.** The better `leocode` arm used **45–83% fewer tokens** than Codex CLI on the same
+  model, and passed the auth task that Codex failed.
+- **Codex was faster on the small fix** (44 s against 65 s). On the larger tasks `leocode` was as fast or faster.
+- **Tree against flat:** the tree used fewer tokens on `fix` and `long` (−29% on `long`, and 45 s faster) and more on
+  `build`. Its first `deck` failed the browser check (no slide painted its text); on a re-run both arms passed
+  (tree 291 s, flat 338 s).
+- **Not compared:** Hermes Agent's free model was rate-limited on every attempt (0 tool calls in 20 minutes), and the
+  OpenCode runs were dropped because OpenCode wrote outside its run folder.
+
+### Chat against the AI web apps
+
+The same prompts went to the public web apps and to L.E.O. Chat. [`benchmarks/qa.py`](benchmarks/qa.py) graded every
+reply the same way: hidden tests for code, the known answer for the puzzle, and for the page a 14-point checklist,
+broken links, and content measured in the browser.
+
+| Task | Gemini web | ChatGPT web | Claude.ai | L.E.O. Chat |
+| --- | :---: | :---: | :---: | :---: |
+| IPv4 validator (hidden tests) | ✅ | ✅ | — | ✅ |
+| Duration parser (hidden tests) | ✅ | ✅ | — | ✅ |
+| Roman numerals (hidden tests) | ✅ | ✅ | — | ✅ |
+| Stairs puzzle (answer 927) | ✅ | ✅ | — | ✅ |
+| Coffee landing page, checklist | 79% | 79% | **86%** | 71–93% (6 runs) |
+| … broken or empty links | 4 | 1 | — | **0** |
+| … photos | none | 5 hot-linked | none | **3 real, credited** |
+
+<sub>Gemini 3.5 Flash and ChatGPT Free (October–November 2026, rounds 4–6), and Claude.ai Free with Sonnet 5.5
+(4 December 2026, the page only). L.E.O. used a team of free models for the coding tasks, and gpt-5.6-sol or a free
+team for the page.</sub>
+
+![The coffee landing pages from Gemini, ChatGPT and L.E.O. in rounds 4–6, side by side](docs/screenshots/qa-coffee-pages.jpg)
+
+On the page, the human verdict was: L.E.O.'s reads most like a landing page (how to brew, real photos, a brew
+timer); Claude's is the most detailed and interactive (a roast slider); ChatGPT's is close to L.E.O.'s but draws its
+own art. A free-model team in **Reviewed** mode wrote its page in **42 s for $0** (3 calls: the first writer failed,
+ERNIE 5.5 Flash wrote it, Nemotron 3 Ultra reviewed it), against 123 s for gpt-5.6-sol alone. That page had no
+interactivity and scored 71%, below the bar.
+
+The four answers to the same prompt, 4 December 2026
+([all screenshots](docs/screenshots/qa-coffee/README.md)):
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/qa-coffee/leo-auto.jpg" alt="L.E.O. Auto with gpt-5.6-sol: Coffee, Clearly, with a real photo of a cup"></td>
+<td width="50%" valign="top"><img src="docs/screenshots/qa-coffee/leo-reviewed.jpg" alt="L.E.O. Reviewed with a free-model team: Coffee, Considered, with real photos"></td>
+</tr>
+<tr>
+<td valign="top"><b>L.E.O. Auto</b> · gpt-5.6-sol · 123 s · 79%</td>
+<td valign="top"><b>L.E.O. Reviewed</b> · free team · 42 s · $0 · 71%</td>
+</tr>
+<tr>
+<td valign="top"><img src="docs/screenshots/qa-coffee/claude.jpg" alt="Claude.ai: A seed, roasted and brewed, a text-only page"></td>
+<td valign="top"><img src="docs/screenshots/qa-coffee/chatgpt.jpg" alt="ChatGPT: Good things take grounds, with a drawn coffee cup"></td>
+</tr>
+<tr>
+<td valign="top"><b>Claude.ai</b> · Sonnet 5.5 · ~44 s · 86%</td>
+<td valign="top"><b>ChatGPT</b> · Free · ~80 s · 79%</td>
+</tr>
+<tr>
+<td valign="top"><img src="docs/screenshots/qa-coffee/leo-auto-brew-timer.jpg" alt="L.E.O.'s one-cup pour-over recipe with a three-minute brew timer"></td>
+<td valign="top"><img src="docs/screenshots/qa-coffee/claude-roast-dark.jpg" alt="Claude's roast slider set to Dark, with acidity, body and bitterness meters"></td>
+</tr>
+<tr>
+<td valign="top">L.E.O.'s brew timer</td>
+<td valign="top">Claude's roast slider, set to Dark</td>
+</tr>
+</table>
+
+### A team of free models against one model
+
+L.E.O. Auto, routing across four free models (Gemini 2.5 Flash, Laguna S, Nemotron 3.5 Lightning, Nemotron 3 Ultra),
+answered **8 of 9** tasks with **0 blocked**. Gemini 3.5 Flash alone answered 2 before its free quota blocked the other
+7. On everyday coding the team used 22–48% fewer tokens than Gemini 3.5 Flash alone; on builds it used 2–4× the
+tokens of Nemotron 3 Ultra alone. 30 October 2026.
+
+**What this shows, and what not:** routing and fallback keep work going when a free model runs out, and the `leocode`
+harness spends far fewer tokens than Codex CLI on the same model. It does not make a model know what it does not:
+most models, L.E.O.'s included, missed the same IPv4 edge case. Method, raw results, and how to reproduce:
+[benchmarks](docs/benchmarks.md).
 
 ## Get started
 
@@ -619,7 +722,9 @@ flowchart LR
 
 **[Explore the architecture and algorithms →](docs/architecture.md)**
 
-## Benchmarks: leocode against Codex and Hermes
+## Benchmark details: leocode against Codex and Hermes
+
+The full record behind the [Benchmarks](#benchmarks) summary above, with Hermes Agent and what the run fixed.
 
 Four coding tasks, each given as the same plain prompt to every agent (no prompt mentions agents, trees, or L.E.O.).
 Each agent works alone in its own fresh folder. Afterwards, hidden tests the agent never saw decide pass or fail.
@@ -673,7 +778,8 @@ agent took (its model, commands, and exit codes), its final message, the code it
 ## Verification
 
 Latest recorded audit: **11 November 2026**; search, browser, and connectors checked **27–29 November 2026**; the
-one-command install checked on macOS, Linux, and Windows **29 November 2026**.
+one-command install checked on macOS, Linux, and Windows **29 November 2026**; coding agents and chat compared
+**3–4 December 2026** (see [Benchmarks](#benchmarks)).
 
 | Area | Observed result |
 | --- | --- |
@@ -689,6 +795,9 @@ one-command install checked on macOS, Linux, and Windows **29 November 2026**.
 | Generated code | 6 worker tests and 2 independent acceptance tests passed. |
 | Failure cascade | Gemma was rate-limited; Nemotron took over and returned `QA_OK`. |
 | Budget resume | Completed on call 15 after one extension, with no repeated worker calls. |
+| `leocode` against Codex CLI | Same model (gpt-5.6-sol), four tasks with hidden tests: `leocode` passed 7 of 8 runs, Codex 3 of 4, with 45–83% fewer tokens for the better `leocode` arm. |
+| Long model calls | A 7-slide page needs one call of about 190–230 s and 10–13K output tokens. A fixed 120 s call limit cut it off; an idle timeout and a higher output limit fixed it. |
+| Prompt caching | Cached input is now recorded in the usage ledger: 36–61% of `leocode`'s tokens on gpt-5.6-sol. |
 
 What is still open is listed under [Not done yet](#not-done-yet).
 
@@ -712,6 +821,7 @@ What is still open, found by the audits and the benchmark above:
 
 - [ ] Benchmark a **multi-level tree** (strong + standard + light models) against one strong model on the same tasks,
       with several runs per task. The runs above had one model, so the tree never delegated.
+- [ ] Make the tree beat the flat agent consistently: fix the failed first `deck` run and the extra tokens on `build`.
 - [ ] Show cost per passed task with paid models, where prompt caching and cheap workers change the bill.
 - [ ] Measure coordination overhead: how many extra tokens the root's planning and reviewing cost on small tasks.
 
@@ -763,7 +873,7 @@ API documentation is available at `/api/docs` while the server is running.
 | [Architecture and algorithms](docs/architecture.md) | HEAD, ranking, dependency plans, TSATM, durability, stack, and source map. |
 | [Agents comparison](docs/qa/agents-comparison-2026-12-03.md) | leocode against Codex and Hermes: every run, input → process → output. |
 | [Algorithm QA](docs/qa/algorithm-verification-2026-11-11.md) | Live evidence, known defects, scope, and reproduction. |
-| [Historical benchmarks](docs/benchmarks.md) | Previous comparisons, methodology, and benchmark commands. |
+| [Benchmarks](docs/benchmarks.md) | Earlier comparisons, methodology, and benchmark commands. |
 | [Screenshot gallery](docs/gallery.md) | Chat, settings, connectors, usage, and terminal examples with context. |
 | [Product requirements](spec-driven.md) | Product scope and requirements. |
 

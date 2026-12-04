@@ -66,8 +66,9 @@ class ModelConnections:
                     except (TypeError, ValueError):
                         pass
                 models.append(m)
-        existing = {c['model'] for c in self.store.list_connections(uid) if c['base_url'] == router.url + '/v1'}
-        unique = {m['model']: {**m, 'added': m['model'] in existing} for m in models}
+        existing = {c['model']: c['id'] for c in self.store.list_connections(uid) if c['base_url'] == router.url + '/v1'}
+        # connection_id lets the picker remove a model the person unticks.
+        unique = {m['model']: {**m, 'added': m['model'] in existing, 'connection_id': existing.get(m['model'])} for m in models}
         return {'provider': provider, 'name': spec['name'], 'models': sorted(unique.values(), key=lambda m: (not m.get('free'), m['name'].lower()))}
 
     async def add(self, uid, provider, requested):

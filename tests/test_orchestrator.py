@@ -511,3 +511,18 @@ async def test_a_model_that_goes_silent_still_times_out(store):
     engine = slow_engine(store, lambda request: trickle(['a', 'b'], 0.6), timeout=0.3)
     with pytest.raises(Exception, match='timed out|No model|could not'):
         await engine.call('generate', 'generator', 'Write a long file')
+
+
+async def test_agent_calls_may_write_more_than_the_chat_output_limit(store):
+    """An agent writes whole files in one tool call; the chat reply limit would force smaller, plainer files."""
+    limits = []
+    def handler(request):
+        body = json.loads(request.content)
+        limits.append(body.get('max_completion_tokens') or body.get('max_tokens'))
+        return sse_response('done')
+    engine = slow_engine(store, handler, timeout=30)
+    tool = {'type': 'function', 'function': {'name': 'write_file', 'description': 'Write a file', 'parameters': {'type': 'object', 'properties': {}}}}
+    await engine.call('chat', 'generator', 'Hi')
+    await engine.call('agent:main:1', 'generator', None, messages=[{'role': 'user', 'content': 'Build a page'}], tools=[tool])
+    assert limits[0] == engine.prefs['max_output_tokens']
+    assert limits[1] > engine.prefs['max_output_tokens']

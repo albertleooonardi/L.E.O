@@ -214,3 +214,15 @@ def test_cache_writes_are_counted_and_priced_above_input():
     assert price_of(paid, 1000, 100, 400) == (1000 * 3.0 + 400 * 3.0 * 0.25 + 100 * 15.0) / 1_000_000
     assert price_of(paid, 1000, 100) == (1000 * 3.0 + 100 * 15.0) / 1_000_000
     assert price_of({**paid, 'free': True}, 1000, 100, 400) == 0
+
+
+async def test_a_relayed_model_with_the_leo_server_down_names_the_server():
+    """A 9Router model goes through the L.E.O. server; when that server is off, nothing reached the model's provider,
+    so the error must point at the server, not suggest the provider failed or ran out."""
+    def refuse(request):
+        raise httpx.ConnectError('Connection refused', request=request)
+    provider = {'protocol': 'openai', 'base_url': 'http://localhost:8000/api/cli/relay/7', 'model': 'nvidia/nemotron:free'}
+    with pytest.raises(providers.ProviderError) as found:
+        [c async for c in stream(provider, 'k', [{'role': 'user', 'content': 'Hi'}], 64, 10, httpx.MockTransport(refuse))]
+    assert 'L.E.O. server at http://localhost:8000' in str(found.value) and 'provider' not in str(found.value)
+    assert found.value.unreachable and found.value.retryable

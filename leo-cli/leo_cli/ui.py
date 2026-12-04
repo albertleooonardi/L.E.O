@@ -19,6 +19,7 @@ import asyncio
 import difflib
 import io
 import os
+import re
 import shutil
 import sys
 import time
@@ -61,10 +62,13 @@ HELP = [
                   ("/sessions", "list sessions in this window"), ("/switch N", "show session N"),
                   ("/resume [N]", "list earlier sessions on this folder, or reopen one"),
                   ("/cd PATH", "work on another folder in this window"), ("/clear", "start over in this session"),
-                  ("/tree", "draw the agents of the latest task as a tree")]),
+                  ("/retry", "send your last task again"), ("/tree", "draw the agents of the latest task as a tree")]),
+    ("Workspace", [("!command", "run a shell command in this folder, e.g. !git status"),
+                   ("/diff [path]", "what changed in this folder since the last commit"),
+                   ("/copy", "copy the last answer to the clipboard"), ("/status", "the welcome card: project, models, mode")]),
     ("Models and account", [("/models [add]", "list your models, or add some (account sign-in or API key)"),
                             ("/sync", "fetch model changes made on the website"), ("/cost", "tokens and cost of this session"),
-                            ("/usage", "calls, tokens, and cost of every model on this device"),
+                            ("/usage [all|search]", "calls, tokens, and cost of the models on this device"),
                             ("/context", "how full the agent's context window is, and with what"),
                             ("/mcp", "MCP servers: L.E.O Chat's connectors and the CLI's own"),
                             ("/login [server]", "sign in in the browser (another account or server)"),
@@ -75,7 +79,8 @@ HELP = [
 ]
 KEYS = [("Enter", "send a task; while the agent works, your message steers it"), ("Esc", "stop the current task"),
         ("@path", "attach a file's text or a folder's listing to your message, e.g. @src/app.py"),
-        ("Tab", "complete a /command or an @path"), ("Up", "earlier messages"), ("Ctrl-C x2", "quit; unfinished sessions keep their progress")]
+        ("Tab", "complete a /command or an @path"), ("Up", "earlier messages"), ("Ctrl-L", "clear the screen"),
+        ("Ctrl-C x2", "quit; unfinished sessions keep their progress")]
 LETTERS = {"L": ["██╗     ", "██║     ", "██║     ", "██║     ", "███████╗", "╚══════╝"],
            "E": ["███████╗", "██╔════╝", "█████╗  ", "██╔══╝  ", "███████╗", "╚══════╝"],
            "O": [" ██████╗ ", "██╔═══██╗", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
@@ -173,6 +178,30 @@ def split_blocks(text):
         elif not stripped and not fence:
             cut = position
     return text[:cut], text[cut:]
+
+
+def short_warning(message, g=None):
+    """A model's failure in one short line: which model, the status, and the provider's own words; the raw JSON goes.
+
+    "OpenRouter · Particle-1 (free): Provider request failed (HTTP 503): [...] [404]: {"error":{"message":"..."}}. Trying the
+    next eligible connection." reads "Particle-1 (free) failed · 404 This model is unavailable… · trying the next model"."""
+    sep = g.sep if g else "·"
+    found = re.match(r"^(?P<name>.+?): Provider request failed \(HTTP (?P<http>\d+)\): (?P<rest>.*?)\.?(?P<next> Trying the next eligible connection\.)?$",
+                     message, re.S)
+    if not found:
+        return message
+    name = found["name"].split(" · ", 1)[-1]
+    rest = found["rest"]
+    codes = re.findall(r"\[(\d{3})\]", rest)
+    words = re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"', rest)
+    reason = words[1] if words else re.sub(r"\[[^\]]*\]:?\s*", "", rest).strip()
+    reason = reason.split(". ")[0].rstrip(".")
+    status = codes[-1] if codes else found["http"]
+    if status == "429" or "rate-limit" in rest.lower():
+        reason = "rate-limited"
+    name = " ".join(name.split())
+    text = f"{name} failed {sep} {status} {reason}".rstrip()
+    return text + (f" {sep} trying the next model" if found["next"] else "")
 
 
 def key_hint(pairs):
@@ -386,7 +415,8 @@ class Renderer:
         return [self.line(self.g.info, "older steps were summarized to save context")]
 
     def on_warning(self, data):
-        return [self.line(self.g.warn, str(data.get("message", "")), "leo.warn")]
+        message = short_warning(str(data.get("message", "")), self.g)
+        return [self.line(self.g.warn, clip(message, max(self.console.width - 6, 20)), "leo.warn")]
 
     def on_steer(self, data):
         return [Text.assemble((f"  {self.g.prompt} you: ", "leo.accent"), (clip(data.get("message", ""), 160), "leo.muted"))]
@@ -435,40 +465,45 @@ class Renderer:
         return Rule(title, align="left", style="leo.border", characters=self.g.rule)
 
 
-def approval_view(approval, unicode=True):
-    """The question, with what exactly would happen: the command, the change, or the push."""
+PREVIEW_LINES, DIFF_LINES = 10, 30  # How much of a new file, or of a change, an approval shows.
+
+
+def approval_view(approval, unicode=True, width=None):
+    """The question, with what exactly would happen: the command, the change, or the push. Compact: one line for the
+    question and its size, then a short preview."""
     g = glyphs(unicode=unicode)
     detail = approval.get("detail") or {}
     kind = approval.get("kind")
     risky = bool(detail.get("risky"))
-    parts = [Text(approval.get("message", ""), style="bold"), Text("")]
+    head = Text(approval.get("message", ""), style="bold")
+    parts = [head]
+    code = lambda text, lexer, **extra: Syntax(text, lexer, theme=theme.code(), background_color="default", **extra)  # noqa: E731
     if kind == "command":
-        parts.append(Syntax(detail.get("command", ""), "bash", theme=theme.code(), word_wrap=True, background_color="default"))
+        parts.append(code(detail.get("command", ""), "bash", word_wrap=True))
         if risky:
-            parts += [Text(""), Text(f"{g.warn} This matches L.E.O.'s list of risky commands, so it is always asked and never remembered.",
-                                     style="leo.error")]
+            parts.append(Text(f"{g.warn} This matches L.E.O.'s list of risky commands, so it is always asked and never remembered.",
+                              style="leo.error"))
     elif kind == "edit" and detail.get("old") is not None:
         path = detail.get("path", "")
         diff = list(difflib.unified_diff(detail["old"].splitlines(), detail.get("new", "").splitlines(), path, path, lineterm=""))[2:]
         added = sum(1 for l in diff if l.startswith("+"))
         removed = sum(1 for l in diff if l.startswith("-"))
-        parts[-1] = Text.assemble((path, "leo.accent"), "  ", (f"+{added}", "leo.ok"), " ", (f"-{removed}", "leo.error"))
-        more = len(diff) - 60
-        body = "\n".join(diff[:60]) + (f"\n… {more} more lines" if more > 0 else "")
-        parts += [Text(""), Syntax(body, "diff", theme=theme.code(), word_wrap=True, background_color="default")]
+        head.append_text(Text.assemble("  ", (f"+{added}", "leo.ok"), " ", (f"-{removed}", "leo.error")))
+        parts.append(code("\n".join(diff[:DIFF_LINES]), "diff"))
+        if len(diff) > DIFF_LINES:
+            parts.append(Text(f"{g.ellipsis} {len(diff) - DIFF_LINES} more lines of the change", style="leo.muted"))
     elif kind == "edit":
         path = detail.get("path", "")
         preview = detail.get("new", "").splitlines()
         count = detail.get("lines") or len(preview)
-        parts[-1] = Text.assemble((path, "leo.accent"), (f"  new file · {count} line{'s' if count != 1 else ''}", "leo.muted"))
-        more = count - 20
-        code = "\n".join(preview[:20])
-        lexer = Syntax.guess_lexer(path, code) if path else "text"
-        parts += [Text(""), Syntax(code, lexer, theme=theme.code(), word_wrap=True, background_color="default")]
-        if more > 0:
-            parts.append(Text(f"… {more} more lines", style="leo.muted"))
+        head.append(f"  new file {g.sep} {plural(count, 'line')}", style="leo.muted")
+        text = "\n".join(preview[:PREVIEW_LINES])
+        lexer = Syntax.guess_lexer(path, text) if path else "text"
+        parts.append(code(text, lexer, line_numbers=True))
+        if count > PREVIEW_LINES:
+            parts.append(Text(f"{g.ellipsis} {count - PREVIEW_LINES} more lines", style="leo.muted"))
     elif kind == "mcp":
-        parts += [Syntax(detail.get("arguments") or "{}", "json", theme=theme.code(), word_wrap=True, background_color="default")]
+        parts.append(code(detail.get("arguments") or "{}", "json", word_wrap=True))
     elif detail:
         table = Table.grid(padding=(0, 2))
         table.add_column(style="leo.muted")
@@ -478,11 +513,11 @@ def approval_view(approval, unicode=True):
                 table.add_row(Text(str(key)), Text(str(value)))
         parts.append(table)
     what = KINDS.get(kind, kind or "action")
-    title = Text(f"{g.warn} Risky command {g.sep} always asked" if risky else f"{g.warn} Approval needed {g.sep} {what}",
+    title = Text(f" {g.warn} Risky command {g.sep} always asked " if risky else f" {g.warn} Approval {g.sep} {what} ",
                  style="leo.error" if risky else "leo.warn")
     title.stylize("bold")
     return Panel(Group(*parts), box=g.box, border_style="leo.error" if risky else "leo.warn", title=title, title_align="left",
-                 padding=(1, 2))
+                 padding=(0, 1), width=min(width, 100) if width else None)
 
 
 def remembers(approval):
@@ -763,6 +798,40 @@ SUBCOMMANDS = {"/models": [("add", "sign in with an account, or add models with 
                "/autorun": [("on", "run edits and commands without asking"), ("off", "ask before edits and commands")]}
 
 
+async def run_shell(command, cwd, timeout=60):
+    """(exit code, output) of a command (a list runs without a shell, a string through one); exit code None on timeout,
+    127 when the program is missing."""
+    try:
+        if isinstance(command, str):
+            process = await asyncio.create_subprocess_shell(command, cwd=cwd, stdout=asyncio.subprocess.PIPE,
+                                                            stderr=asyncio.subprocess.STDOUT, stdin=asyncio.subprocess.DEVNULL)
+        else:
+            process = await asyncio.create_subprocess_exec(*command, cwd=cwd, stdout=asyncio.subprocess.PIPE,
+                                                           stderr=asyncio.subprocess.STDOUT, stdin=asyncio.subprocess.DEVNULL)
+    except FileNotFoundError:
+        return 127, ""
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), timeout)
+    except asyncio.TimeoutError:
+        process.kill()
+        await process.wait()
+        return None, ""
+    return process.returncode, output.decode("utf-8", "replace")
+
+
+async def copy_to_clipboard(text):
+    """Put text on the system clipboard; False when no clipboard tool is installed."""
+    for tool in (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"], ["clip.exe"], ["clip"]):
+        if not shutil.which(tool[0]):
+            continue
+        process = await asyncio.create_subprocess_exec(*tool, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL,
+                                                       stderr=asyncio.subprocess.DEVNULL)
+        await process.communicate(text.encode())
+        if process.returncode == 0:
+            return True
+    return False
+
+
 class SlashCompleter(Completer):
     """Completes /commands, your skills, and your command files, with what each one does; and @paths to attach."""
 
@@ -799,6 +868,8 @@ class App:
         self.renderer = Renderer(self.console, sessions.project)
         self.cursors, self.notified, self.saved_text, self.last_interrupt = {}, set(), "", 0.0
         self.history = []  # Earlier sessions listed by /resume, so /resume N refers to that list.
+        self.last_task = self.last_answer = None  # For /retry and /copy.
+        self.opened = time.monotonic()  # For the summary on the way out.
         self.prompt = None
         self._commands = (0.0, [])
         self._node_usage = (0.0, None, {})
@@ -838,6 +909,7 @@ class App:
                 if session is self.sessions.current:
                     self.renderer.event(event["kind"], event["data"])
                     if event["kind"] == "done":
+                        self.last_answer = event["data"].get("output") or self.last_answer
                         tree = tree_panel(session.run, self.sessions.store, self.g, self.console.width)
                         if tree:
                             self.console.print(tree)
@@ -1001,6 +1073,10 @@ class App:
             self.interrupt(event.app)
             self.say("Stopping…", "leo.warn")
 
+        @bindings.add("c-l")
+        def _clear(event):
+            event.app.renderer.clear()
+
         @bindings.add("c-c")
         def _interrupt(event):
             buffer = event.app.current_buffer
@@ -1032,8 +1108,30 @@ class App:
                 watcher.cancel()
                 await asyncio.gather(watcher, return_exceptions=True)
                 await self.sessions.close()
+        # The console above wrote through prompt_toolkit's stdout, which is closed now.
+        self.console = theme.apply(Console(force_terminal=True, color_system=color or "standard", width=width))
+        self.console.print(self.goodbye())
         if any(s.status in ("running", "queued", "waiting") for s in self.sessions.items):
             self.say("Unfinished sessions keep their progress; continue with: leocode resume")
+
+    def goodbye(self):
+        """The line printed on the way out: what this window did and what it cost."""
+        calls = inputs = outputs = 0
+        cost, tasks = 0.0, 0
+        for session in self.sessions.items:
+            totals = self.sessions.cost(session) or {}
+            calls += totals.get("calls") or 0
+            inputs += totals.get("input_tokens") or 0
+            outputs += totals.get("output_tokens") or 0
+            cost += totals.get("cost") or 0
+            tasks += 1 if session.run_id else 0
+        g = self.g
+        parts = [plural(tasks, "session")] if tasks else []
+        if calls:
+            parts += [plural(calls, "call"), f"{tokens(inputs + outputs)} tokens", money(cost)]
+        parts.append(duration(time.monotonic() - self.opened))
+        sign = "✦" if g.dot == UNICODE["dot"] else "*"
+        return Text.assemble((f"\n {sign} ", "leo.accent"), ("see you", "leo.title"), (f"  {g.sep}  " + f" {g.sep} ".join(parts), "leo.muted"))
 
     async def loop(self):
         while True:
@@ -1060,6 +1158,9 @@ class App:
                     if await self.command(text) == "exit":
                         return
                     continue
+                if text.startswith("!"):
+                    await self.shell(text[1:].strip())
+                    continue
                 await self.submit(text)
             except Exception as exc:  # One failed command must not close the window and every session in it.
                 self.say(f"{text.split()[0] if text.startswith('/') else 'That message'} failed: {exc}", "leo.error")
@@ -1067,7 +1168,7 @@ class App:
     async def ask(self, session, approval):
         """Show an approval question as a menu (arrows or a number, then Enter; Esc says no) and send the answer."""
         self.notified.add(approval["id"])
-        self.console.print(approval_view(approval, unicode=self.g.dot == UNICODE["dot"]))
+        self.console.print(approval_view(approval, unicode=self.g.dot == UNICODE["dot"], width=self.console.width))
         command = (approval.get("detail") or {}).get("command") if approval.get("kind") == "command" else None
         prefix = suggested_prefix(command) if command else None
         decision = await choose_answer(approval, prefix, self.g)
@@ -1076,6 +1177,8 @@ class App:
 
     async def submit(self, text):
         session = self.sessions.current or await self.sessions.open()
+        if not (session.busy or session.approval):
+            self.last_task = text
         text, notes = attach(text, session.root)
         for note in notes:
             self.console.print(self.renderer.line(self.g.info, f"attached {note}"))
@@ -1105,22 +1208,106 @@ class App:
 
     async def cmd_help(self, arguments):
         from .views import help_section
-        query = arguments.lower().strip()
-        parts = [Text('Commands', style='leo.title'), Text('Type / to browse commands; Tab completes names and @paths.\n', style='leo.muted')]
+        query, g = arguments.lower().strip(), self.g
+        width = min(self.console.width, 100)
+        inner = width - 6
+        parts = [Text.assemble(("Type ", "leo.muted"), ("/", "leo.accent"), (" to browse commands, ", "leo.muted"), ("Tab", "leo.accent"),
+                               (" completes names and @paths.", "leo.muted")), Text("")]
+        found = 0
         for title, rows in HELP:
             visible = [(usage, description) for usage, description in rows if not query or query in f'{title} {usage} {description}'.lower()]
             if visible:
-                parts += [help_section(title, visible, self.console.width), Text('')]
+                found += 1
+                parts += [help_section(f"{g.agent} {title}", visible, inner), Text('')]
         mine = self.command_list()[sum(len(rows) for _, rows in HELP):]
         if query:
             mine = [(usage, description) for usage, description in mine if query in f'{usage} {description}'.lower()]
         if mine:
-            parts += [help_section('Your skills and commands', mine, self.console.width), Text('')]
+            found += 1
+            parts += [help_section(f'{g.agent} Your skills and commands', mine, inner), Text('')]
         if not query:
-            parts += [help_section('Keys', KEYS, self.console.width)]
-        elif len(parts) == 2:
+            parts += [help_section(f'{g.agent} Keys', KEYS, inner)]
+        elif not found:
             parts += [Text(f'No commands match {arguments!r}. Use /help to see all commands.', style='leo.muted')]
-        self.console.print(Group(*parts))
+        if isinstance(parts[-1], Text) and not parts[-1].plain:
+            parts.pop()  # No blank line above the border.
+        title = Text.assemble((f" {NAME} ", "leo.title"), ("· commands ", "leo.muted"))
+        if query:
+            title.append(f"matching {arguments!r} ", style="leo.muted")
+        self.console.print(Panel(Group(*parts), box=g.box, border_style="leo.border", title=title, title_align="left",
+                                 padding=(1, 2), width=width))
+
+    async def cmd_status(self, arguments):
+        from .app import welcome  # app imports this module.
+        self.console.print(welcome(self.account, self.sessions, width=self.console.width, unicode=self.g.dot == UNICODE["dot"]))
+
+    async def cmd_retry(self, arguments):
+        if not self.last_task:
+            self.say("Nothing to retry yet: send a task first.")
+            return
+        current = self.sessions.current
+        if current and (current.busy or current.approval):
+            self.say("This session is still working; stop it with Esc first.", "leo.error")
+            return
+        self.console.print(Text.assemble((f"{self.g.prompt} ", "leo.accent"), (self.last_task, "bold")))
+        await self.submit(self.last_task)
+
+    async def cmd_copy(self, arguments):
+        text = self.last_answer
+        if not text:
+            current = self.sessions.current
+            conversation = self.sessions.store.conversation(current.id, self.sessions.uid) if current and current.id else None
+            last = next((m for m in reversed(conversation["messages"]) if m["role"] == "assistant"), None) if conversation else None
+            text = last["content"] if last else None
+        if not text:
+            self.say("No answer to copy yet.")
+            return
+        if await copy_to_clipboard(text):
+            self.say(f"Copied the last answer ({plural(len(text.splitlines()) or 1, 'line')}).", "leo.ok")
+        else:
+            self.say("No clipboard tool found (pbcopy, wl-copy, xclip, xsel, or clip).", "leo.error")
+
+    async def cmd_diff(self, arguments):
+        root = self.root()
+        stat = await run_shell(["git", "diff", "--stat", "HEAD", "--", *arguments.split()], root)
+        if stat[0] != 0:
+            self.say("Not a git repository here, or git is not installed." if "not a git" in stat[1].lower() or stat[0] == 127
+                     else stat[1].strip() or "git diff failed.", "leo.error")
+            return
+        untracked = (await run_shell(["git", "ls-files", "--others", "--exclude-standard", "--", *arguments.split()], root))[1].split()
+        if not stat[1].strip() and not untracked:
+            self.say("No changes since the last commit.", "leo.ok")
+            return
+        diff = (await run_shell(["git", "diff", "HEAD", "--", *arguments.split()], root))[1]
+        lines = diff.splitlines()
+        shown = "\n".join(lines[:400])
+        parts = [Text(stat[1].rstrip(), style="leo.muted")] if stat[1].strip() else []
+        if untracked:
+            parts.append(Text(f"new, not yet tracked: {', '.join(untracked[:8])}{self.g.ellipsis if len(untracked) > 8 else ''}", style="leo.ok"))
+        if shown:
+            parts += [Text(""), Syntax(shown, "diff", theme=theme.code(), background_color="default", word_wrap=True)]
+        if len(lines) > 400:
+            parts.append(Text(f"{self.g.ellipsis} {len(lines) - 400} more lines; git diff shows them all", style="leo.muted"))
+        self.console.print(Panel(Group(*parts), box=self.g.box, border_style="leo.border", title=Text(" diff ", style="leo.title"),
+                                 title_align="left", padding=(0, 1)))
+
+    async def shell(self, command):
+        """`!command`: run it in the session's folder, as the user (no approval: they typed it), and show the output."""
+        if not command:
+            self.say("Usage: !command, e.g. !git status")
+            return
+        started = time.monotonic()
+        code, output = await run_shell(command, self.root(), timeout=120)
+        lines = output.rstrip().splitlines()
+        body = Text("\n".join(lines[-200:]) if lines else "(no output)", style="" if lines else "leo.muted")
+        if len(lines) > 200:
+            body = Text.assemble((f"{self.g.ellipsis} {len(lines) - 200} earlier lines\n", "leo.muted"), body)
+        ok = code == 0
+        status = Text.assemble((f" {self.g.ok if ok else self.g.fail} ", "leo.ok" if ok else "leo.error"),
+                               ("exit 0" if ok else "timed out" if code is None else f"exit {code}", "leo.ok" if ok else "leo.error"),
+                               (f" {self.g.sep} {duration(time.monotonic() - started)} ", "leo.muted"))
+        self.console.print(Panel(body, box=self.g.box, border_style="leo.border", title=Text(f" ! {clip(command, 60)} ", style="leo.accent"),
+                                 title_align="left", subtitle=status, subtitle_align="right", padding=(0, 1)))
 
     async def cmd_exit(self, arguments):
         return "exit"
@@ -1271,8 +1458,9 @@ class App:
                 return
             self.say(f"Ranked {plural(changed, 'model')} of your signed-in accounts again." if changed else "The ranks of your signed-in accounts are up to date.", "leo.ok")
             return
-        self.console.print(models_table(self.sessions.store, self.sessions.uid, self.g, query=arguments))
-        self.say('/models add connects a provider · /models <search> filters · /sync refreshes')
+        self.console.print(models_table(self.sessions.store, self.sessions.uid, self.g, query=arguments,
+                                        synced=self.account.config()))
+        self.say('/models add connects a provider · /sync refreshes quotas · /context shows session tokens')
 
     cmd_model = cmd_models
 
@@ -1313,7 +1501,8 @@ class App:
         current = self.sessions.current
         self.console.print(usage_view(self.sessions.store, self.sessions.uid, current.id if current else None,
                                       [c["id"] for c in self.sessions.history()], self.g,
-                                      tree=tree_panel(current.run if current else None, self.sessions.store, self.g, self.console.width, always=True)))
+                                      tree=tree_panel(current.run if current else None, self.sessions.store, self.g, self.console.width),
+                                      query=arguments, width=self.console.width))
 
     async def cmd_tree(self, arguments):
         current = self.sessions.current
@@ -1359,15 +1548,34 @@ def tree_panel(run, store, g, width, always=False):
     if not nodes or (len(nodes) < 2 and not always):
         return None
     usage = treeview.agent_usage(store.call_rows(run["id"]))
-    art = treeview.graph(nodes, usage, width, run["status"])
+    art = treeview.graph(nodes, usage, width, run["status"], unicode=g.dot == UNICODE["dot"])
     if art is None:
         return treeview.full(nodes, usage, g, run["status"])
-    parts = [Text("Agent tree of the latest task", style="leo.title"), art]
+    parts = [Text.assemble(("Agent tree of the latest task", "leo.title"),
+                           (f"  {g.sep}  {treeview.totals_line(nodes, usage, run['status'], g.sep)}", "leo.muted")), art]
     if len(nodes) < 2:
         parts.append(Text(treeview.alone_note(run), style="leo.muted"))
     return Group(*parts)
 
 
-def models_table(store, uid, g=None, query=''):
+def models_table(store, uid, g=None, query='', synced=None):
+    from backend.providers import quota_group
     from .views import ModelList
-    return ModelList(store.list_connections(uid), g or glyphs(), query)
+
+    connections = store.list_connections(uid)
+    # Filtering the visible model list must not change the count for a shared allowance.
+    groups = {}
+    for c in connections:
+        if c["name"].partition(" · ")[0] == "OpenRouter" and c["free"] and not c["local"]:
+            key = quota_group(c)
+            if key:
+                groups.setdefault(key, set()).add(c["model"])
+    now = time.time()
+    day_start = now - now % 86400
+    blocked = store.blocked_quotas() if groups else {}
+    request_quotas = {}
+    for key, models in groups.items():
+        limit = store.quota_limit(key)
+        used = store.requests_since(models, day_start, uid)
+        request_quotas[key] = (used, limit, blocked.get(key))
+    return ModelList(connections, g or glyphs(), query, request_quotas=request_quotas, synced=synced)
