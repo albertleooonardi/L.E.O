@@ -281,6 +281,7 @@ class Orchestrator:
         errors = []
         queue, waited = list(choices), False
         streamed = False  # Text of this stage already sent; a retry or fallback starts it again.
+        failed = []  # Connections whose call failed in this stage: an agent's model moving away from one of them failed, not lapsed.
         while queue:
             provider = queue.pop(0)
             self.check()
@@ -381,12 +382,13 @@ class Orchestrator:
                 if cached_tokens:
                     self.state["cached_tokens"] = self.state.get("cached_tokens", 0) + cached_tokens
                 result = ({"text": text, "tool_calls": tool_calls, "model": provider["model"], "provider_id": provider["id"],
-                           "cached_tokens": cached_tokens} if tools else text)
+                           "cached_tokens": cached_tokens, "failed": failed} if tools else text)
                 self.state["completed"][stage] = result
                 self.save(usage=self.usage(), **({"output": text} if visible else {}))
                 return result
             except (providers.ProviderError, TimeoutError) as exc:
                 self.store.update_call(call_id, status="failed", elapsed_ms=int((time.monotonic() - started) * 1000))
+                failed.append(provider["id"])
                 error = str(exc) or "Provider timed out"
                 if isinstance(exc, providers.ProviderError) and exc.shared_seconds:
                     errors.append(f"{provider['name'].split(' · ')[0]}: the limit for this account is used up")

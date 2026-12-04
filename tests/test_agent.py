@@ -444,6 +444,28 @@ async def test_after_a_fallback_the_agent_stays_on_the_model_that_answered(store
     assert any('main: moved from test-model to backup after a failed call.' in m for m in messages)
 
 
+async def test_a_move_off_a_model_that_never_failed_says_it_was_unavailable(store):
+    # Another agent's failure or an account limit can put the pinned model in cooldown: this agent's own call did not fail.
+    first = add_provider(store, priority=1)
+    store.save_connection(Connection(name='Backup', base_url='http://b.test/v1', model='backup', free=True, priority=50).model_dump(), user_id=store.user_id)
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.url.host)
+        if len(hosts) == 1:
+            store.cooldown(first['id'] if isinstance(first, dict) else first, 600)
+        if len(results(json.loads(request.content))) < 2:
+            return tool_reply([(f'w{len(hosts)}', 'write_file', {'path': f'f{len(hosts)}.py', 'content': '1'})])
+        return tool_reply(text='Done')
+
+    run, result = await run_agent(store, FakeSandbox(), handler)
+    assert result['status'] == 'completed'
+    assert hosts == ['local.test', 'b.test', 'b.test']
+    messages = [json.loads(e['data'])['message'] if isinstance(e['data'], str) else e['data']['message'] for e in store.events_of(run['id'], 'warning')]
+    assert any('main: moved from test-model to backup because test-model is not available right now.' in m for m in messages)
+    assert not any('after a failed call' in m for m in messages)
+
+
 async def test_cached_input_tokens_are_added_up_for_the_run(store):
     add_provider(store)
 
