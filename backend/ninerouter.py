@@ -10,6 +10,7 @@ import asyncio
 import html
 import secrets
 import time
+from datetime import datetime
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -111,6 +112,41 @@ class NineRouter:
                  "label": a.get("email") or a.get("displayName") or ("API key" if a.get("authType") == "apikey" else a.get("name")) or "",
                  "active": a.get("isActive", True), "auth_type": a.get("authType", "oauth")}
                 for a in found if isinstance(a, dict) and a.get("id") and a.get("provider") in MODEL_PROVIDERS]
+
+    async def codex_quota(self):
+        """Read the reported allowance windows for a single active Codex account."""
+        accounts = [a for a in await self.accounts() if a["provider"] == "codex" and a["active"]]
+        if len(accounts) != 1:
+            return []
+        account_id = accounts[0]["id"]
+        if not isinstance(account_id, str) or not account_id.isascii() or not account_id.replace("-", "").isalnum():
+            return []
+        quotas = (await self.request("GET", f"/api/usage/{account_id}")).get("quotas")
+        if not isinstance(quotas, dict):
+            return []
+        windows = []
+        for key, label in (("session", "Session"), ("weekly", "Weekly"),
+                           ("review_session", "Review session"), ("review_weekly", "Review weekly")):
+            row = quotas.get(key)
+            if not isinstance(row, dict):
+                continue
+            remaining = row.get("remainingPercentage")
+            # The pinned Codex adapter can encode percentages as remaining points out of 100.
+            if remaining is None and row.get("total") == 100:
+                remaining = row.get("remaining")
+            if type(remaining) not in (int, float) or not 0 <= remaining <= 100:
+                continue
+            reset = row.get("resetAt")
+            reset_at = None
+            if isinstance(reset, str):
+                try:
+                    stamp = datetime.fromisoformat(reset.replace("Z", "+00:00"))
+                    if stamp.tzinfo is not None:
+                        reset_at = stamp.timestamp()
+                except (ValueError, OverflowError, OSError):
+                    pass
+            windows.append({"window": label, "percent_left": remaining, "reset_at": reset_at})
+        return windows
 
     async def connect_api_key(self, provider, key, validate=True):
         """9Router validates and stores the upstream credential; it never becomes a model row in L.E.O."""

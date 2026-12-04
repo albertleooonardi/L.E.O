@@ -479,3 +479,50 @@ async def test_an_unreachable_server_is_skipped_with_all_its_models(store):
         assert store.get_connection(connection['id'], store.user_id)['cooldown_until'] > time.time() + 50
     [warning] = [e['data']['message'] for e in store.get_events(result['id']) if e['kind'] == 'warning']
     assert warning.startswith('ChatGPT (Codex): Cannot reach the provider') and 'Skipping it and 2 other models there for a minute' in warning
+
+
+def streaming_engine(store, handler, timeout=0.3):
+    from backend.orchestrator import Orchestrator
+    add_provider(store)
+    run = make_run(store)
+    claimed = store.claim('test-worker', run_id=run['id'])
+    engine = Orchestrator(store, claimed, 'test-worker', httpx.MockTransport(handler))
+    engine.prefs['timeout_seconds'] = timeout
+    return engine
+
+
+def slow_sse(pieces, gap, stall=0):
+    async def body():
+        for piece in pieces:
+            await asyncio.sleep(gap)
+            yield ('data: ' + json.dumps({'choices': [{'delta': {'content': piece}, 'finish_reason': None}]}) + '\n\n').encode()
+        await asyncio.sleep(stall)
+        yield ('data: ' + json.dumps({'choices': [{'delta': {}, 'finish_reason': 'stop'}]}) + '\n\ndata: [DONE]\n\n').encode()
+    return httpx.Response(200, content=body(), headers={'content-type': 'text/event-stream'})
+
+
+async def test_a_long_steady_stream_is_not_cut_off(store):
+    """A model writing a whole page streams for minutes; only silence should time it out, not total length."""
+    engine = streaming_engine(store, lambda request: slow_sse(['a'] * 8, gap=0.1))
+    assert await engine.call('generate', 'generator', 'Write a page') == 'a' * 8
+
+
+async def test_a_silent_stream_still_times_out(store):
+    engine = streaming_engine(store, lambda request: slow_sse(['a'], gap=0.01, stall=1.0))
+    with pytest.raises(Exception, match='timed out'):
+        await engine.call('generate', 'generator', 'Write a page')
+
+
+async def test_agent_calls_may_write_more_than_the_chat_output_limit(store):
+    """An agent writes whole files in one tool call; the chat reply limit would force smaller, plainer files."""
+    limits = []
+    def handler(request):
+        body = json.loads(request.content)
+        limits.append(body.get('max_completion_tokens') or body.get('max_tokens'))
+        return sse_response('done')
+    engine = streaming_engine(store, handler, timeout=30)
+    tool = {'type': 'function', 'function': {'name': 'write_file', 'description': 'Write a file', 'parameters': {'type': 'object', 'properties': {}}}}
+    await engine.call('chat', 'generator', 'Hi')
+    await engine.call('agent:main:1', 'generator', None, messages=[{'role': 'user', 'content': 'Build a page'}], tools=[tool])
+    assert limits[0] == engine.prefs['max_output_tokens']
+    assert limits[1] > engine.prefs['max_output_tokens']

@@ -265,6 +265,14 @@ def test_account_list_reports_a_failed_router_recovery(router_client, store, san
     assert response.json()['error'] == 'Cannot reach the sandbox service'
 
 
+@pytest.mark.parametrize('url', ['http://127.0.0.1:49877', 'http://leo-router-{uid}:20128'])
+def test_account_list_names_the_router_address_so_settings_can_group_its_models(router_client, store, url):
+    assert router_client.get('/api/accounts').json()['router_url'] is None, 'no router yet'
+    url = url.format(uid=store.user_id)
+    store.save_router(store.user_id, url, 'secret')  # Local launcher (127.0.0.1) or Docker sandbox (leo-router-*).
+    assert router_client.get('/api/accounts').json()['router_url'] == url
+
+
 def test_api_key_connects_via_router_without_creating_a_placeholder_model(router_client, store, fake):
     response = router_client.post('/api/model-providers/connect', json={'provider': 'openrouter', 'api_key': 'upstream-secret'})
     assert response.status_code == 201 and response.json()['connected']
@@ -282,6 +290,9 @@ def test_api_key_connects_via_router_without_creating_a_placeholder_model(router
     assert store.decrypt(model) == 'sk-9r', 'L.E.O. calls the router with its key, not the upstream credential'
     again = router_client.post('/api/model-providers/openrouter/models', json={'models': [model['model']]})
     assert again.json()['created'] == []
+    listed = {m['model']: m for m in router_client.get('/api/model-providers/openrouter/models').json()['models']}
+    assert listed[model['model']]['connection_id'] == model['id'], 'the picker removes an unticked model by this id'
+    assert listed['openrouter/vendor/paid']['connection_id'] is None
     assert router_client.post('/api/model-providers/openrouter/models', json={'models': ['cx/gpt-5.5']}).status_code == 502
     assert router_client.delete('/api/accounts/key-openrouter').json()['removed_models'] == 1
     assert store.list_connections(store.user_id) == []
@@ -488,6 +499,27 @@ async def test_router_unreachable_is_a_clear_error():
         raise httpx.ConnectError('refused')
     with pytest.raises(RouterError, match='not reachable'):
         await NineRouter('http://9router:20128', 'secret', httpx.MockTransport(refuse)).accounts()
+
+
+async def test_codex_quota_reports_percentage_windows_without_currency_or_token_guesses():
+    def respond(request):
+        if request.url.path == '/api/auth/login':
+            return httpx.Response(200, json={'success': True}, headers={'Set-Cookie': 'auth_token=test; Path=/'})
+        if request.url.path == '/api/providers':
+            return httpx.Response(200, json={'connections': [{'provider': 'codex', 'id': 'account-1'}]})
+        assert request.method == 'GET' and request.url.path == '/api/usage/account-1'
+        return httpx.Response(200, json={'quotas': {
+            'session': {'remaining': 62, 'total': 100, 'resetAt': '2026-12-03T00:00:00Z'},
+            'weekly': {'remainingPercentage': 85, 'resetAt': 'invalid'},
+            'review_session': {'remainingPercentage': True},
+        }})
+
+    router = NineRouter('http://9router:20128', 'secret', httpx.MockTransport(respond))
+    windows = await router.codex_quota()
+    assert windows == [
+        {'window': 'Session', 'percent_left': 62, 'reset_at': 1796256000.0},
+        {'window': 'Weekly', 'percent_left': 85, 'reset_at': None},
+    ]
 
 
 async def test_callback_listener_serves_the_redirect():

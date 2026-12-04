@@ -1,4 +1,4 @@
-"""Drawing the tree of agents: a few lines above the prompt while it works, and an ASCII graph afterwards (/tree, /usage,
+"""Drawing the tree of agents: a few lines above the prompt while it works, and a box-and-arrow graph afterwards (/tree, /usage,
 and when a tree finishes), with a table when the graph does not fit.
 
     ◆ Dots3-Note  reviewing                                  2.1K
@@ -17,10 +17,10 @@ FINISHED = {"accepted", "failed", "not_reviewed"}
 UNFINISHED_WHEN_STOPPED = {"waiting", "planning", "working", "in_review", "retrying"}
 WORDS = {"in_review": "in review", "not_reviewed": "not reviewed"}
 MAX_LINES = 10
-BOX_WIDTHS = (28, 22, 16)  # The graph uses the widest that fits the terminal.
-BOX_HEIGHT = 6
+BOX_WIDTHS = (40, 34, 28, 22, 16)  # The graph uses the widest that fits the terminal.
+BOX_HEIGHT = 5
 BOX_GAP = 2
-CONNECTOR_HEIGHT = 3
+CONNECTOR_HEIGHT = 2
 ATTEMPTS = 3
 
 
@@ -194,16 +194,25 @@ def plain(value):
     return " ".join(str(value or "").split()).encode("ascii", "replace").decode()
 
 
-def box_lines(node, nodes, usage, inner, run_status):
-    """The four lines inside a node's box."""
+ICONS = {"accepted": ("✔", "+"), "done": ("✔", "+"), "failed": ("✗", "x"), "not reviewed": ("✗", "x"), "stopped": ("■", "#"),
+         "waiting": ("○", "o"), "in review": ("◇", "?"), "reviewing": ("◇", "?"), "planning": ("◌", "~")}
+KIND_ICONS = {"root": ("◆", "*"), "manager": ("◈", "@"), "worker": ("●", "o")}
+LINES = {True: dict(tl="╭", tr="╮", bl="╰", br="╯", h="─", v="│", down="┬", up="┴", cross="┼", left="╭", right="╮", arrow="▾"),
+         False: dict(tl="+", tr="+", bl="+", br="+", h="-", v="|", down="+", up="+", cross="+", left="+", right="+", arrow="v")}
+
+
+def box_lines(node, nodes, usage, inner, run_status, unicode=False):
+    """(kind, state, the three lines inside a node's box: task, model, and what it used)."""
     state = status_of(node, nodes, run_status=run_status)
-    if node.get("attempt", 1) > 1 and state not in ("stopped", "accepted", "failed"):
-        state = f"{state} try {node['attempt']}/{ATTEMPTS}"
     used = usage.get(node["id"]) or {}
     total = (used.get("input_tokens") or 0) + (used.get("output_tokens") or 0)
-    numbers = f"{tokens(total)} {used['calls']} calls {money(used.get('cost'))}" if used else ""
-    kind = node.get("kind", "worker").upper()
-    return [cut(plain(text), inner, "..") for text in (f"{kind}  {state}", node.get("task"), short_model(node.get("model")), numbers)]
+    sep, more = ("·", "…") if unicode else ("-", "..")
+    numbers = f"{tokens(total)} {sep} {used['calls']} calls {sep} {money(used.get('cost'))}" if used else "no calls yet"
+    if node.get("attempt", 1) > 1 and state not in ("stopped", "accepted", "failed"):
+        numbers = f"try {node['attempt']}/{ATTEMPTS} {sep} {numbers}"  # First, so a narrow box keeps it.
+    kind = node.get("kind", "worker")
+    body = [cut(plain(text), inner, more) for text in (node.get("task"), short_model(node.get("model")) or "no model yet")]
+    return kind, plain(state), body + [cut(numbers, inner, more)]
 
 
 def box_style(node, nodes, run_status):
@@ -217,21 +226,23 @@ def box_style(node, nodes, run_status):
     return "leo.muted" if state == "waiting" else "leo.accent"
 
 
-def graph(nodes, usage, width, run_status=None):
-    """The tree top-down in ASCII art, with a box per agent: a rich Text, or None if it cannot fit in `width`.
+def graph(nodes, usage, width, run_status=None, unicode=True):
+    """The tree top-down, a box per agent with its role and state in the top border: a rich Text, or None if it cannot
+    fit in `width`.
 
-        +--------------------------+
-        | ROOT  reviewing          |
-        |                 ...      |
-        +--------------------------+
-                     |
-             +-------+-------+
-             |               |
-        +--------+      +--------+
-        | WORKER |      | WORKER |
+        ╭─ ◆ ROOT ────── ✔ done ─╮
+        │ Add login, with tests  │
+        │ nemotron-3.5-super     │
+        │ 48.5K · 5 calls · free │
+        ╰───────────┬────────────╯
+             ╭──────┴──────╮
+             ▾             ▾
+        ╭─ ● WORKER ─╮ ╭─ ● WORKER ─╮
     """
     if "main" not in nodes:
         return None
+    L = LINES[bool(unicode)]
+    pick = 0 if unicode else 1
     children = {}
     for node in nodes.values():
         if node["id"] != "main":
@@ -257,6 +268,22 @@ def graph(nodes, usage, width, run_status=None):
         for offset, char in enumerate(text):
             rows[row][column + offset] = (char, style)
 
+    def top_border(start, node, kind, state, style):
+        """╭─ ◆ ROOT ───── ✔ done ─╮, exactly `box` wide: the state is cut first, then the role."""
+        icon = KIND_ICONS.get("root" if node["id"] == "main" else kind, KIND_ICONS["worker"])[pick]
+        name = "ROOT" if node["id"] == "main" else kind.upper()
+        name = cut(name, max(box - 10, 1), "")
+        label = f"{L['h']} {icon} {name} "
+        mark = (ICONS.get(state.split(" try ")[0]) or ("●" if unicode else "*", "*"))[pick]
+        room = box - 2 - len(label) - 1  # Keep at least one line between the role and the state.
+        words = cut(state, room - 4, "…" if unicode else "..") if room - 4 >= 3 else ""
+        badge = f" {mark} {words} {L['h']}" if words else f" {mark} {L['h']}" if room >= 4 else ""
+        fill = box - 2 - len(label) - len(badge)
+        row, column = start
+        put(row, column, L["tl"] + label[:2], style)
+        put(row, column + 3, label[2:], "bold " + style)
+        put(row, column + 1 + len(label), L["h"] * fill + badge + L["tr"], style)
+
     def draw(node, left, level):
         """Draw a subtree that starts at column `left`; the column of its box's middle."""
         below = children.get(node["id"], [])
@@ -271,22 +298,29 @@ def graph(nodes, usage, width, run_status=None):
         else:
             middles, middle = [], left + span(node) // 2
         style = box_style(node, nodes, run_status)
-        start, border = middle - box // 2, "+" + "-" * (box - 2) + "+"
-        put(top, start, border, style)
-        for offset, text in enumerate(box_lines(node, nodes, usage, box - 4, run_status), 1):
-            put(top + offset, start, "| " + text.ljust(box - 4) + " |", style)
-        put(top + BOX_HEIGHT - 1, start, border, style)
+        start = middle - box // 2
+        kind, state, body = box_lines(node, nodes, usage, box - 4, run_status, unicode)
+        top_border((top, start), node, kind, state, style)
+        for offset, text in enumerate(body, 1):
+            put(top + offset, start, L["v"] + " ", style)
+            put(top + offset, start + 2, text.ljust(box - 4), "" if offset == 1 else "leo.muted")
+            put(top + offset, start + box - 2, " " + L["v"], style)
+        bottom = top + BOX_HEIGHT - 1
+        put(bottom, start, L["bl"] + L["h"] * (box - 2) + L["br"], style)
         if middles:
-            joint = top + BOX_HEIGHT
-            put(joint, middle, "|", "leo.border")
+            put(bottom, middle, L["down"], style)
+            bar, arrows = bottom + 1, bottom + 2
             if len(middles) > 1:
-                put(joint + 1, middles[0], "-" * (middles[-1] - middles[0] + 1), "leo.border")
-                for column in {middle, *middles}:
-                    put(joint + 1, column, "+", "leo.border")
+                put(bar, middles[0], L["h"] * (middles[-1] - middles[0] + 1), "leo.border")
+                put(bar, middles[0], L["left"], "leo.border")
+                put(bar, middles[-1], L["right"], "leo.border")
+                for column in middles[1:-1]:
+                    put(bar, column, L["down"], "leo.border")
+                put(bar, middle, L["cross"] if middle in middles[1:-1] else L["up"], "leo.border")
             else:
-                put(joint + 1, middle, "|", "leo.border")
-            for column in middles:
-                put(joint + 2, column, "|", "leo.border")
+                put(bar, middle, L["v"], "leo.border")
+            for child, column in zip(below, middles):
+                put(arrows, column, L["arrow"], box_style(child, nodes, run_status))
         return middle
 
     draw(nodes["main"], 0, 0)
@@ -298,6 +332,23 @@ def graph(nodes, usage, width, run_status=None):
         if number < len(rows) - 1:
             art.append("\n")
     return art
+
+
+def totals_line(nodes, usage, run_status=None, sep="·"):
+    """Under the graph: how many agents, how they ended, and what the whole tree used."""
+    agents = [n for n in nodes.values()]
+    states = [status_of(n, nodes, run_status=run_status) for n in agents if n["id"] != "main"]
+    calls = sum((u.get("calls") or 0) for u in usage.values())
+    used = sum((u.get("input_tokens") or 0) + (u.get("output_tokens") or 0) for u in usage.values())
+    cost = sum((u.get("cost") or 0) for u in usage.values())
+    parts = [f"{len(agents)} agent{'s' if len(agents) != 1 else ''}"]
+    for word in ("accepted", "failed", "stopped"):
+        count = states.count(word)
+        if count:
+            parts.append(f"{count} {word}")
+    if calls:
+        parts += [f"{calls} calls", f"{tokens(used)} tokens", money(cost)]
+    return f" {sep} ".join(parts)
 
 
 def alone_note(run):

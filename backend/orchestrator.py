@@ -15,6 +15,8 @@ from .store import LostLease
 
 # With "free first" routing, how many free models a step tries before a paid backup.
 FREE_ATTEMPTS = 3
+# Most an agent call may write (files plus reasoning); chat replies keep the max_output_tokens preference.
+AGENT_OUTPUT_LIMIT = 32768
 # A rate-limited first choice that asks for a short wait is retried once instead of falling back to a weaker model.
 RATE_LIMIT_WAIT = 20
 
@@ -281,6 +283,11 @@ class Orchestrator:
             provider = queue.pop(0)
             self.check()
             output_limit_for_call = min(output_limit or self.prefs["max_output_tokens"], self.prefs["max_output_tokens"])
+            if tools and messages is not None and not output_limit:
+                # An agent writes a whole file in one tool call, and reasoning tokens count too: the chat reply limit
+                # forces smaller, plainer files. Let it use the context room its transcript leaves, up to AGENT_OUTPUT_LIMIT.
+                room = min(provider["context_window"], self.prefs["context_tokens"]) - token_bound(messages) - tool_bytes
+                output_limit_for_call = max(output_limit_for_call, min(AGENT_OUTPUT_LIMIT, room))
             limit = min(provider["context_window"], self.prefs["context_tokens"]) - output_limit_for_call
             try:
                 if messages is not None:
@@ -314,9 +321,12 @@ class Orchestrator:
             finish = None
             calls = providers.ToolCalls()
             try:
-                async with asyncio.timeout(self.prefs["timeout_seconds"]):
+                # The timeout is for silence, not length: a model writing a whole page streams for minutes.
+                idle = self.prefs["timeout_seconds"]
+                async with asyncio.timeout(idle) as deadline:
                     async for chunk in providers.stream(provider, self.store.decrypt(provider), context, output_limit_for_call,
-                                                          self.prefs["timeout_seconds"], self.transport, effort, tools):
+                                                          idle, self.transport, effort, tools):
+                        deadline.reschedule(asyncio.get_running_loop().time() + idle)
                         self.check()
                         text += chunk.text
                         calls.add(chunk.calls)

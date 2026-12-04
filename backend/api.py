@@ -527,7 +527,7 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         catalog = {"key_providers": key_providers, "provider_prefixes": {key: v["prefix"] for key, v in MODEL_PROVIDERS.items()}}
         if not signins:
             return {"available": False, "error": "Model connections need the local router (./setup.sh then ./start.sh) or the Docker sandbox service",
-                    "providers": offered, "accounts": [], "router_status": "unavailable", **catalog}
+                    "providers": offered, "accounts": [], "router_status": "unavailable", "router_url": None, **catalog}
         try:
             uid = account(user)["id"]
             router = await router_for(uid)
@@ -537,10 +537,12 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
                 # Compose can remove the container while its saved address and account volume survive.
                 router = await router_for(uid, create=True)
                 accounts = await router.accounts()
+            # Settings groups the models whose address is on this router under the provider they come from.
             return {"available": True, "error": None, "providers": offered, "accounts": accounts,
-                    "router_status": "connected" if router else "ready", **catalog}
+                    "router_status": "connected" if router else "ready", "router_url": router.url if router else None, **catalog}
         except (RouterError, SandboxError) as exc:
-            return {"available": False, "error": str(exc), "providers": offered, "accounts": [], "router_status": "unavailable", **catalog}
+            return {"available": False, "error": str(exc), "providers": offered, "accounts": [], "router_status": "unavailable",
+                    "router_url": None, **catalog}
 
     @app.post("/api/model-providers/connect", status_code=201)
     @app.post(CLI_MODEL_PROVIDERS_PREFIX + "connect", status_code=201)
@@ -954,9 +956,16 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
             shown = public_connector(c)
             listed.append({key: shown[key] for key in ("id", "name", "url", "enabled", "auth", "status", "error", "signed_in", "tools",
                                                        "permissions")})
+        codex_quota = []
+        if router and any(c["model"].startswith("cx/") for c in relayed):
+            try:
+                async with asyncio.timeout(5):
+                    codex_quota = await NineRouter(router["url"], router["password"]).codex_quota()
+            except (RouterError, TimeoutError):
+                pass  # An unavailable quota must not prevent a device from syncing its models.
         return {"device": {"id": device["id"], "name": device["name"]}, "user": {"username": user.username},
                 "connections": models, "relayed": relayed, "chat_only": [], "preferences": store.preferences(), "skills": store.list_skills(),
-                "connectors": listed}
+                "connectors": listed, "codex_quota": codex_quota}
 
     @app.api_route(CLI_RELAY_PREFIX + "{connection_id}/{path:path}", methods=["GET", "POST"])
     async def cli_relay(connection_id: str, path: str, request: Request):

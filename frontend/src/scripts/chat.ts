@@ -617,7 +617,9 @@ function modelLabel(p: Provider) {
   return parts.length > 1 ? parts.slice(1).join(' · ') : p.name.toLowerCase() === groupLabel([p]).toLowerCase() ? p.model : p.name;
 }
 function routerProvider(p: Provider) {
-  try { if (!new URL(p.base_url).hostname.startsWith('leo-router-')) return null; } catch { return null; }
+  // Models on the user's own router: at http://127.0.0.1:<port> from the local launcher, or leo-router-<id> in Docker.
+  const router = accountInfo?.router_url;
+  if (!router || !p.base_url.startsWith(`${router}/`)) return null;
   const prefix = p.model.split('/')[0];
   return Object.entries(accountInfo?.provider_prefixes || {}).find(([, value]) => value === prefix)?.[0] || null;
 }
@@ -694,11 +696,20 @@ function renderProviders() {
     summary.append(providerMark(routed ? groupId : label.toLowerCase(), label), title);
     if (account) { const badge = node('span', account.active ? 'Connected' : 'Paused', 'provider-connected'); badge.dataset.active = String(account.active); summary.append(badge); }
     const keyed = list.find(p => p.has_key || p.local);
+    const actions = document.createElement('div'); actions.className = 'provider-actions';
     if (routed || keyed) {
       const add = document.createElement('button'); add.type = 'button'; add.className = 'text-button choose-models'; add.textContent = 'Choose models';
       add.addEventListener('click', event => { event.preventDefault(); if (routed) void openRouterModels(groupId); else if (keyed) { group.after(el('discover-panel')); void discoverModels(keyed); } });
-      const actions = document.createElement('div'); actions.className = 'provider-actions'; actions.append(add); summary.append(actions);
+      actions.append(add);
     }
+    // Remove sits on the card itself, so a provider the user no longer needs goes without opening the card first.
+    if (account || list.length) {
+      const remove = node('button', 'Remove', 'text-button danger remove-provider-group') as HTMLButtonElement; remove.type = 'button';
+      remove.setAttribute('aria-label', `Remove ${label}`);
+      remove.addEventListener('click', event => { event.preventDefault(); void (account ? disconnectAccount(account) : removeGroup(label, list)); });
+      actions.append(remove);
+    }
+    if (actions.childElementCount) summary.append(actions);
     summary.append(chevron);
     const rows = document.createElement('div'); rows.className = 'model-rows';
     if (account) {
@@ -709,7 +720,7 @@ function renderProviders() {
         const update = node('button', 'Update key', 'text-button') as HTMLButtonElement; update.type = 'button';
         update.addEventListener('click', () => { showChooser(); showKeyForm(keyProvider); }); actions.append(update);
       }
-      const disconnect = node('button', 'Disconnect', 'text-button danger') as HTMLButtonElement; disconnect.type = 'button'; disconnect.addEventListener('click', () => void disconnectAccount(account)); actions.append(disconnect); toolbar.append(actions); rows.append(toolbar);
+      toolbar.append(actions); rows.append(toolbar);
     }
     if (!list.length) rows.append(node('p', 'Connected and ready. Choose models to start using this provider.', 'provider-no-models'));
     rows.append(...list.map(modelRow));
@@ -1029,7 +1040,7 @@ function renderKeySources() {
 }
 field('provider-url').addEventListener('input', renderKeySources);
 // Discover every model a saved key can use (OpenRouter: free only), with suggested profiles, and add them in one go.
-type Discovered = { model: string; name: string; tier: string; skills: string[]; reasoning: boolean; context_window: number; free: boolean | null; description: string; added?: boolean };
+type Discovered = { model: string; name: string; tier: string; skills: string[]; reasoning: boolean; context_window: number; free: boolean | null; description: string; added?: boolean; connection_id?: string | null };
 let discoverSource: Provider | null = null;
 let discovered: Discovered[] = [];
 async function discoverModels(source: Provider, message = '') {
@@ -1176,7 +1187,7 @@ type AccountProvider = { id: string; name: string; flow: 'device' | 'redirect'; 
 type Account = { id: string; provider: string; name: string; label: string; active: boolean; auth_type: string };
 type KeyProvider = { id: string; name: string; prefix: string };
 type SignIn = { id: string; provider: string; status: 'waiting' | 'finishing' | 'done' | 'error'; error: string | null; url: string; user_code: string | null; result: { account: string; added: number } | null };
-let accountInfo: { available: boolean; error: string | null; providers: AccountProvider[]; key_providers: KeyProvider[]; provider_prefixes: Record<string, string>; router_status: string; accounts: Account[] } | null = null;
+let accountInfo: { available: boolean; error: string | null; providers: AccountProvider[]; key_providers: KeyProvider[]; provider_prefixes: Record<string, string>; router_status: string; router_url: string | null; accounts: Account[] } | null = null;
 let signIn: SignIn | null = null;
 let signInTimer: ReturnType<typeof setTimeout> | undefined;
 let connectMethod: 'account' | 'key' = 'account';
@@ -1281,10 +1292,19 @@ async function pollSignIn(p: AccountProvider) {
   signInTimer = setTimeout(() => void pollSignIn(p), 5000);
 }
 async function disconnectAccount(a: Account) {
-  if (!window.confirm(`Disconnect ${a.name}${a.label ? ` (${a.label})` : ''}? Its models are removed from L.E.O.`)) return;
+  if (!window.confirm(`Remove ${a.name}${a.label ? ` (${a.label})` : ''}? Its connection and its models are removed from L.E.O.`)) return;
   try {
     const result = await send<{ removed_models: number }>(`/accounts/${a.id}`, 'DELETE');
-    toast(`${a.name} disconnected${result.removed_models ? `, ${result.removed_models} models removed` : ''}`);
+    toast(`${a.name} removed${result.removed_models ? `, with ${result.removed_models} model${result.removed_models === 1 ? '' : 's'}` : ''}`);
+  } catch (e) { toast(errorText(e)); }
+  await loadSettings();
+}
+// A provider added by address and key, not through the router: its card is its models, so removing it removes each one.
+async function removeGroup(label: string, list: Provider[]) {
+  if (!window.confirm(`Remove ${label}? Its ${list.length} model${list.length === 1 ? ' is' : 's are'} removed from L.E.O.`)) return;
+  try {
+    for (const p of list) await send(`/connections/${p.id}`, 'DELETE');
+    toast(`${label} removed`);
   } catch (e) { toast(errorText(e)); }
   await loadSettings();
 }
@@ -1317,11 +1337,12 @@ el('router-key-form').addEventListener('submit', async event => {
 let pickerProvider = '';
 let pickerModels: Discovered[] = [];
 const pickerSelected = new Set<string>();
+const pickerRemove = new Set<string>();  // added models the person unticked
 let pickerRequest = 0;
 let pickerSaving = false;
 async function openRouterModels(provider: string) {
   const request = ++pickerRequest;
-  pickerProvider = provider; pickerModels = []; pickerSelected.clear();
+  pickerProvider = provider; pickerModels = []; pickerSelected.clear(); pickerRemove.clear();
   el('account-chooser').hidden = true; el('provider-form').hidden = true; el('discover-panel').hidden = true;
   el('router-model-picker').hidden = false;
   el('router-picker-title').textContent = `${providerName(provider)} models`;
@@ -1334,7 +1355,7 @@ async function openRouterModels(provider: string) {
     const result = await api<{ name: string; models: Discovered[] }>(`/model-providers/${encodeURIComponent(provider)}/models`);
     if (request !== pickerRequest) return;
     pickerModels = result.models;
-    el('router-picker-hint').textContent = `${result.models.length} available · Already added models stay connected.`;
+    el('router-picker-hint').textContent = `${result.models.length} available · Untick an added model to remove it.`;
     renderRouterModels(); field('router-model-search').focus({ preventScroll: true });
   } catch (e) {
     if (request === pickerRequest) { el('router-model-list').replaceChildren(); el('router-picker-feedback').textContent = errorText(e); }
@@ -1345,23 +1366,29 @@ function visiblePickerModels() {
   return pickerModels.filter(m => (!field('router-model-free').checked || m.free) && `${m.name} ${m.model}`.toLowerCase().includes(query));
 }
 function updatePickerCount() {
-  const count = pickerSelected.size;
-  el('router-model-count').textContent = `${count} selected`;
+  const adds = pickerSelected.size, removes = pickerRemove.size;
+  const models = (n: number) => `${n} model${n === 1 ? '' : 's'}`;
+  el('router-model-count').textContent = removes ? `${adds} to add · ${removes} to remove` : `${adds} selected`;
   const button = el<HTMLButtonElement>('router-model-save');
-  button.disabled = !count || pickerSaving;
-  button.textContent = pickerSaving ? 'Adding…' : count ? `Add ${count} model${count === 1 ? '' : 's'}` : 'Add models';
+  button.disabled = !(adds || removes) || pickerSaving;
+  button.textContent = pickerSaving ? 'Saving…' : adds && removes ? 'Save changes' : removes ? `Remove ${models(removes)}` : adds ? `Add ${models(adds)}` : 'Add models';
   el<HTMLButtonElement>('router-model-select').disabled = pickerSaving;
 }
 function renderRouterModels() {
   const visible = visiblePickerModels();
   el('router-model-list').replaceChildren(...visible.map(m => {
     const row = node('label', '', 'router-model-option');
-    const input = Object.assign(document.createElement('input'), { type: 'checkbox', checked: m.added || pickerSelected.has(m.model), disabled: Boolean(m.added) || pickerSaving });
-    input.setAttribute('aria-label', `Add ${m.name}`);
-    input.addEventListener('change', () => { input.checked ? pickerSelected.add(m.model) : pickerSelected.delete(m.model); updatePickerCount(); });
+    const removing = Boolean(m.added) && pickerRemove.has(m.model);
+    const input = Object.assign(document.createElement('input'), { type: 'checkbox', checked: m.added ? !removing : pickerSelected.has(m.model), disabled: pickerSaving });
+    input.setAttribute('aria-label', m.added ? `Keep ${m.name}` : `Add ${m.name}`);
+    input.addEventListener('change', () => {
+      if (m.added) { if (input.checked) pickerRemove.delete(m.model); else pickerRemove.add(m.model); renderRouterModels(); return; }
+      if (input.checked) pickerSelected.add(m.model); else pickerSelected.delete(m.model);
+      updatePickerCount();
+    });
     const text = node('span', '', 'router-model-name');
     text.append(node('strong', m.name.replace(/ \(free\)$/, '')), node('small', `${m.model.split('/').slice(1).join('/')} · ${compactTokens(m.context_window)} context`));
-    row.append(input, text, node('span', m.added ? 'Added ✓' : m.free ? 'Free' : 'Paid', 'model-price-badge'));
+    row.append(input, text, node('span', removing ? 'Will remove' : m.added ? 'Added ✓' : m.free ? 'Free' : 'Paid', 'model-price-badge'));
     return row;
   }));
   if (!visible.length) el('router-model-list').append(node('p', pickerModels.length ? 'No models match. Try another search or turn off Free only.' : 'No models are available from this provider yet.', 'provider-no-models'));
@@ -1377,14 +1404,20 @@ el('router-model-select').addEventListener('click', () => {
 });
 el('router-picker-close').addEventListener('click', () => { ++pickerRequest; el('router-model-picker').hidden = true; });
 el('router-model-save').addEventListener('click', async () => {
-  if (!pickerSelected.size || pickerSaving) return;
+  if (!(pickerSelected.size || pickerRemove.size) || pickerSaving) return;
   if (pickerSelected.size > 60) { el('router-picker-feedback').textContent = 'Choose up to 60 models at a time.'; return; }
   const provider = pickerProvider;
   pickerSaving = true; renderRouterModels(); el('router-picker-feedback').textContent = '';
   try {
-    const result = await send<{ created: Provider[] }>(`/model-providers/${encodeURIComponent(provider)}/models`, 'POST', { models: [...pickerSelected] });
+    let added = 0, removed = 0;
+    for (const m of pickerModels) {
+      if (!m.added || !m.connection_id || !pickerRemove.has(m.model)) continue;
+      await send(`/connections/${m.connection_id}`, 'DELETE'); removed++;
+    }
+    if (pickerSelected.size) added = (await send<{ created: Provider[] }>(`/model-providers/${encodeURIComponent(provider)}/models`, 'POST', { models: [...pickerSelected] })).created.length;
     ++pickerRequest; el('router-model-picker').hidden = true; openGroups.add(provider);
-    await loadSettings(); await loadAccounts(); toast(`${result.created.length} model${result.created.length === 1 ? '' : 's'} added`);
+    const n = (k: number) => `${k} model${k === 1 ? '' : 's'}`;
+    await loadSettings(); await loadAccounts(); toast([added && `${n(added)} added`, removed && `${n(removed)} removed`].filter(Boolean).join(' · ') || 'No changes');
   } catch (e) { el('router-picker-feedback').textContent = errorText(e); }
   finally { pickerSaving = false; if (!el('router-model-picker').hidden) renderRouterModels(); else updatePickerCount(); }
 });

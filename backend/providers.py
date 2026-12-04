@@ -12,6 +12,7 @@ import httpx
 SHARED_LIMIT = re.compile(r"free-models-per-day|usage limit has been reached", re.I)
 # L.E.O.'s relay saying the user's 9Router is down: every model behind it is, not just this one.
 ROUTER_DOWN = re.compile(r"9Router is not reachable", re.I)
+RELAY_PATH = "/api/cli/relay/"  # Where the CLI reaches models on the user's 9Router, through the L.E.O. server.
 
 
 class ProviderError(Exception):
@@ -292,6 +293,15 @@ def decode_chunk(protocol, data):
     return Chunk()
 
 
+def unreachable_message(base_url):
+    """Why nothing answered. A 9Router model is called through the L.E.O. server's relay, so when that server is off the
+    request never reached the model's provider: say which server to start rather than blame the provider."""
+    if RELAY_PATH in base_url:
+        server = base_url.split(RELAY_PATH, 1)[0]
+        return f"Cannot reach your L.E.O. server at {server}, which runs 9Router models; start it (and Docker) and try again"
+    return "Cannot reach the provider; check its URL and that the server is running"
+
+
 async def stream(provider, key, messages, max_tokens, timeout, transport=None, effort=None, tools=None):
     path, payload = make_request(provider, messages, max_tokens, effort, tools)
     finished = False
@@ -323,7 +333,7 @@ async def stream(provider, key, messages, max_tokens, timeout, transport=None, e
         if not finished:
             raise ProviderError("Provider stream ended before completion", True)
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-        raise ProviderError("Cannot reach the provider; check its URL and that the server is running", True, unreachable=True) from exc
+        raise ProviderError(unreachable_message(provider["base_url"]), True, unreachable=True) from exc
     except httpx.TimeoutException as exc:
         raise ProviderError("Provider timed out", True) from exc
     except httpx.HTTPError as exc:

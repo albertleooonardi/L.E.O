@@ -22,9 +22,10 @@ from rich.console import Group
 from rich.table import Table
 
 from . import NAME, __version__, models, theme
+from . import art as art_module
 from .account import Account, AccountError, SignedOut
 from .mentions import attach
-from .ui import (ANSWERS, TERMINAL, App, Renderer, answers, approval_view, choose_theme, clip_left, glyphs, home_path,
+from .ui import (ANSWERS, TERMINAL, App, Renderer, answers, approval_view, choose_theme, clip, clip_left, glyphs, home_path,
                  key_hint, models_table, parse_answer, pick, tree_panel)
 
 COMMANDS = ("login", "logout", "sync", "models", "resume", "update")
@@ -96,7 +97,8 @@ async def dispatch(args, account=None, transport=None):
             if not account.store().list_connections(account.user_id):
                 console.print(SIGN_IN_FIRST)
                 return 1
-            console.print(models_table(account.store(), account.user_id, glyphs(console), query=' '.join(args.command[1:])))
+            console.print(models_table(account.store(), account.user_id, glyphs(console),
+                                       query=' '.join(args.command[1:]), synced=account.config()))
             return 0
         if not args.task and not sys.stdin.isatty():
             console.print(Text('Interactive mode needs a terminal. Use leocode -p "your task" for scripts or pipes.', style='leo.warn'))
@@ -111,7 +113,7 @@ async def dispatch(args, account=None, transport=None):
         if args.task:
             return await one_shot(sessions, args.task, args.worktree, transport)
         app = App(sessions, account, console)
-        console.print(welcome(account, sessions, width=console.width))
+        show_welcome(account, sessions, console)
         if command == "resume":
             history = sessions.history()
             if not history:
@@ -226,22 +228,56 @@ async def ready(account, console, interactive=False, transport=None):
     return False
 
 
-def welcome(account, sessions, art=False, width=100):
-    """A compact starting point: project, account, model readiness, and approvals in a few lines."""
-    config, g = account.config(), glyphs()
+def welcome(account, sessions, art=True, width=100, reveal=None, glow=None, unicode=None):
+    """The starting card: the logo, then project, branch, models, mode, and account; on a narrow terminal, the same
+    facts as plain lines. `reveal` and `glow` are the logo's sweep (see art.sweep)."""
+    from rich import box as boxes
+    config, g = account.config(), glyphs(unicode=unicode)
+    unicode = g.dot == "●"
     count = len(models.usable(account))
-    parts = [Text(''), Text.assemble((NAME, 'leo.title'), (f'  v{__version__}', 'leo.muted')),
-             Text.assemble(('project  ', 'leo.muted'), (clip_left(home_path(sessions.project), max(width - 10, 4)), 'leo.accent'))]
-    if sessions.items and sessions.current and sessions.current.branch:
-        parts.append(Text.assemble(('branch   ', 'leo.muted'), sessions.current.branch))
-    parts.append(Text.assemble(('models   ', 'leo.muted'), (f'{count} agent-ready', 'leo.ok' if count else 'leo.warn')))
-    parts.append(Text.assemble(('mode     ', 'leo.muted'), ('autorun · edits and commands run without asking', 'leo.warn') if sessions.policy.autorun
-                              else ('ask before edits and commands', 'leo.muted')))
-    if config.get('username'):
-        parts.append(Text.assemble(('account  ', 'leo.muted'), config['username']))
-    parts += [Text(''), Text('Describe a task. @path adds context.', style='leo.muted'),
-              Text('/help commands · /models providers' if width >= 36 else '/help · /models', style='leo.muted'), Text('')]
-    return Group(*parts)
+    branch = sessions.current.branch if sessions.items and sessions.current else None
+    facts = [("project", Text(clip_left(home_path(sessions.project), max(width - 10, 4)), style="leo.accent")),
+             ("models", Text(f"{count} agent-ready", style="leo.ok" if count else "leo.warn")),
+             ("mode", Text("autorun", style="leo.warn") if sessions.policy.autorun else Text("asks before edits", style="leo.muted"))]
+    if branch:
+        facts.insert(1, ("branch", Text(branch)))
+    if config.get("username"):
+        facts.append(("account", Text(config["username"])))
+    hint = "/help commands · @ attach · ! shell" if width >= 44 else "/help · /models"
+    if not art or width < art_module.LOGO_MIN_WIDTH:
+        parts = [Text(""), Text.assemble((NAME, "leo.title"), (f"  v{__version__}", "leo.muted"))]
+        parts += [Text.assemble((f"{label:<9}", "leo.muted"), value) for label, value in facts]
+        parts += [Text(""), Text("Describe a task. @path adds context.", style="leo.muted"), Text(hint, style="leo.muted"), Text("")]
+        return Group(*parts)
+    inner = min(width, 78) - 6
+    columns = 2 if inner >= 64 else 1
+    grid = Table.grid(padding=(0, 2), expand=True)
+    for _ in range(columns):
+        grid.add_column(style="leo.muted", no_wrap=True, min_width=7)
+        grid.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+    project, rest = facts[0], facts[1:]
+    # The project gets a row of its own, so a long path keeps its folder name.
+    grid.add_row(project[0], Text(clip_left(home_path(sessions.project), max(inner - 9, 4)), style="leo.accent"),
+                 *([""] * (2 * columns - 2)))
+    for i in range(0, len(rest), columns):
+        row = rest[i:i + columns]
+        cells = []
+        for label, value in row + [("", Text(""))] * (columns - len(row)):
+            cells += [label, value]
+        grid.add_row(*cells)
+    tagline = Text.assemble((f"v{__version__}", "leo.accent"), (f"  {g.sep}  {art_module.TAGLINE}", "leo.muted"))
+    body = Group(art_module.logo(unicode, reveal, glow), tagline, Text(""), grid)
+    card = Panel(body, box=boxes.ROUNDED if unicode else boxes.ASCII, border_style="leo.border", padding=(0, 2),
+                 width=min(width, 78), title=Text(f" {NAME} ", style="leo.title"), title_align="left",
+                 subtitle=Text(f" {hint} ", style="leo.muted"), subtitle_align="right")
+    return Group(card, Text.assemble((f" {'✦' if unicode else '*'} tip  ", "leo.accent"),
+                                     (clip(art_module.tip(os.getpid()), max(min(width, 78) - 9, 4)), "leo.muted")), Text(""))
+
+
+def show_welcome(account, sessions, console):
+    """The welcome card, its logo drawn by a short sweep on a real terminal."""
+    art_module.sweep(console, lambda reveal, glow: welcome(account, sessions, width=console.width, reveal=reveal, glow=glow,
+                                                           unicode=glyphs(console).dot == "●"))
 
 
 async def one_shot(sessions, task, worktree=False, transport=None, stdin=None):

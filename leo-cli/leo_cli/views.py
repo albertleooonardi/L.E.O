@@ -1,14 +1,68 @@
 """Small terminal views that adapt to the width available at render time."""
+import time
 from collections import OrderedDict
+from datetime import datetime
 
 from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 
+from backend.providers import quota_group
+
 
 class ModelList:
-    def __init__(self, connections, glyphs, query=''):
+    def __init__(self, connections, glyphs, query='', *, request_quotas=None, synced=None):
         self.connections, self.g, self.query = connections, glyphs, query.strip().lower()
+        self.request_quotas, self.synced = request_quotas or {}, synced or {}
+
+    def allowance(self, label, detail, width, percent=None):
+        style = 'leo.muted' if percent is None else 'leo.warn' if percent <= 20 else 'leo.ok'
+        line = Text('  ')
+        if percent is not None and width >= 46:
+            filled = round(percent / 10)
+            if 0 < percent < 100:
+                filled = max(1, min(9, filled))
+            full, empty = ('█', '░') if self.g.dot == '●' else ('#', '-')
+            line.append(full * filled, style)
+            line.append(empty * (10 - filled) + '  ', 'leo.muted')
+        line.append(label, style)
+        if detail:
+            line.append(f' · {detail}', 'leo.muted')
+        return line
+
+    def quota_lines(self, provider, route, group, width):
+        if provider == 'ChatGPT (Codex)' and route == '9Router':
+            synced_at = self.synced.get('codex_quota_at')
+            seen = f'as of {datetime.fromtimestamp(synced_at):%H:%M}' if synced_at else ''
+            now = time.time()
+            shown = False
+            for window in self.synced.get('codex_quota', []):
+                reset = window.get('reset_at')
+                if reset is not None and reset <= now:
+                    continue
+                percent = window['percent_left']
+                reset_label = f'resets {datetime.fromtimestamp(reset):%d %b %H:%M}' if reset else ''
+                detail = ' · '.join(word for word in (reset_label, seen) if word)
+                yield self.allowance(f"{window['window']} {percent:g}% left", detail, width, percent)
+                shown = True
+            if not shown:
+                yield self.allowance('Token balance unavailable', '', width)
+        if provider == 'OpenRouter':
+            keys = {quota_group(c) for c in group if c['free'] and not c['local']}
+            estimates = [self.request_quotas[key] for key in keys if key in self.request_quotas]
+            if len(keys) == 1 and estimates:
+                used, limit, reset = estimates[0]
+                if reset:
+                    detail = f'retry {datetime.fromtimestamp(reset):%d %b %H:%M}'
+                    yield self.allowance('Free models rate limited', detail, width, 0)
+                elif limit:
+                    left = max(0, limit - used)
+                    yield self.allowance(f'~{left}/{limit} requests left', 'free models · device estimate', width, left / limit * 100)
+                else:
+                    unit = 'request' if used == 1 else 'requests'
+                    yield self.allowance(f'{used} completed {unit} this UTC day', 'this device · limit unavailable', width)
+            else:
+                yield self.allowance('Request balance unavailable', '', width)
 
     def __rich_console__(self, console, options):
         width, g = options.max_width, self.g
@@ -26,7 +80,9 @@ class ModelList:
         for (provider, route), group in groups.items():
             yield Text('')
             yield Text.assemble((provider, 'bold'), (f'  {route} · {len(group)} model' + ('s' if len(group) != 1 else ''), 'leo.muted'))
-            table = Table(box=None, show_header=width >= 72, padding=(0, 1), expand=True, header_style='leo.muted')
+            yield from self.quota_lines(provider, route, group, width)
+            table = Table(box=None, show_header=width >= 72, padding=(0, 1), width=min(width, 92), expand=True,
+                          header_style='leo.muted')
             table.add_column('Model', ratio=1, overflow='fold')
             if width >= 72:
                 for name in ('Strength', 'Tools', 'Cost'):

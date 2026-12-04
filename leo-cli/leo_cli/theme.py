@@ -3,6 +3,8 @@
 The choice is saved in config.json (`theme`) and can be changed with /theme.
 """
 from prompt_toolkit.styles import Style
+from rich.style import Style as RichStyle
+from rich.syntax import PygmentsSyntaxTheme
 from rich.theme import Theme
 
 STYLES = ("accent", "muted", "ok", "warn", "error", "brand")
@@ -81,9 +83,32 @@ def rich_theme(value):
     return Theme(styles)
 
 
+class Readable(PygmentsSyntaxTheme):
+    """A Pygments theme whose plain text (and anything drawn in that same colour) takes the terminal's own text colour.
+
+    Light themes draw plain text black and dark ones near-white; on the other kind of terminal that text would vanish."""
+
+    def __init__(self, name):
+        super().__init__(name)
+        from pygments.token import Token
+        self._plain = super().get_style_for_token(Token).color
+
+    def get_style_for_token(self, token_type):
+        style = super().get_style_for_token(token_type)
+        if style.color is not None and (style.color == self._plain or style.color.name in ("#000000", "#ffffff")):
+            return style + RichStyle(color="default")
+        return style
+
+
+_readable = {}
+
+
 def code():
     """The syntax-highlighting theme for code, diffs, and Markdown code blocks."""
-    return THEMES[_active["name"]]["code"]
+    name = THEMES[_active["name"]]["code"]
+    if name not in _readable:
+        _readable[name] = Readable(name)
+    return _readable[name]
 
 
 def prompt_style(value=None):
