@@ -93,13 +93,13 @@ test('a failed older usage request does not show an error over newer data', asyn
   await expect(page.locator('#usage-updated')).toContainText('Updated');
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
-  await page.route('**/api/usage?range=30d', async route => { await gate; await route.fulfill({ status: 500, json: { detail: 'late failure' } }); });
-  await page.getByLabel('Date range').selectOption('30d'); // Held back until the newer request has finished.
+  await page.route('**/api/usage?range=7d', async route => { await gate; await route.abort('failed'); });
+  await page.getByLabel('Date range').selectOption('7d'); // Held back until the newer request has finished.
   const newer = page.waitForResponse(response => response.url().includes('/api/usage?range=today'));
   await page.getByLabel('Date range').selectOption('today');
   await newer;
   await expect(page.locator('#toast')).toBeHidden();
-  const older = page.waitForResponse(response => response.url().includes('range=30d'));
+  const older = page.waitForEvent('requestfailed', request => request.url().includes('range=7d'));
   release();
   await older;
   await page.waitForTimeout(200);
