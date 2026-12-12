@@ -1,17 +1,23 @@
 import hashlib
+import hmac
 import json
 import os
 import re
 import time
 import tempfile
+import threading
 import uuid
 from urllib.parse import urlsplit
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+from itertools import groupby
 
 from cryptography.fernet import Fernet
 from sqlalchemy import (JSON, Boolean, Column, Float, Integer, MetaData, String, Table, Text, UniqueConstraint,
                         and_, create_engine, delete, event, func, insert, inspect, or_, select, text, update)
-from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 
+from .allowances import STATES, display_row, observation, state
+from .providers import allowance_scope, gemini_day
 from .config import Config
 from .router import STARTER_SKILLS
 from .schemas import Preferences
@@ -47,6 +53,7 @@ events = Table("events", metadata,
 calls = Table("calls", metadata,
     Column("id", String(36), primary_key=True), Column("run_id", String(36), index=True, nullable=False),
     Column("stage", String(80), nullable=False), Column("provider", String(80), nullable=False),
+    Column("connection_id", String(36)),
     Column("model", String(160), nullable=False), Column("status", String(20), nullable=False),
     Column("input_tokens", Integer, nullable=False), Column("output_tokens", Integer, nullable=False),
     Column("reserved_tokens", Integer, nullable=False), Column("reserved_cost", Float, nullable=False),
@@ -84,9 +91,79 @@ cli_devices = Table("cli_devices", metadata,
 cli_usage = Table("cli_usage", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True), Column("user_id", String(36), index=True, nullable=False),
     Column("device_id", String(36), nullable=False), Column("session", String(64), nullable=False), Column("model", String(160), nullable=False),
-    Column("connection", String(120), nullable=False), Column("calls", Integer, nullable=False), Column("input_tokens", Integer, nullable=False),
+    Column("connection", String(120), nullable=False), Column("connection_id", String(36)),
+    Column("calls", Integer, nullable=False), Column("input_tokens", Integer, nullable=False),
     Column("output_tokens", Integer, nullable=False), Column("cost", Float, nullable=False), Column("estimated", Boolean, nullable=False),
     Column("at", Float, nullable=False))
+cli_usage_receipts = Table("cli_usage_receipts", metadata,
+    Column("user_id", String(36), primary_key=True), Column("device_id", String(36), primary_key=True),
+    Column("entry_id", String(64), primary_key=True), Column("at", Float, nullable=False))
+allowances = Table("allowances", metadata,
+    Column("user_id", String(36), primary_key=True), Column("scope", String(200), primary_key=True),
+    Column("unit", String(16), primary_key=True), Column("window", String(32), primary_key=True),
+    Column("source", String(16), primary_key=True), Column("used", Float), Column("limit", Float),
+    Column("left", Float), Column("resets_at", Float), Column("as_of", Float, nullable=False),
+    Column("device_id", String(36)))
+DAILY_SUMS = ("calls", "failed", "input_tokens", "output_tokens", "cost")
+usage_daily = Table("usage_daily", metadata,
+    Column("user_id", String(36), primary_key=True), Column("day", String(10), primary_key=True),
+    Column("model", String(160), primary_key=True), Column("connection", String(120), primary_key=True),
+    Column("origin", String(40), primary_key=True), Column("provider", String(120)),
+    Column("calls", Integer, nullable=False),
+    Column("failed", Integer, nullable=False), Column("input_tokens", Integer, nullable=False),
+    Column("output_tokens", Integer, nullable=False), Column("cost", Float, nullable=False),
+    Column("estimated", Boolean, nullable=False))
+# Requests per Gemini quota day (Pacific time), kept apart from the call rows so deleting a conversation cannot lower the count.
+quota_days = Table("quota_days", metadata,
+    Column("user_id", String(36), primary_key=True), Column("day", String(10), primary_key=True),
+    Column("model", String(160), primary_key=True), Column("connection", String(120), primary_key=True),
+    Column("calls", Integer, nullable=False))
+
+
+def utc_day(at):
+    return datetime.fromtimestamp(at, timezone.utc).date().isoformat()
+
+
+def upsert(db, table, row):
+    if db.dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as dialect_insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert as dialect_insert
+    return dialect_insert(table).values(**row)
+
+
+def quota_day(at):
+    """The label of the provider's quota day containing `at`: the Pacific calendar date Gemini resets on."""
+    return datetime.fromtimestamp(at, ZoneInfo("America/Los_Angeles")).date().isoformat()
+
+
+def record_daily(db, user_id, origin, entry):
+    if not user_id:
+        return
+    quota = upsert(db, quota_days, dict(user_id=user_id, day=quota_day(entry["at"]), model=entry["model"],
+                                        connection=entry.get("connection_id") or entry["connection"], calls=entry.get("calls", 0)))
+    db.execute(quota.on_conflict_do_update(index_elements=list(quota_days.primary_key),
+                                           set_={"calls": quota_days.c.calls + quota.excluded.calls}))
+    row = {key: entry.get(key, 0) for key in DAILY_SUMS}
+    row.update(user_id=user_id, origin=origin, day=utc_day(entry["at"]), model=entry["model"],
+               connection=entry.get("connection_id") or entry["connection"],
+               provider=entry["connection"], estimated=entry["estimated"])
+    statement = upsert(db, usage_daily, row)
+    db.execute(statement.on_conflict_do_update(
+        index_elements=list(usage_daily.primary_key),
+        set_={**{key: usage_daily.c[key] + statement.excluded[key] for key in DAILY_SUMS},
+              "estimated": or_(usage_daily.c.estimated, statement.excluded.estimated), "provider": statement.excluded.provider}))
+
+
+def daily_web(db, row):
+    complete = row["status"] == "completed"
+    record_daily(db, row["user_id"], "web", dict(
+        calls=1, failed=int(not complete), model=row["model"], connection=row["provider"], connection_id=row.get("connection_id"),
+        at=row["created_at"], input_tokens=row["input_tokens"] if complete else 0,
+        output_tokens=row["output_tokens"] if complete else 0, estimated=row["estimated"],
+        cost=row["cost"] if complete else row["reserved_cost"]))
+
+
 # Each user's own 9Router (run by sandboxd); the password is encrypted like API keys.
 routers = Table("routers", metadata,
     Column("user_id", String(36), primary_key=True), Column("url", String(255), nullable=False),
@@ -101,6 +178,9 @@ user_sessions = Table("user_sessions", metadata,
     Column("token_hash", String(255), unique=True, index=True, nullable=False), Column("expires_at", Float, nullable=False),
     Column("created_at", Float, nullable=False))
 
+CLI_DEVICE_IDLE_SECONDS = 90 * 24 * 60 * 60
+MODEL_USAGE_TTL = 60
+
 TERMINAL = {"completed", "failed", "cancelled"}
 
 
@@ -113,20 +193,30 @@ class LostLease(Exception):
 
 
 class Store:
-    def __init__(self, config: Config, encryption_key: str | None = None):
+    def __init__(self, config: Config, encryption_key: str | None = None, *, legacy_local_quotas=False):
         self.config = config
+        self.legacy_local_quotas = legacy_local_quotas
         args = {"check_same_thread": False, "timeout": 30} if config.database_url.startswith("sqlite") else {}
         self.engine = create_engine(config.database_url, connect_args=args, pool_pre_ping=True)
+        # Every write goes through `self.writing`. On SQLite its transactions start with BEGIN IMMEDIATE, which takes the
+        # write lock up front and waits for it (busy_timeout). A deferred BEGIN that reads first and writes later has to
+        # upgrade its lock, and when two connections both try, SQLite fails one at once with "database is locked"
+        # instead of waiting. Reads (self.engine.connect()) keep a deferred BEGIN, so they never block each other.
+        self.writing = self.engine.execution_options(leo_write=True)
         if args:
             @event.listens_for(self.engine, "connect")
             def configure_sqlite(conn, _):
+                conn.isolation_level = None  # The driver must not issue its own BEGIN; the "begin" listener does.
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA busy_timeout=30000")
-        # Check whether the skills table already exists before create_all, so we
-        # seed starter skills only on brand-new databases (not on every restart).
-        seed_skills = not inspect(self.engine).has_table("skills")
-        metadata.create_all(self.engine)
-        self._add_user_id_columns()
+
+            @event.listens_for(self.engine, "begin")
+            def begin_sqlite(conn):
+                conn.exec_driver_sql("BEGIN IMMEDIATE" if conn.get_execution_options().get("leo_write") else "BEGIN")
+        self.migrate()
+        self._usage_lock = threading.Lock()
+        self._usage_expires = 0
+        self._usage_cache = {}
         key = encryption_key or os.getenv("LEO_ENCRYPTION_KEY")  # L.E.O.C.O.D.E passes the key from the OS keychain.
         if not key:
             path = config.data_dir / "secret.key"
@@ -143,52 +233,127 @@ class Store:
                     os.unlink(temporary)
             key = path.read_text().strip()
         self.cipher = Fernet(key.encode())
-        try:
-            with self.engine.begin() as db:
-                if not db.execute(select(settings)).first():
-                    db.execute(insert(settings).values(id=1, config=Preferences().model_dump()))
-        except IntegrityError:
-            pass  # API and worker can initialize concurrently.
+        self._scope_key = hashlib.sha256(key.encode()).digest()
+
+    def migrate(self):
+        """Apply pending revisions atomically before this process starts serving or claiming runs."""
+        with self.writing.begin() as db:
+            if db.dialect.name == "postgresql":
+                db.execute(text("SELECT pg_advisory_xact_lock(1279610625)"))
+            db.execute(text("CREATE TABLE IF NOT EXISTS leo_schema_version (version INTEGER PRIMARY KEY)"))
+            version = db.execute(text("SELECT version FROM leo_schema_version")).scalar() or 0
+            revisions = (self._baseline_schema, self._remove_run_secrets, self._retention_indexes, self._allowance_schema, self._usage_receipt_schema, self._usage_connection_schema)
+            if version > len(revisions):
+                raise RuntimeError(f"Database schema version {version} requires a newer version of L.E.O.")
+            for number, apply in enumerate(revisions[version:], start=version + 1):
+                apply(db)
+                db.execute(text("DELETE FROM leo_schema_version"))
+                db.execute(text("INSERT INTO leo_schema_version(version) VALUES (:version)"), {"version": number})
+
+    @staticmethod
+    def _allowance_schema(db):
+        allowances.create(db, checkfirst=True)
+        usage_daily.create(db, checkfirst=True)
+        Store._usage_connection_schema(db)
+        for row in db.execute(select(calls, runs.c.user_id).join(runs, calls.c.run_id == runs.c.id)
+                              .where(calls.c.status != "started")).mappings():
+            daily_web(db, row)
+        for row in db.execute(select(cli_usage)).mappings():
+            record_daily(db, row["user_id"], f"cli:{row['device_id']}", row)
+
+    @staticmethod
+    def _usage_receipt_schema(db):
+        cli_usage_receipts.create(db, checkfirst=True)
+
+    @staticmethod
+    def _usage_connection_schema(db):
+        inspector = inspect(db)
+        for table, column, size in (("calls", "connection_id", 36), ("cli_usage", "connection_id", 36),
+                                    ("usage_daily", "provider", 120)):
+            if column not in {field["name"] for field in inspector.get_columns(table)}:
+                db.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} VARCHAR({size})"))
+
+    @staticmethod
+    def _baseline_schema(db):
+        existing = inspect(db)
+        seed_skills = not existing.has_table("skills")
+        metadata.create_all(db)
+        additions = {
+            "connections": {"user_id": "VARCHAR(36)"},
+            "conversations": {"user_id": "VARCHAR(36)"},
+            "runs": {"user_id": "VARCHAR(36)"},
+            "users": {"email": "VARCHAR(255)", "display_name": "VARCHAR(120)", "avatar_url": "TEXT"},
+        }
+        for table, columns in additions.items():
+            known = {column["name"] for column in existing.get_columns(table)}
+            for name, kind in columns.items():
+                if name not in known:
+                    db.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {kind}"))
+        for table in ("connections", "conversations", "runs", "user_sessions"):
+            db.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_user_id ON {table} (user_id)"))
+        db.execute(delete(user_sessions).where(func.length(user_sessions.c.token_hash) != 64))
+        for statement in (
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_user_sessions_token_hash ON user_sessions (token_hash)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email ON users (email)",
+            "CREATE INDEX IF NOT EXISTS ix_calls_status_model ON calls (status, model)",
+            "CREATE INDEX IF NOT EXISTS ix_runs_claim ON runs (status, lease_until, created_at)",
+        ):
+            db.execute(text(statement))
+        if not db.execute(select(settings.c.id).limit(1)).first():
+            db.execute(insert(settings).values(id=1, config=Preferences().model_dump()))
         if seed_skills:
-            # Only when the table is new, so skills an owner deleted stay deleted.
-            try:
-                with self.engine.begin() as db:
-                    for position, skill in enumerate(STARTER_SKILLS):
-                        db.execute(insert(skills).values(id=skill["id"], position=position,
-                                                         config={k: v for k, v in skill.items() if k != "id"} | {"enabled": True}))
-            except IntegrityError:
-                pass
+            for position, skill in enumerate(STARTER_SKILLS):
+                db.execute(insert(skills).values(id=skill["id"], position=position,
+                                                config={k: v for k, v in skill.items() if k != "id"} | {"enabled": True}))
 
-    def _add_user_id_columns(self):
-        """Add user_id (and the session/ownership indexes) to databases created before accounts existed."""
-        for table in ("connections", "conversations", "runs"):
-            self._migrate(lambda: "user_id" in {c["name"] for c in inspect(self.engine).get_columns(table)},
-                          f"ALTER TABLE {table} ADD COLUMN user_id VARCHAR(36)")
-            self._migrate(None, f"CREATE INDEX IF NOT EXISTS ix_{table}_user_id ON {table} (user_id)")
-        with self.engine.begin() as db:
-            # Sessions issued before tokens were stored as SHA-256 digests can never match again.
-            db.execute(delete(user_sessions).where(func.length(user_sessions.c.token_hash) != 64))
-        self._migrate(None, "CREATE UNIQUE INDEX IF NOT EXISTS ix_user_sessions_token_hash ON user_sessions (token_hash)")
-        self._migrate(None, "CREATE INDEX IF NOT EXISTS ix_user_sessions_user_id ON user_sessions (user_id)")
-        for column, kind in (("email", "VARCHAR(255)"), ("display_name", "VARCHAR(120)"), ("avatar_url", "TEXT")):
-            self._migrate(lambda: column in {c["name"] for c in inspect(self.engine).get_columns("users")},
-                          f"ALTER TABLE users ADD COLUMN {column} {kind}")
-        self._migrate(None, "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email ON users (email)")
+    @staticmethod
+    def _remove_run_secrets(db):
+        cursor = ""
+        while batch := db.execute(select(runs.c.id, runs.c.state).where(runs.c.id > cursor)
+                                  .order_by(runs.c.id).limit(200)).all():
+            for run_id, state in batch:
+                providers = state.get("providers") or []
+                if any("secret" in provider for provider in providers):
+                    state["providers"] = [{k: v for k, v in provider.items() if k != "secret"} for provider in providers]
+                    db.execute(update(runs).where(runs.c.id == run_id).values(state=state))
+            cursor = batch[-1].id
 
-    def _migrate(self, done, statement):
-        """Apply one schema change unless `done()` says it is already there (None: the statement is idempotent)."""
-        if done and done():
-            return
-        try:
-            with self.engine.begin() as db:
-                db.execute(text(statement))
-        except (OperationalError, ProgrammingError, IntegrityError):
-            # The API and worker can start together; the other process may have applied it first.
-            if done is None:
-                with self.engine.begin() as db:
-                    db.execute(text(statement))  # IF NOT EXISTS is a no-op once the other process has committed.
-            elif not done():
-                raise
+    @staticmethod
+    def _retention_indexes(db):
+        for statement in (
+            "CREATE INDEX IF NOT EXISTS ix_runs_retention ON runs (status, updated_at)",
+            "CREATE INDEX IF NOT EXISTS ix_events_retention ON events (created_at)",
+            "CREATE INDEX IF NOT EXISTS ix_calls_retention ON calls (created_at)",
+            "CREATE INDEX IF NOT EXISTS ix_cli_usage_retention ON cli_usage (at)",
+        ):
+            db.execute(text(statement))
+
+    def prune_history(self, now=None, batch_size=1000):
+        """Remove one bounded batch per policy. Active runs and conversation messages are preserved."""
+        now = time.time() if now is None else now
+        config = self.config
+        terminal = select(runs.c.id).where(runs.c.status.in_(TERMINAL))
+        with self.writing.begin() as db:
+            if config.event_retention_days:
+                old_events = select(events.c.id).where(events.c.created_at < now - config.event_retention_days * 86400,
+                                                       events.c.run_id.in_(terminal)).order_by(events.c.created_at)
+                db.execute(delete(events).where(events.c.id.in_(old_events.limit(batch_size))))
+            if config.usage_retention_days:
+                cutoff = now - config.usage_retention_days * 86400
+                old_calls = select(calls.c.id).where(calls.c.created_at < cutoff, calls.c.run_id.in_(terminal)).order_by(calls.c.created_at)
+                old_usage = select(cli_usage.c.id).where(cli_usage.c.at < cutoff).order_by(cli_usage.c.at)
+                db.execute(delete(calls).where(calls.c.id.in_(old_calls.limit(batch_size))))
+                db.execute(delete(cli_usage).where(cli_usage.c.id.in_(old_usage.limit(batch_size))))
+                db.execute(delete(usage_daily).where(usage_daily.c.day < utc_day(cutoff)))
+                db.execute(delete(quota_days).where(quota_days.c.day < quota_day(now - 3 * 86400)))
+            if config.run_retention_days:
+                old_runs = terminal.where(runs.c.updated_at < now - config.run_retention_days * 86400)
+                ids = db.execute(old_runs.order_by(runs.c.updated_at).limit(min(batch_size, 500))).scalars().all()
+                if ids:
+                    db.execute(delete(events).where(events.c.run_id.in_(ids)))
+                    db.execute(delete(calls).where(calls.c.run_id.in_(ids)))
+                    db.execute(delete(runs).where(runs.c.id.in_(ids)))
+            db.execute(delete(cli_logins).where(cli_logins.c.expires_at < now))
 
     # -- preferences ------------------------------------------------------
 
@@ -203,7 +368,7 @@ class Store:
         return value
 
     def set_preferences(self, value):
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             known = set(db.execute(select(connections.c.id)).scalars())
             for name in ("generator_id", "planner_id", "reviewer_id"):
                 if value.get(name) and value[name] not in known:
@@ -215,7 +380,7 @@ class Store:
 
     def create_user(self, username: str, password_hash: str, email=None, display_name=None, avatar_url=None) -> dict:
         user_id = str(uuid.uuid4())
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(insert(users).values(id=user_id, username=username, password_hash=password_hash, created_at=time.time(),
                                             email=email, display_name=display_name, avatar_url=avatar_url))
         return self.get_user(user_id)
@@ -234,7 +399,7 @@ class Store:
         return dict(row) if row else None
 
     def update_user(self, user_id: str, **values) -> None:
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(update(users).where(users.c.id == user_id).values(**values))
 
     # -- OAuth identities -------------------------------------------------
@@ -245,7 +410,7 @@ class Store:
         return dict(row) if row else None
 
     def link_identity(self, user_id: str, provider: str, subject: str, email: str | None) -> None:
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(insert(identities).values(id=str(uuid.uuid4()), user_id=user_id, provider=provider, subject=subject,
                                                  email=email, created_at=time.time()))
 
@@ -255,7 +420,7 @@ class Store:
         return [dict(r) for r in rows]
 
     def unlink_identity(self, user_id: str, provider: str) -> int:
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             return db.execute(delete(identities).where(identities.c.user_id == user_id, identities.c.provider == provider)).rowcount
 
     # -- connectors (remote MCP servers) ------------------------------------
@@ -276,14 +441,14 @@ class Store:
 
     def create_connector(self, user_id: str, config: dict, secret: dict | None = None) -> dict:
         connector_id = str(uuid.uuid4())
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(insert(connectors).values(id=connector_id, user_id=user_id, config=config, created_at=time.time(),
                                                  secret=self.cipher.encrypt(json.dumps(secret).encode()).decode() if secret else None))
         return self.get_connector(connector_id, user_id)
 
     def update_connector(self, connector_id: str, user_id: str, config: dict | None = None, secret: dict | None = None) -> dict:
         """Merge `config` into the stored settings; `secret` replaces the stored secret ({} clears it)."""
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             row = db.execute(select(connectors).where(connectors.c.id == connector_id, connectors.c.user_id == user_id)).mappings().first()
             if not row:
                 raise KeyError(connector_id)
@@ -297,14 +462,14 @@ class Store:
         return self.get_connector(connector_id, user_id)
 
     def delete_connector(self, connector_id: str, user_id: str) -> None:
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             if not db.execute(delete(connectors).where(connectors.c.id == connector_id, connectors.c.user_id == user_id)).rowcount:
                 raise KeyError(connector_id)
 
     # -- L.E.O.C.O.D.E devices ------------------------------------------------
 
     def create_cli_login(self, device_hash: str, user_code: str, device_name: str, expires_at: float) -> None:
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(delete(cli_logins).where(cli_logins.c.expires_at < time.time() - 3600))
             db.execute(insert(cli_logins).values(id=device_hash, user_code=user_code, device_name=device_name, status="pending",
                                                  created_at=time.time(), expires_at=expires_at))
@@ -317,7 +482,7 @@ class Store:
 
     def answer_cli_login(self, user_code: str, user_id: str, approved: bool, token: str | None = None) -> dict | None:
         """Allow (registering the device under `token`) or deny a pending login; None if it is gone, expired, or answered."""
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             row = db.execute(select(cli_logins).where(cli_logins.c.user_code == user_code)).mappings().first()
             if not row or row["status"] != "pending" or row["expires_at"] < time.time():
                 return None
@@ -332,43 +497,158 @@ class Store:
 
     def take_cli_token(self, device_hash: str) -> str | None:
         """The approved login's token, exactly once."""
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             row = db.execute(select(cli_logins).where(cli_logins.c.id == device_hash, cli_logins.c.status == "approved")).mappings().first()
             if not row or not row["token"]:
                 return None
             db.execute(delete(cli_logins).where(cli_logins.c.id == device_hash))
         return self.cipher.decrypt(row["token"].encode()).decode()
 
+    @staticmethod
+    def _active_cli_devices(now):
+        return and_(cli_devices.c.revoked_at.is_(None),
+                    func.coalesce(cli_devices.c.last_used_at, cli_devices.c.created_at) > now - CLI_DEVICE_IDLE_SECONDS)
+
     def cli_device(self, token: str) -> dict | None:
-        """The signed-in, unrevoked device for this token; records that it was used."""
+        """Look up the device and renew its inactivity window in one write."""
+        if not token:
+            return None
         digest = hashlib.sha256(token.encode()).hexdigest()
-        with self.engine.begin() as db:
-            row = db.execute(select(cli_devices).where(cli_devices.c.token_hash == digest, cli_devices.c.revoked_at.is_(None))).mappings().first()
-            if row:
-                db.execute(update(cli_devices).where(cli_devices.c.id == row["id"]).values(last_used_at=time.time()))
-        return dict(row) if row else None
+        now = time.time()
+        with self.writing.begin() as db:
+            query = update(cli_devices).where(cli_devices.c.token_hash == digest, self._active_cli_devices(now))
+            row = db.execute(query.values(last_used_at=now).returning(cli_devices)).mappings().first()
+            return dict(row) if row else None
 
     def list_cli_devices(self, user_id: str) -> list[dict]:
         with self.engine.connect() as db:
-            rows = db.execute(select(cli_devices).where(cli_devices.c.user_id == user_id, cli_devices.c.revoked_at.is_(None))
+            rows = db.execute(select(cli_devices).where(cli_devices.c.user_id == user_id, self._active_cli_devices(time.time()))
                               .order_by(cli_devices.c.created_at)).mappings().all()
         return [{key: r[key] for key in ("id", "name", "created_at", "last_used_at")} for r in rows]
 
     def revoke_cli_device(self, device_id: str, user_id: str) -> None:
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             if not db.execute(update(cli_devices).where(cli_devices.c.id == device_id, cli_devices.c.user_id == user_id,
                                                         cli_devices.c.revoked_at.is_(None)).values(revoked_at=time.time())).rowcount:
                 raise KeyError(device_id)
 
-    def add_cli_usage(self, user_id: str, device_id: str, entries: list[dict]) -> None:
-        with self.engine.begin() as db:
-            for entry in entries:
-                db.execute(insert(cli_usage).values(user_id=user_id, device_id=device_id, **entry))
+    def save_allowances(self, user_id, scope, observations, device_id=None):
+        if not user_id or not observations:
+            return
+        with self.writing.begin() as db:
+            self._save_allowances(db, user_id, scope, observations, device_id)
 
-    def cli_usage_report(self, user_id: str) -> dict:
+    @staticmethod
+    def _save_allowances(db, user_id, scope, observations, device_id=None):
+        for row in observations:
+            insert_row = upsert(db, allowances, dict(row, user_id=user_id, scope=scope, device_id=device_id))
+            db.execute(insert_row.on_conflict_do_update(
+                index_elements=list(allowances.primary_key),
+                set_={key: insert_row.excluded[key] for key in ("used", "limit", "left", "resets_at", "as_of", "device_id")},
+                where=allowances.c.as_of < insert_row.excluded.as_of))
+
+    def allowance_observations(self, user_id, since):
+        with self.engine.connect() as db:
+            query = select(allowances).where(allowances.c.user_id == user_id, allowances.c.as_of > since)
+            return [{k: v for k, v in row.items() if k not in ("user_id", "device_id")}
+                    for row in db.execute(query.order_by(allowances.c.as_of)).mappings()]
+
+    def allowance_report(self, user_id):
+        now = time.time()
+        groups = {}
+        for model in self.list_connections(user_id):
+            scope = allowance_scope(model)
+            group = groups.setdefault(scope, dict(scope=scope, label=model["name"], models=[], connections=[],
+                                                   state="unlimited", allowances=[], names=set(), gemini=False))
+            group["models"].append(model["model"])
+            group["connections"].append(model["id"])
+            group["names"].add(model["name"])
+            group["gemini"] |= urlsplit(model["base_url"]).hostname == "generativelanguage.googleapis.com"
+            if not model["local"]:
+                group["state"] = "unknown"
+        with self.engine.connect() as db:
+            query = select(allowances).where(allowances.c.user_id == user_id).order_by(
+                allowances.c.scope, allowances.c.unit, allowances.c.window)
+            for (scope, _, _), rows in groupby(db.execute(query).mappings(), lambda r: (r["scope"], r["unit"], r["window"])):
+                group = groups.get(scope)
+                if not group or group["state"] == "unlimited":
+                    continue
+                def count(since):
+                    if group["gemini"] and since == gemini_day(now)[0]:
+                        # Counted when each call is made, so deleted conversations still count; rows from before that was kept add to it.
+                        kept = db.scalar(select(func.coalesce(func.sum(quota_days.c.calls), 0)).where(
+                            quota_days.c.user_id == user_id, quota_days.c.day == quota_day(since), quota_days.c.model.in_(group["models"]),
+                            quota_days.c.connection.in_([*group["connections"], *group["names"]])))
+                        return max(kept, count_rows(since))
+                    return count_rows(since)
+
+                def count_rows(since):
+                    if since == now - now % 86400:
+                        return db.scalar(select(func.coalesce(func.sum(usage_daily.c.calls), 0)).where(
+                            usage_daily.c.user_id == user_id, usage_daily.c.day == utc_day(since),
+                            usage_daily.c.model.in_(group["models"]),
+                            usage_daily.c.connection.in_([*group["connections"], *group["names"]])))
+                    web = db.scalar(select(func.count()).select_from(calls.join(runs, calls.c.run_id == runs.c.id)).where(
+                        runs.c.user_id == user_id, calls.c.model.in_(group["models"]), calls.c.created_at >= since,
+                        or_(calls.c.connection_id.in_(group["connections"]),
+                            and_(calls.c.connection_id.is_(None), calls.c.provider.in_(group["names"])))))
+                    cli = db.scalar(select(func.coalesce(func.sum(cli_usage.c.calls), 0)).where(
+                        cli_usage.c.user_id == user_id, cli_usage.c.model.in_(group["models"]), cli_usage.c.at >= since,
+                        or_(cli_usage.c.connection_id.in_(group["connections"]),
+                            and_(cli_usage.c.connection_id.is_(None), cli_usage.c.connection.in_(group["names"])))))
+                    return web + cli
+                window = gemini_day(now) if group["gemini"] else None
+                row = display_row(list(rows), now, count, day_window=window)
+                if row:
+                    public = {k: v for k, v in row.items() if k not in ("user_id", "scope", "device_id")}
+                    group["allowances"].append(dict(public, state=state(row)))
+                    group["state"] = min(group["state"], state(row), key=STATES.index)
+        for group in groups.values():
+            group.pop("names")
+            group.pop("gemini")
+        return {"as_of": now, "groups": sorted(groups.values(), key=lambda g: STATES.index(g["state"]))}
+
+    def account_usage(self, user_id, range):
+        query = select(usage_daily).where(usage_daily.c.user_id == user_id)
+        if range != "all":
+            days = {"today": 1, "7d": 7, "30d": 30}[range]
+            query = query.where(usage_daily.c.day >= utc_day(time.time() - (days - 1) * 86400))
+        with self.engine.connect() as db:
+            rows = db.execute(query.order_by(usage_daily.c.day, usage_daily.c.model)).mappings().all()
+
+        def tally(total, row):
+            for key in DAILY_SUMS:
+                total[key] = total.get(key, 0) + row[key]
+            total["estimated"] = total.get("estimated", False) or row["estimated"]
+
+        models, daily = {}, {}
+        totals = dict.fromkeys(DAILY_SUMS, 0)
+        for row in rows:
+            origin = "web" if row["origin"] == "web" else "cli"
+            model = models.setdefault(row["model"], {"model": row["model"], "provider": row["provider"] or row["connection"], "by_origin": {}})
+            day = daily.setdefault((row["day"], row["model"]), {"day": row["day"], "model": row["model"]})
+            for total in (totals, model, day, model["by_origin"].setdefault(origin, {})):
+                tally(total, row)
+        return {"models": sorted(models.values(), key=lambda m: -m["calls"]), "daily": list(daily.values()), "totals": totals}
+
+    def add_cli_usage(self, user_id: str, device_id: str, entries: list[dict]) -> None:
+        with self.writing.begin() as db:
+            for entry in entries:
+                fields = {k: v for k, v in entry.items() if k not in ("entry_id", "failed")}
+                if entry.get("entry_id"):
+                    receipt = upsert(db, cli_usage_receipts, dict(user_id=user_id, device_id=device_id,
+                                     entry_id=entry["entry_id"], at=entry["at"]))
+                    if not db.execute(receipt.on_conflict_do_nothing()).rowcount:
+                        continue
+                db.execute(insert(cli_usage).values(user_id=user_id, device_id=device_id, **fields))
+                record_daily(db, user_id, f"cli:{device_id}", entry)
+
+    def cli_usage_report(self, user_id: str, since=None) -> dict:
         """L.E.O.C.O.D.E's reported usage: totals and per model."""
         query = select(cli_usage.c.model, func.sum(cli_usage.c.calls), func.sum(cli_usage.c.input_tokens), func.sum(cli_usage.c.output_tokens),
                        func.sum(cli_usage.c.cost), func.max(cli_usage.c.estimated.cast(Integer))).where(cli_usage.c.user_id == user_id).group_by(cli_usage.c.model)
+        if since is not None:
+            query = query.where(cli_usage.c.at >= since)
         with self.engine.connect() as db:
             models = [{"model": m, "calls": int(c or 0), "input_tokens": int(i or 0), "output_tokens": int(o or 0), "cost": float(cost or 0),
                        "estimated": bool(e)} for m, c, i, o, cost, e in db.execute(query)]
@@ -388,12 +668,12 @@ class Store:
         return {"url": row["url"], "password": self.cipher.decrypt(row["secret"].encode()).decode()} if row else None
 
     def save_router(self, user_id: str, url: str, password: str) -> None:
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(insert(routers).values(user_id=user_id, url=url, secret=self.cipher.encrypt(password.encode()).decode(),
                                               created_at=time.time()))
 
     def set_router_url(self, user_id: str, url: str) -> None:
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(update(routers).where(routers.c.user_id == user_id).values(url=url))
 
     def connection_owners(self, base: str) -> set[str]:
@@ -405,7 +685,7 @@ class Store:
     def move_connections(self, user_id: str, old_base: str, new_base: str) -> int:
         """Point a user's connections at `old_base…` to `new_base…` instead, keeping their keys; how many moved."""
         moved = 0
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             for row in db.execute(select(connections).where(connections.c.user_id == user_id)).mappings().all():
                 base = row["config"].get("base_url", "")
                 if base == old_base or base.startswith(old_base + "/"):
@@ -435,15 +715,33 @@ class Store:
 
     def adopt_orphans(self, user_id: str) -> None:
         """Give rows saved before accounts existed (user_id NULL) to the workspace's first user."""
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             for table in (connections, conversations, runs):
                 db.execute(update(table).where(table.c.user_id.is_(None)).values(user_id=user_id))
 
     # -- sessions ---------------------------------------------------------
 
-    def create_session(self, user_id: str, token_hash: str, expires_at: float) -> str:
+    def change_password(self, user_id, old_hash, new_hash, session_digest, sign_out_devices):
+        with self.writing.begin() as db:
+            changed = db.execute(update(users).where(users.c.id == user_id, users.c.password_hash == old_hash)
+                                 .values(password_hash=new_hash))
+            if not changed.rowcount:
+                return False
+            db.execute(delete(user_sessions).where(user_sessions.c.user_id == user_id,
+                                                   user_sessions.c.token_hash != session_digest))
+            if sign_out_devices:
+                db.execute(update(cli_devices).where(cli_devices.c.user_id == user_id, cli_devices.c.revoked_at.is_(None))
+                           .values(revoked_at=time.time()))
+                db.execute(delete(cli_logins).where(cli_logins.c.user_id == user_id))
+            return True
+
+    def create_session(self, user_id: str, token_hash: str, expires_at: float, *, expected_password_hash=None) -> str | None:
         session_id = str(uuid.uuid4())
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
+            if expected_password_hash is not None:
+                current = db.scalar(select(users.c.password_hash).where(users.c.id == user_id).with_for_update())
+                if current != expected_password_hash:
+                    return None
             db.execute(insert(user_sessions).values(id=session_id, user_id=user_id, token_hash=token_hash,
                                                     expires_at=expires_at, created_at=time.time()))
         return session_id
@@ -455,16 +753,16 @@ class Store:
         return dict(row) if row else None
 
     def delete_session_by_digest(self, token_hash: str) -> None:
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(delete(user_sessions).where(user_sessions.c.token_hash == token_hash))
 
     def purge_expired_sessions(self) -> None:
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(delete(user_sessions).where(user_sessions.c.expires_at <= time.time()))
 
     def replace_skills(self, items):
         """Use exactly this skill catalog (L.E.O.C.O.D.E takes the server's)."""
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(delete(skills))
             for position, skill in enumerate(items):
                 db.execute(insert(skills).values(id=skill["id"], position=position, config={k: v for k, v in skill.items() if k != "id"}))
@@ -475,7 +773,7 @@ class Store:
         return [{"id": r["id"], **r["config"]} for r in rows]
 
     def save_skill(self, value, skill_id=None):
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             if skill_id:
                 if not db.execute(update(skills).where(skills.c.id == skill_id).values(config=value)).rowcount:
                     raise KeyError(skill_id)
@@ -488,7 +786,7 @@ class Store:
         return next(s for s in self.list_skills() if s["id"] == skill_id)
 
     def delete_skill(self, skill_id):
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(delete(skills).where(skills.c.id == skill_id))
             for row in db.execute(select(connections.c.id, connections.c.config)).mappings().all():
                 if skill_id in row["config"].get("skills", []):
@@ -501,15 +799,33 @@ class Store:
             query = query.where(connections.c.user_id == user_id)
         with self.engine.connect() as db:
             rows = db.execute(query).mappings().all()
-        return [{"skills": [], "tier": "standard", "reasoning": False, "tools": None, **row["config"], "id": row["id"], "has_key": bool(row["secret"]),
-                 "cooldown_until": row["cooldown_until"], **({"secret": row["secret"]} if private else {})} for row in rows]
+        return [self.connection_fields(row, private) for row in rows]
+
+    def connection_fields(self, row, private):
+        fields = {"skills": [], "tier": "standard", "reasoning": False, "tools": None, **row["config"],
+                  "id": row["id"], "has_key": bool(row["secret"]), "cooldown_until": row["cooldown_until"]}
+        if row["secret"] and urlsplit(fields["base_url"]).hostname == "openrouter.ai":
+            key = self.decrypt(row)
+            key_id = hmac.new(self._scope_key, key.encode(), hashlib.sha256).hexdigest()[:24]
+            group = "free" if fields["model"].endswith(":free") else "key"
+            fields["allowance_scope"] = f"openrouter.ai:{group}:{key_id}"
+        if private:
+            fields["secret"] = row["secret"]
+        return fields
 
     def model_usage(self):
-        """Per model: completed calls and their average input and output tokens, for cost-aware routing."""
-        query = select(calls.c.model, func.count(), func.avg(calls.c.input_tokens), func.avg(calls.c.output_tokens)).where(
-            calls.c.status == "completed").group_by(calls.c.model)
-        with self.engine.connect() as db:
-            return {model: {"calls": n, "avg_input_tokens": round(a or 0), "avg_output_tokens": round(b or 0)} for model, n, a, b in db.execute(query)}
+        """Cache completed-call averages per process to keep history scans off the request path."""
+        with self._usage_lock:
+            if time.monotonic() >= self._usage_expires:
+                query = select(calls.c.model, func.count(), func.avg(calls.c.input_tokens),
+                               func.avg(calls.c.output_tokens)).where(calls.c.status == "completed").group_by(calls.c.model)
+                with self.engine.connect() as db:
+                    self._usage_cache = {
+                        model: {"calls": n, "avg_input_tokens": round(a or 0), "avg_output_tokens": round(b or 0)}
+                        for model, n, a, b in db.execute(query)
+                    }
+                self._usage_expires = time.monotonic() + MODEL_USAGE_TTL
+            return self._usage_cache
 
     def with_usage(self, connections_list):
         usage = self.model_usage()
@@ -523,9 +839,7 @@ class Store:
             row = db.execute(query).mappings().first()
         if not row:
             return None
-        row = dict(row)
-        return {"skills": [], "tier": "standard", "reasoning": False, "tools": None, **row["config"], "id": row["id"], "has_key": bool(row["secret"]),
-                "cooldown_until": row["cooldown_until"], **({"secret": row["secret"]} if private else {})}
+        return self.connection_fields(row, private)
 
     def save_connection(self, value, connection_id=None, user_id: str | None = None):
         data = dict(value)
@@ -550,7 +864,7 @@ class Store:
                 raise ValueError("A saved key can only be reused for the same provider host")
             secret = source["secret"]
         connection_id = connection_id or str(uuid.uuid4())
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             if existing:
                 db.execute(update(connections).where(connections.c.id == connection_id).values(config=data, secret=secret, cooldown_until=0))
             else:
@@ -558,7 +872,7 @@ class Store:
         return self.get_connection(connection_id, user_id)
 
     def delete_connection(self, connection_id: str, user_id: str | None = None):
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             query = delete(connections).where(connections.c.id == connection_id)
             if user_id:
                 query = query.where(connections.c.user_id == user_id)
@@ -573,25 +887,44 @@ class Store:
         return self.cipher.decrypt(connection["secret"].encode()).decode() if connection.get("secret") else ""
 
     def cooldown(self, connection_id, seconds):
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(update(connections).where(connections.c.id == connection_id).values(cooldown_until=time.time() + seconds))
 
-    def note_quota(self, name, limit, reset_at):
-        with self.engine.begin() as db:
-            known = db.execute(select(quotas).where(quotas.c.name == name)).mappings().first()
-            if known:
-                db.execute(update(quotas).where(quotas.c.name == name).values(reset_at=reset_at, request_limit=limit or known["request_limit"]))
-            else:
-                db.execute(insert(quotas).values(name=name, request_limit=limit, reset_at=reset_at))
+    def note_quota(self, name, limit, reset_at, user_id=None, scope=None, window="day"):
+        if len(name) > 160:
+            name = hashlib.sha256(name.encode()).hexdigest()
+        key = f"{user_id}|{name}" if user_id else name
+        with self.writing.begin() as db:
+            row = upsert(db, quotas, dict(name=key, request_limit=limit, reset_at=reset_at))
+            known = db.scalar(row.on_conflict_do_update(
+                index_elements=[quotas.c.name], set_={
+                    "reset_at": row.excluded.reset_at,
+                    "request_limit": func.coalesce(row.excluded.request_limit, quotas.c.request_limit),
+                }).returning(quotas.c.request_limit))
+            if user_id and reset_at > time.time():
+                self._save_allowances(db, user_id, scope or name, [
+                    observation("requests", window, "learned", limit=known, left=0, resets_at=reset_at)])
 
-    def blocked_quotas(self):
+    def blocked_quotas(self, user_id=None):
         """Limits in force now: {name: when it lifts}."""
         with self.engine.connect() as db:
-            return dict(db.execute(select(quotas.c.name, quotas.c.reset_at).where(quotas.c.reset_at > time.time())).all())
+            rows = db.execute(select(quotas.c.name, quotas.c.reset_at).where(quotas.c.reset_at > time.time()))
+            prefix = f"{user_id}|"
+            return {name[len(prefix):] if name.startswith(prefix) else name: reset
+                    for name, reset in rows if name.startswith(prefix) or ("|" not in name and (not user_id or self.legacy_local_quotas))}
 
-    def quota_limit(self, name):
+    def quota_limit(self, name, user_id=None):
+        if len(name) > 160:
+            name = hashlib.sha256(name.encode()).hexdigest()
         with self.engine.connect() as db:
-            return db.execute(select(quotas.c.request_limit).where(quotas.c.name == name)).scalar()
+            names = (f"{user_id}|{name}",) if user_id else (name,)
+            if user_id and self.legacy_local_quotas:
+                names += (name,)
+            for key in names:
+                limit = db.scalar(select(quotas.c.request_limit).where(quotas.c.name == key))
+                if limit is not None:
+                    return limit
+        return None
 
     def requests_since(self, models, since, user_id=None):
         """Model calls that reached these models since a moment, on this store."""
@@ -604,20 +937,20 @@ class Store:
 
     def rerank(self, connection_id, **values):
         """Change a connection's routing profile (tier, tools, priority), and nothing else."""
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             config = db.execute(select(connections.c.config).where(connections.c.id == connection_id)).scalar()
             db.execute(update(connections).where(connections.c.id == connection_id).values(config={**config, **values}))
 
     def mark_reasoning(self, connection_id):
         """Record that a model thinks before answering, so later calls send it an effort limit."""
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             row = db.execute(select(connections.c.config).where(connections.c.id == connection_id)).first()
             if row:
                 db.execute(update(connections).where(connections.c.id == connection_id).values(config={**row[0], "reasoning": True}))
 
     def mark_tools(self, connection_id, supported):
         """Record whether a model accepts native tool calls, learned from its first agent call."""
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             row = db.execute(select(connections.c.config).where(connections.c.id == connection_id)).first()
             if row and row[0].get("tools") != supported:
                 db.execute(update(connections).where(connections.c.id == connection_id).values(config={**row[0], "tools": supported}))
@@ -631,7 +964,7 @@ class Store:
         workspace_id, now = str(uuid.uuid4()), time.time()
         repo = (data.get("repo_url") or "").rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
         title = data.get("name") or repo or "New workspace"
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(insert(conversations).values(id=workspace_id, user_id=user_id, title=title[:70], updated_at=now, active_run=None))
             db.execute(insert(workspaces).values(id=workspace_id, user_id=user_id, created_at=now, config={**data, "name": title},
                                                  secret=self.cipher.encrypt(token.encode()).decode() if token else None))
@@ -651,7 +984,7 @@ class Store:
         return value
 
     def update_workspace(self, workspace_id, **values):
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             row = db.execute(select(workspaces.c.config).where(workspaces.c.id == workspace_id)).first()
             if row:
                 db.execute(update(workspaces).where(workspaces.c.id == workspace_id).values(config={**row[0], **values}))
@@ -678,7 +1011,7 @@ class Store:
         return {**dict(row), "messages": history, "runs": history_runs, "workspace": self.get_workspace(conversation_id)}
 
     def delete_conversation(self, conversation_id: str, user_id: str | None = None):
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             query = select(conversations.c.active_run).where(conversations.c.id == conversation_id)
             if user_id:
                 query = query.where(conversations.c.user_id == user_id)
@@ -697,14 +1030,15 @@ class Store:
 
     def create_run(self, request, user_id: str | None):
         prefs = self.preferences()
-        providers = self.list_connections(user_id, True)
+        providers = self.list_connections(user_id)
         eligible = [p for p in providers if p["enabled"] and (p["free"] or prefs["allow_paid"])]
         if not eligible:
             raise ValueError("Add and enable a connection in Settings. Paid connections also require paid usage to be enabled.")
         now = time.time()
         run_id, conversation_id = str(uuid.uuid4()), request.conversation_id or str(uuid.uuid4())
         mode = request.mode or prefs["mode"]
-        with self.engine.begin() as db:
+        enabled_skills = self.list_skills()  # Read before the write transaction: a nested connection inside it can starve the pool.
+        with self.writing.begin() as db:
             query = select(runs).where(runs.c.request_id == request.request_id)
             if user_id:
                 query = query.where(runs.c.user_id == user_id)
@@ -731,7 +1065,7 @@ class Store:
             row = dict(id=run_id, request_id=request.request_id, conversation_id=conversation_id, user_id=user_id,
                        status="queued", phase="queued", mode=mode, prompt=request.prompt, created_at=now,
                        updated_at=now, lease_until=0, cancel_requested=False,
-                       state={"preferences": prefs, "providers": providers, "skills": self.list_skills(), "history": history, "completed": {}, "repair": 0,
+                       state={"preferences": prefs, "providers": providers, "skills": enabled_skills, "history": history, "completed": {}, "repair": 0,
                               "search": request.search, "connectors": list(dict.fromkeys(request.connectors))},
                        output="", error=None, usage={})
             db.execute(insert(runs).values(**row))
@@ -750,28 +1084,37 @@ class Store:
     def public_run(row):
         return {k: v for k, v in row.items() if k not in {"state", "lease_owner", "lease_until", "request_id"}}
 
-    def claim(self, owner, user_id: str | None = None, run_id: str | None = None):
-        """The oldest run ready for a worker (or exactly `run_id`: L.E.O.C.O.D.E runs each session's own runs)."""
+    def claim(self, owner, user_id: str | None = None, run_id: str | None = None, per_user: int | None = None, skip=()):
+        """The oldest run ready for a worker (or exactly `run_id`: L.E.O.C.O.D.E runs each session's own runs).
+
+        With `per_user`, runs of a user who already has that many running (on any worker, lease still held) wait, so one
+        user's long agent runs cannot take every worker slot from everyone else."""
         now = time.time()
         ready = and_(runs.c.status.in_(["queued", "running"]), runs.c.lease_until < now)
         if user_id:
             ready = and_(ready, runs.c.user_id == user_id)
         if run_id:
             ready = and_(ready, runs.c.id == run_id)
-        with self.engine.begin() as db:
+        if skip:  # Runs this worker is still working on: a lapsed lease must not start them a second time here.
+            ready = and_(ready, runs.c.id.not_in(list(skip)))
+        if per_user:
+            busy = (select(runs.c.user_id).where(runs.c.status == "running", runs.c.lease_until >= now, runs.c.user_id.is_not(None))
+                    .group_by(runs.c.user_id).having(func.count() >= per_user))
+            ready = and_(ready, or_(runs.c.user_id.is_(None), runs.c.user_id.not_in(busy)))
+        with self.writing.begin() as db:
             candidate = db.execute(select(runs.c.id, runs.c.status).where(ready).order_by(runs.c.created_at).limit(1)).first()
             if not candidate:
                 return None
             row = db.execute(update(runs).where(runs.c.id == candidate.id, ready).values(status="running", lease_owner=owner, lease_until=now + 30, updated_at=now).returning(runs.c.id)).scalar()
             if row and candidate.status == "running":
-                interrupted = db.execute(update(calls).where(calls.c.run_id == row, calls.c.status == "started").values(status="interrupted")).rowcount
+                interrupted = self._interrupt_calls(db, row)
                 db.execute(insert(events).values(run_id=row, kind="warning", created_at=now, data={
                     "message": "Resumed after a worker interruption. Completed stages are reused" +
                                (f"; {interrupted} interrupted call(s) keep their reserved usage." if interrupted else ".")}))
         return self.get_run(row, user_id, True) if row else None
 
     def heartbeat(self, run_id, owner, user_id: str | None = None):
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             query = update(runs).where(runs.c.id == run_id, runs.c.lease_owner == owner, runs.c.status == "running")
             if user_id:
                 query = query.where(runs.c.user_id == user_id)
@@ -779,7 +1122,7 @@ class Store:
             return bool(result.rowcount)
 
     def checkpoint(self, run_id, owner, user_id: str | None = None, **values):
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             query = update(runs).where(runs.c.id == run_id, runs.c.lease_owner == owner, runs.c.status == "running")
             if user_id:
                 query = query.where(runs.c.user_id == user_id)
@@ -788,7 +1131,7 @@ class Store:
                 raise LostLease()
 
     def event(self, run_id, kind, data):
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(insert(events).values(run_id=run_id, kind=kind, data=data, created_at=time.time()))
 
     def get_events(self, run_id, after=0):
@@ -796,7 +1139,7 @@ class Store:
             return [dict(r) for r in db.execute(select(events).where(events.c.run_id == run_id, events.c.id > after).order_by(events.c.id).limit(200)).mappings()]
 
     def cancel(self, run_id: str, user_id: str | None = None):
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             # Queued runs and runs waiting for an approval have no worker; they stop at once.
             query = update(runs).where(runs.c.id == run_id, runs.c.status.in_(["queued", "waiting"]))
             if user_id:
@@ -815,7 +1158,7 @@ class Store:
             db.execute(query.values(cancel_requested=True))
 
     def finish(self, run_id, owner, status, output="", error=None, usage=None, user_id: str | None = None):
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             query = update(runs).where(runs.c.id == run_id, runs.c.lease_owner == owner, runs.c.status == "running")
             if user_id:
                 query = query.where(runs.c.user_id == user_id)
@@ -825,7 +1168,7 @@ class Store:
             row = result.scalar()
             if not row:
                 raise LostLease()
-            db.execute(update(calls).where(calls.c.run_id == run_id, calls.c.status == "started").values(status="interrupted"))
+            self._interrupt_calls(db, run_id)
             if output:
                 db.execute(insert(messages).values(id=str(uuid.uuid4()), conversation_id=row, role="assistant", content=output, created_at=time.time(), run_id=run_id))
             db.execute(update(conversations).where(conversations.c.id == row, conversations.c.active_run == run_id).values(active_run=None, updated_at=time.time()))
@@ -833,7 +1176,7 @@ class Store:
 
     def wait(self, run_id, owner, state, approval):
         """Pause a run for the owner's approval: release the lease and keep the checkpoint for resumption."""
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             result = db.execute(update(runs).where(runs.c.id == run_id, runs.c.lease_owner == owner, runs.c.status == "running").values(
                 status="waiting", phase="waiting", state=state, lease_owner=None, lease_until=0, updated_at=time.time()))
             if not result.rowcount:
@@ -842,7 +1185,7 @@ class Store:
 
     def resolve_approval(self, run_id, approval_id, approved, user_id: str | None = None):
         """Record the owner's answer and queue the run again; a worker resumes it from its checkpoint."""
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             query = select(runs).where(runs.c.id == run_id)
             if user_id:
                 query = query.where(runs.c.user_id == user_id)
@@ -883,13 +1226,15 @@ class Store:
         with self.engine.connect() as db:
             return [dict(r) for r in db.execute(query.order_by(calls.c.created_at)).mappings()]
 
-    def usage_report(self, conversation_id: str | None = None, recent: int = 60, user_id: str | None = None):
+    def usage_report(self, conversation_id: str | None = None, recent: int = 60, user_id: str | None = None, since=None):
         """Per-model and per-conversation usage from the call ledger, plus each conversation's latest context size.
 
         With a conversation ID, every figure (and the call log) covers only that chat."""
         query = select(calls, runs.c.conversation_id, runs.c.mode, runs.c.status.label("run_status")).join(runs, runs.c.id == calls.c.run_id)
         if user_id:
             query = query.where(runs.c.user_id == user_id)
+        if since is not None:
+            query = query.where(calls.c.created_at >= since)
         if conversation_id:
             query = query.where(runs.c.conversation_id == conversation_id)
             recent = None
@@ -900,7 +1245,7 @@ class Store:
         rows = [{**r, "status": "interrupted"} if r["status"] == "started" and r["run_status"] in TERMINAL else dict(r) for r in rows]
         prefs = self.preferences()
         windows = {}
-        for c in self.list_connections():
+        for c in self.list_connections(user_id):
             windows.setdefault((c["name"], c["model"]), c["context_window"])
             windows.setdefault((None, c["model"]), c["context_window"])
 
@@ -966,10 +1311,26 @@ class Store:
                 "models": sorted(models.values(), key=lambda m: -m["last_used"]),
                 "conversations": sorted(chats.values(), key=lambda c: -c["updated_at"]), "recent_calls": recent_calls}
 
+    def _interrupt_calls(self, db, run_id):
+        rows = db.execute(update(calls).where(calls.c.run_id == run_id, calls.c.status == "started")
+                          .values(status="interrupted").returning(*calls.c)).mappings().all()
+        user_id = db.scalar(select(runs.c.user_id).where(runs.c.id == run_id)) if rows else None
+        for row in rows:
+            daily_web(db, dict(row, user_id=user_id))
+        return len(rows)
+
     def add_call(self, row):
-        with self.engine.begin() as db:
+        with self.writing.begin() as db:
             db.execute(insert(calls).values(**row))
 
     def update_call(self, call_id, **values):
-        with self.engine.begin() as db:
-            db.execute(update(calls).where(calls.c.id == call_id).values(**values))
+        with self.writing.begin() as db:
+            query = update(calls).where(calls.c.id == call_id)
+            if values.get("status") in {"completed", "failed", "interrupted"}:
+                row = db.execute(query.where(calls.c.status == "started").values(**values)
+                                 .returning(*calls.c)).mappings().first()
+                if row:
+                    user_id = db.scalar(select(runs.c.user_id).where(runs.c.id == row["run_id"]))
+                    daily_web(db, dict(row, user_id=user_id))
+            else:
+                db.execute(query.values(**values))
