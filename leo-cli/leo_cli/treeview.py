@@ -29,6 +29,11 @@ def tokens(n):
     return f"{n / 1_000_000:.1f}M" if n >= 1_000_000 else f"{n / 1000:.1f}K" if n >= 1000 else str(n)
 
 
+def plural(count, word, many=None):
+    """T5: "1 call", "2 calls"."""
+    return f"{count} {word if count == 1 else many or word + 's'}"
+
+
 def money(cost):
     cost = cost or 0
     return "free" if not cost else f"${cost:.4f}" if cost < 1 else f"${cost:.2f}"
@@ -130,6 +135,8 @@ def right_side(node, nodes, usage, width, activity):
         parts.insert(0, short_model(node["model"])[:24])
     if total:
         parts.append(tokens(total))
+    if used.get("allowance"):
+        parts.append(f"! {used['allowance']} left")
     return "  ".join(parts)
 
 
@@ -201,18 +208,48 @@ LINES = {True: dict(tl="╭", tr="╮", bl="╰", br="╯", h="─", v="│", do
          False: dict(tl="+", tr="+", bl="+", br="+", h="-", v="|", down="+", up="+", cross="+", left="+", right="+", arrow="v")}
 
 
+def wrap(text, width, lines, more):
+    """`text` in at most `lines` lines of `width`, broken at spaces; the last line is cut with `more`."""
+    words, out = text.split(), []
+    while words and len(out) < lines:
+        line = words.pop(0)
+        while words and len(line) + 1 + len(words[0]) <= width:
+            line += " " + words.pop(0)
+        out.append(line)
+    if words:  # Did not fit: the last line says so.
+        out[-1] = cut(f"{out[-1]} {' '.join(words)}", width, more)
+    return [cut(line, width, more) for line in out] or [""]
+
+
 def box_lines(node, nodes, usage, inner, run_status, unicode=False):
-    """(kind, state, the three lines inside a node's box: task, model, and what it used)."""
+    """(label, state, the three lines inside a node's box).
+
+    T4: the task is what a reader needs most, so it gets two lines when it does not fit on one; the model and the
+    numbers then share the last line (`flint-v1.0 · 400 · 1 call`)."""
     state = status_of(node, nodes, run_status=run_status)
     used = usage.get(node["id"]) or {}
     total = (used.get("input_tokens") or 0) + (used.get("output_tokens") or 0)
     sep, more = ("·", "…") if unicode else ("-", "..")
-    numbers = f"{tokens(total)} {sep} {used['calls']} calls {sep} {money(used.get('cost'))}" if used else "no calls yet"
+    numbers = f"{tokens(total)} {sep} {plural(used['calls'], 'call')} {sep} {money(used.get('cost'))}" if used else "no calls yet"
+    if used.get("allowance"):
+        numbers = f"{tokens(total)} {sep} {plural(used['calls'], 'call')} {sep} ! {used['allowance']} left"
     if node.get("attempt", 1) > 1 and state not in ("stopped", "accepted", "failed"):
         numbers = f"try {node['attempt']}/{ATTEMPTS} {sep} {numbers}"  # First, so a narrow box keeps it.
-    kind = node.get("kind", "worker")
-    body = [cut(plain(text), inner, more) for text in (node.get("task"), short_model(node.get("model")) or "no model yet")]
-    return kind, plain(state), body + [cut(numbers, inner, more)]
+    model = short_model(node.get("model")) or "no model yet"
+    task = plain(node.get("task"))
+    if len(task) <= inner:
+        body = [task, cut(plain(model), inner, more), cut(numbers, inner, more)]
+    else:
+        body = wrap(task, inner, 2, more)
+        body.append(cut(f"{plain(model)} {sep} {numbers}" if used else plain(model), inner, more))
+    return label_of(node), plain(state), body
+
+
+def label_of(node):
+    """T4: `root`, or the agent's skill (`backend`, `coding`) in lower case; the role when it has none."""
+    if node["id"] == "main":
+        return "root"
+    return plain(node.get("skill") or node.get("kind") or "worker").lower()
 
 
 def box_style(node, nodes, run_status):
@@ -270,9 +307,8 @@ def graph(nodes, usage, width, run_status=None, unicode=True):
 
     def top_border(start, node, kind, state, style):
         """╭─ ◆ ROOT ───── ✔ done ─╮, exactly `box` wide: the state is cut first, then the role."""
-        icon = KIND_ICONS.get("root" if node["id"] == "main" else kind, KIND_ICONS["worker"])[pick]
-        name = "ROOT" if node["id"] == "main" else kind.upper()
-        name = cut(name, max(box - 10, 1), "")
+        icon = KIND_ICONS.get("root" if node["id"] == "main" else node.get("kind", "worker"), KIND_ICONS["worker"])[pick]
+        name = cut(kind, max(box - 10, 1), "")
         label = f"{L['h']} {icon} {name} "
         mark = (ICONS.get(state.split(" try ")[0]) or ("●" if unicode else "*", "*"))[pick]
         room = box - 2 - len(label) - 1  # Keep at least one line between the role and the state.
@@ -324,13 +360,27 @@ def graph(nodes, usage, width, run_status=None, unicode=True):
         return middle
 
     draw(nodes["main"], 0, 0)
-    art = Text()
+    # T8: one span per run of the same style, not one per cell: far less to send over SSH or to the Windows console.
+    art, run, run_style = Text(), [], None
+
+    def flush():
+        if run:
+            art.append("".join(run), style=run_style or None)
+            run.clear()
+
     for number, row in enumerate(rows):
         end = max((i for i, (char, _) in enumerate(row) if char != " "), default=-1)
         for char, style in row[:end + 1]:
-            art.append(char, style=style)
+            style = style if char != " " else run_style if run_style is not None else style  # Spaces join any run.
+            if style != run_style:
+                flush()
+                run_style = style
+            run.append(char)
         if number < len(rows) - 1:
+            flush()
             art.append("\n")
+            run_style = None
+    flush()
     return art
 
 
@@ -341,13 +391,13 @@ def totals_line(nodes, usage, run_status=None, sep="·"):
     calls = sum((u.get("calls") or 0) for u in usage.values())
     used = sum((u.get("input_tokens") or 0) + (u.get("output_tokens") or 0) for u in usage.values())
     cost = sum((u.get("cost") or 0) for u in usage.values())
-    parts = [f"{len(agents)} agent{'s' if len(agents) != 1 else ''}"]
+    parts = [plural(len(agents), "agent")]
     for word in ("accepted", "failed", "stopped"):
         count = states.count(word)
         if count:
             parts.append(f"{count} {word}")
     if calls:
-        parts += [f"{calls} calls", f"{tokens(used)} tokens", money(cost)]
+        parts += [plural(calls, "call"), f"{tokens(used)} tokens", money(cost)]
     return f" {sep} ".join(parts)
 
 
@@ -361,6 +411,38 @@ def alone_note(run):
     if run and run.get("status") == "completed":
         return "The root answered this one itself: nothing needed splitting."
     return "The root has not split anything yet."
+
+
+def branch_art(nodes, usage, g, width, run_status=None):
+    """Draw the agent hierarchy with a trunk and one branch per assignment."""
+    root = nodes.get("main")
+    if not root:
+        return Text()
+    art = Text()
+    top = "╭─ " if g.unicode else "+- "
+    for node, lead in [(root, top), *walk(nodes, g)]:
+        icon = KIND_ICONS.get(node.get("kind"), KIND_ICONS["root" if node is root else "worker"])[not g.unicode]
+        label, state = label_of(node), status_of(node, nodes, run_status=run_status)
+        task = " ".join(str(node.get("task") or "").split())
+        prefix = f"{icon} {label}"
+        art.append(lead, "leo.border")
+        art.append(prefix, "leo.title")
+        art.append(f"  {state}", box_style(node, nodes, run_status))
+        if task:
+            art.append(f"  {g.sep}  {task}")
+        art.append("\n")
+        rail = lead[:-3] if node is not root else ""
+        rail += (g.pipe if lead.endswith(g.tee + " ") or node is root else "   ")
+        art.append(rail, "leo.border")
+        model = short_model(node.get("model")) or "no model yet"
+        used = usage.get(node["id"])
+        if used:
+            total = (used.get("input_tokens") or 0) + (used.get("output_tokens") or 0)
+            model += f"  {g.sep}  {plural(used['calls'], 'call')}  {g.sep}  {tokens(total)} tokens  {g.sep}  {money(used.get('cost'))}"
+        art.append(cut(model, max(1, width - get_cwidth(rail)), g.ellipsis), "leo.muted")
+        art.append("\n")
+    art.rstrip()
+    return art
 
 
 def full(nodes, usage, g, run_status=None):

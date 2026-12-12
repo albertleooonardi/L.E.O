@@ -232,6 +232,13 @@ redirect). Web search is on with no setting: the API and worker get `LEO_DEFAULT
 Reach host Ollama at `http://host.docker.internal:11434/v1`. Every setting is documented in
 [`.env.example`](../.env.example).
 
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LEO_ALLOW_PRIVATE_MODELS` | on without `LEO_API_TOKEN`, off with it | Whether model connections may use private addresses (Ollama, LM Studio, anything on the server's network). Off, the server calls models only at public addresses, plus each user's own 9Router, so a model URL cannot reach sandboxd, the database, or the metadata service. Set `1` on a server you alone use to keep a local model. |
+| `LEO_WORKER_CONCURRENCY` | `4` | Runs one worker works on at once. More workers are safe too: `docker compose up -d --scale worker=3`. |
+| `LEO_WORKER_PER_USER` | `2` | Of those, how many one user may hold (counted over every worker), so one user's long agent runs cannot block everyone else's chats. |
+| `LEO_FORWARDED_ALLOW_IPS` | private and CGNAT ranges | One-container mode (`deploy/start.sh`, Railway): the proxy addresses whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed. Never `*`: any client could then choose its own address. |
+
 The agent browser is optional in Compose ([server guide](self-hosting.md#agent-browser-in-docker-optional)):
 
 | Variable (in `.env`) | Default | Meaning |
@@ -317,3 +324,29 @@ machine's own public IPv4; and Azure's `168.63.129.16`, which counts as public.
 
 `./setup.sh` can be rerun after `git pull`; it updates dependencies and the frontend. `./leocode` runs the checkout's
 CLI when the installed command is not on PATH, preserving the project directory from which it is invoked.
+
+## Data retention and schema upgrades
+
+Retention is opt-in. Set a number of days in the worker environment or in the Compose
+`.env`. Zero keeps the corresponding data indefinitely.
+
+| Setting | What expires |
+|---|---|
+| `LEO_EVENT_RETENTION_DAYS` | Old streamed events from completed, failed, or cancelled runs |
+| `LEO_USAGE_RETENTION_DAYS` | Old per-call web records from terminal runs and raw CLI usage records |
+| `LEO_RUN_RETENTION_DAYS` | Old terminal runs and their associated event and call records. Chat messages remain available. |
+| `LEO_SANDBOX_VOLUME_RETENTION_DAYS` | A labelled sandbox workspace volume once its container has been stopped for the configured period. Reopening the workspace creates an empty volume. |
+
+The worker checks once a minute and removes database records in batches. The sandbox service
+uses Docker's recorded stop time, so restarting sandboxd does not reset the expiration clock.
+Run retention also removes the run's request ID, so that ID can be used again after expiration.
+
+On upgrade, stop the old API and worker before starting the new version, especially for a
+shared database. Back up the database and its encryption key first. The new processes take a
+database lock at startup and apply pending revisions transactionally. The current revision
+is recorded in `leo_schema_version`. The credential cleanup removes copies from live run
+records. Existing backups and database storage remnants require their own handling.
+
+Changing an account password signs out its other browser sessions. **Sign out CLI devices**
+is selected by default. A CLI device also expires after 90 days without a successful
+authenticated request. Run `leocode login` to sign in again.

@@ -216,3 +216,21 @@ async def test_a_follow_up_in_the_same_chat_uses_tools_again(store):
     done = store.get_run(second['id'], store.user_id, True)
     assert done['status'] == 'completed' and len(world.mcp.calls) == 2 and len(world.requests) == 4
     assert world.requests[2]['tools'], 'the follow-up still gets its tools'
+
+
+async def test_stop_request_wins_when_a_run_is_about_to_ask_for_approval(store, monkeypatch):
+    add_provider(store, tools=True)
+    run = make_run(store, prompt="File a Linear issue: fix login", connectors=[linear(store)["id"]])
+    world = World(files_an_issue)
+    wait = store.wait
+
+    def stop_before_wait(run_id, owner, state, approval):
+        assert store.cancel(run_id, store.user_id)
+        assert not store.cancel(run_id, store.user_id)
+        return wait(run_id, owner, state, approval)
+
+    monkeypatch.setattr(store, "wait", stop_before_wait)
+    await work(store, world)
+    assert store.get_run(run["id"], store.user_id, True)["status"] == "cancelled"
+    assert not store.events_of(run["id"], "approval")
+    assert world.mcp.calls == []

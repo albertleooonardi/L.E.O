@@ -50,7 +50,10 @@ uvicorn, psycopg, and bcrypt into a `server` extra, which the Dockerfile install
   connections, queued usage).
 - The OS keychain (`keyring`) holds the device token and the Fernet key for synced API keys. Without a keychain these go
   in a mode-0600 file, with a warning.
-- Per project, `.leo-cli/` holds `settings.json` (autorun and allow rules), `skills/`, `commands/`, and `worktrees/`.
+- Per project, `.leo-cli/` holds `skills/`, `commands/`, and `worktrees/`. Autorun, allow rules, and whether the user
+  trusts the folder live in `~/.config/leo-cli/projects.json`, keyed by the folder's real path (production review
+  2026-12-10, 2.1): a project's own `.leo-cli/settings.json` is ignored, and its skills, commands, and MCP servers load
+  only once the user trusts the folder.
 
 ## 3. Login, sync, and usage (server)
 
@@ -107,7 +110,7 @@ but keys already on that laptop stay usable until `leo logout`, so rotate keys f
 - **Always free:** reading, listing, web search, and reading pages.
 - **Ask mode:** edits, writes, and commands pause the run (`NeedsApproval`, kind `edit` or `command`). The answers are
   once, this session (for commands: the exact command or a confirmed prefix), always in this project (saved to
-  `.leo-cli/settings.json`), or deny.
+  `~/.config/leo-cli/projects.json`), or deny.
 - **Autorun:** everything runs except the always-ask list: `git_push`, `install_skill`, and risky commands (`sudo`,
   `rm -rf` on `/`, `~` or `$HOME`, piping `curl` or `wget` into a shell, writes outside the project).
 - **Commands run as the user with no sandbox.** The prompts are the safety layer.

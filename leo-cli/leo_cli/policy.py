@@ -1,12 +1,19 @@
 """What the agent may do on the user's machine without asking.
 
 Reading is always free. In ask mode (the default) edits, commands, and MCP tools that change things need an answer: once,
-for this session, always in this project (saved to .leo-cli/settings.json), or no. Autorun skips the questions, except
-for actions that are never automatic: installing a skill, pushing, and commands that match the risk list.
+for this session, always in this project, or no. Autorun skips the questions, except for actions that are never
+automatic: installing a skill, pushing, and commands that match the risk list.
+
+Remembered answers and a saved autorun are kept in the user's own config (see trust.py), never in the project folder:
+a cloned repository's .leo-cli/settings.json is ignored, so it cannot turn on autorun or pre-approve commands.
 """
 import json
+import posixpath
 import re
+import shlex
 from pathlib import Path
+
+from .trust import Trust
 
 GUARDED = {"write_file", "edit_file", "bash", "install_skill", "git_push"}
 RISKY = [re.compile(p) for p in (
@@ -16,7 +23,21 @@ RISKY = [re.compile(p) for p in (
     r"\bgit\s+push\b",
     r"\bmkfs\b|\bdd\s+if=",
     r":\(\)\s*\{",
+    # Throwing away the user's work: untracked files, uncommitted changes, stashes, branches.
+    r"\bgit\s+clean\b",
+    r"\bgit\s+reset\b[^|;&\n]*\s--hard\b",
+    r"\bgit\s+(checkout|restore)\b[^|;&\n]*\s(--\s+)?\.(\s|$)",
+    r"\bgit\s+stash\s+(drop|clear)\b",
+    r"\bgit\s+branch\s+(-\S+\s+)*-[a-zA-Z]*D\b",
+    # Deleting without rm: find -delete, find -exec rm, xargs rm, Python's shutil.rmtree.
+    r"\bfind\b[^|;&\n]*\s-(delete\b|exec(dir)?\s+rm\b)",
+    r"\bxargs\s+(-\S+\s+)*rm\b",
+    r"\brmtree\b",
 )]
+# Folders a build or install recreates, so deleting them under autorun loses nothing.
+REBUILDABLE = {"build", "dist", "node_modules", "coverage", "htmlcov", "target", ".venv", "venv", ".tox", ".nox", ".cache",
+               "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next", ".nuxt", ".turbo", ".parcel-cache"}
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
 # Where one command ends and the next begins (2>&1 and &> are redirections, not a background &), and substitutions that
@@ -25,8 +46,44 @@ CHAIN = re.compile(r"&&|\|\|?|;|\n|(?<!>)&(?!>)")
 SUBSTITUTION = re.compile(r"`|\$\(|[<>]\(")
 
 
+def rebuildable(target):
+    """Whether rm may delete this path without asking: a relative path inside a folder a build recreates."""
+    if target.startswith(("/", "~", "$")):
+        return False
+    path = posixpath.normpath(target)
+    if path in (".", "..") or path.startswith("../"):
+        return False
+    parts = path.split("/")
+    if "*" in parts[-1] or "?" in parts[-1]:
+        parts = parts[:-1]  # rm build/*.o deletes inside build; rm *.py deletes the user's files.
+    return any(p in REBUILDABLE or p.endswith(".egg-info") for p in parts)
+
+
+def risky_rm(part):
+    """An rm that deletes a folder tree, or files by pattern, outside the folders a build recreates."""
+    try:
+        words = shlex.split(part)
+    except ValueError:
+        return "rm" in part.split()
+    while words and (ASSIGNMENT.match(words[0]) or words[0] in ("command", "env", "nohup", "time")):
+        words = words[1:]
+    if not words or words[0] != "rm":
+        return False
+    recursive, targets, options = False, [], True
+    for word in words[1:]:
+        if options and word == "--":
+            options = False
+        elif options and word.startswith("--"):
+            recursive = recursive or word == "--recursive"
+        elif options and word.startswith("-") and len(word) > 1:
+            recursive = recursive or "r" in word.lower()
+        else:
+            targets.append(word)
+    return any((recursive or "*" in t or "?" in t) and not rebuildable(t) for t in targets)
+
+
 def risky(command):
-    return any(p.search(command) for p in RISKY)
+    return any(p.search(command) for p in RISKY) or any(risky_rm(part.strip()) for part in CHAIN.split(command))
 
 
 def compound(command):
@@ -35,30 +92,25 @@ def compound(command):
 
 
 class Policy:
-    def __init__(self, root, autorun=None):
+    def __init__(self, root, autorun=None, home=None):
         self.root = Path(root)
-        self.settings_path = self.root / ".leo-cli" / "settings.json"
+        self.trust = Trust(home)
         saved = self.load()
-        self.autorun = saved.get("autorun", False) if autorun is None else autorun
-        self.project_commands = list(saved.get("allow", {}).get("commands", []))
-        self.project_edits = bool(saved.get("allow", {}).get("edits", False))
-        self.project_tools = list(saved.get("allow", {}).get("mcp", []))
+        allow = saved.get("allow") if isinstance(saved.get("allow"), dict) else {}
+        self.autorun = saved.get("autorun") is True if autorun is None else autorun
+        self.project_commands = [c for c in allow.get("commands") or [] if isinstance(c, str)]
+        self.project_edits = allow.get("edits") is True
+        self.project_tools = [t for t in allow.get("mcp") or [] if isinstance(t, str)]
         self.session_commands, self.session_edits, self.session_tools = [], False, []
         self.external = None  # name -> {server, tool, read_only, allowed} for MCP tools, set by the session's MCP servers.
 
     def load(self):
-        try:
-            value = json.loads(self.settings_path.read_text())
-            return value if isinstance(value, dict) else {}
-        except (OSError, ValueError):
-            return {}
+        """This project's saved answers, from the user's own config. The folder's .leo-cli/settings.json is never read."""
+        return self.trust.entry(self.root)
 
     def save(self):
-        settings = self.load()
-        settings["autorun"] = self.autorun
-        settings["allow"] = {"commands": self.project_commands, "edits": self.project_edits, "mcp": self.project_tools}
-        self.settings_path.parent.mkdir(parents=True, exist_ok=True)
-        self.settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+        self.trust.update(self.root, autorun=self.autorun,
+                          allow={"commands": self.project_commands, "edits": self.project_edits, "mcp": self.project_tools})
 
     def set_autorun(self, on, remember=False):
         self.autorun = on
@@ -81,7 +133,7 @@ class Policy:
         name, args = call["name"], call.get("arguments") or {}
         tool = self.external(name) if self.external and name not in GUARDED else None
         if tool:
-            # An MCP tool: one that only reads, or that L.E.O Chat's settings allow, runs; the others ask first.
+            # An MCP tool: one that only reads, or that L.E.O. Chat's settings allow, runs; the others ask first.
             if tool["read_only"] or tool["allowed"] or self.autorun or name in self.session_tools + self.project_tools:
                 return None
             shown = json.dumps({k: v for k, v in args.items() if k != "_invalid_json"}, indent=2, ensure_ascii=False)

@@ -112,7 +112,8 @@ async def test_a_project_answer_is_remembered_for_later_commands(account, projec
     await sessions.send(session, 'Run them again')
     await settle(session)
     assert session.status == 'completed', 'the saved project rule lets it run without asking'
-    assert json.loads((project / '.leo-cli' / 'settings.json').read_text())['allow']['commands'] == ['echo']
+    assert Sessions(account, project).policy.project_commands == ['echo'], "saved in the user's own config"
+    assert not (project / '.leo-cli' / 'settings.json').exists(), 'never in the project folder'
 
 
 async def test_the_agent_uses_a_skill_and_a_command_expands(account, project):
@@ -126,7 +127,8 @@ async def test_the_agent_uses_a_skill_and_a_command_expands(account, project):
             return reply([('s1', 'use_skill', {'skill': 'release'})])
         return reply(text='Loaded: ' + done[-1]['content'][:2000])
     model = Model(uses_skill)
-    sessions = Sessions(account, project, transport=model.transport)
+    assert Sessions(account, project).skills.expand('release') is None, 'an untrusted folder\'s skills are not loaded'
+    sessions = Sessions(account, project, transport=model.transport, trusted=True)
     session = await sessions.open()
     await sessions.send(session, sessions.skills.expand('release', 'patch'))
     await settle(session)
@@ -184,3 +186,73 @@ async def test_resume_continues_an_interrupted_run(account, project):
     resumed = again.resume(run['conversation_id'])
     await settle(resumed)
     assert resumed.status == 'completed' and (project / 'hello.txt').exists()
+
+
+def answers(body, done):
+    return reply(text='ok')
+
+
+async def test_sessions_keep_their_number_and_name_in_every_window(account, project):
+    sessions = Sessions(account, project, transport=Model(answers).transport)
+    backend = await sessions.open()
+    await sessions.send(backend, 'Build the API')
+    frontend = await sessions.open(name='frontend')
+    await sessions.send(frontend, 'Build the UI')
+    await asyncio.gather(settle(backend), settle(frontend))
+    sessions.rename(backend, 'backend')
+    await sessions.send(backend, 'Add auth')  # Now the most recent: its number must not change.
+    await settle(backend)
+    await sessions.close()
+
+    again = Sessions(account, project, transport=Model(answers).transport)
+    listed = {item['number']: item['title'] for item in again.history()}
+    assert listed == {1: 'backend', 2: 'frontend'}
+    assert again.find('1')['id'] == backend.id and again.find('FRONT')['id'] == frontend.id
+    assert again.find('3') is None and again.find('nothing') is None
+    resumed = again.resume(frontend.id)
+    assert (resumed.number, resumed.title) == (2, 'frontend')
+    assert (await again.open()).number == 3, 'a new session never takes a saved number'
+
+
+async def test_sessions_saved_before_numbers_get_them_oldest_first(account, project):
+    sessions = Sessions(account, project, transport=Model(answers).transport)
+    for text in ('First', 'Second'):
+        session = await sessions.open()
+        await sessions.send(session, text)
+        await settle(session)
+        account.store().update_workspace(session.id, number=None)  # As saved by an older leocode.
+    numbers = {item['title']: item['number'] for item in Sessions(account, project).history()}
+    assert numbers == {'First': 1, 'Second': 2}
+    assert {item['title']: item['number'] for item in Sessions(account, project).history()} == numbers, 'kept, not recounted'
+
+
+async def test_clear_starts_a_new_numbered_conversation(account, project):
+    sessions = Sessions(account, project, transport=Model(answers).transport)
+    session = await sessions.open(name='backend')
+    await sessions.send(session, 'Build the API')
+    await settle(session)
+    sessions.clear(session)
+    assert session.number == 2 and session.title is None and session.id is None
+    await sessions.send(session, 'Something else')
+    await settle(session)
+    assert sorted(item['number'] for item in sessions.history()) == [1, 2]
+
+
+async def test_a_session_open_in_another_window_is_reported_as_such(account, project):
+    import httpx
+
+    async def slow(request):
+        await asyncio.sleep(5)
+        return reply(text='late')
+    first = Sessions(account, project, autorun=True, transport=httpx.MockTransport(slow))
+    session = await first.open()
+    await first.send(session, 'Long task')
+    for _ in range(50):
+        if session.status == 'running':
+            break
+        await asyncio.sleep(0.05)
+    other = Sessions(account, project, autorun=True, transport=Model(answers).transport)
+    resumed = other.resume(session.id)
+    assert resumed.elsewhere and not session.elsewhere
+    await first.close()
+    await other.close()

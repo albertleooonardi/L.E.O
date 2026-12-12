@@ -401,7 +401,8 @@ If a download for search or the browser fails, setup prints a warning and L.E.O.
 | CLI device token and encryption key | OS keychain, with an owner-only local file fallback |
 
 Back up the whole `.leo/` folder with L.E.O. stopped, and keep it private; Git ignores it. `./start.sh
-/path/to/private-data` keeps the data somewhere else. Data stays on the machine running L.E.O.; prompts still go to
+/path/to/private-data` keeps the data somewhere else; later plain `./start.sh` runs reuse that folder, so you stay
+signed in. Data stays on the machine running L.E.O.; prompts still go to
 the model providers and tools you choose. Use a local model endpoint to keep inference local too.
 
 ### Installer options
@@ -487,7 +488,8 @@ You need Docker with Compose. From a checkout:
 
 ```bash
 cp .env.example .env
-# Edit .env and replace LEO_DB_PASSWORD with a strong password.
+# Edit .env: replace LEO_DB_PASSWORD with a strong password, and set LEO_SANDBOX_TOKEN to the output of
+# openssl rand -hex 32 (Compose stops until it is set).
 docker compose up --build -d
 ```
 

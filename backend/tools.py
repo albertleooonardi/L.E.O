@@ -113,14 +113,17 @@ def _public_host(host, resolver):
 
 
 async def fetch_page(url, transport=None, resolver=None, timeout=20):
+    from .public_http import PublicTransport
+
     resolver = resolver or socket.getaddrinfo
-    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10), transport=transport, follow_redirects=False,
+    client_transport = transport or PublicTransport(resolver=resolver)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10), transport=client_transport, follow_redirects=False,
                                  trust_env=False, headers={"User-Agent": USER_AGENT, "Accept": "text/html,text/plain;q=0.9"}) as client:
         for _ in range(MAX_REDIRECTS + 1):
             parts = urlsplit(url)
             if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
                 raise ToolError(f"Only public http(s) pages can be read: {url[:120]}")
-            if not await asyncio.to_thread(_public_host, parts.hostname, resolver):
+            if transport is not None and not await asyncio.to_thread(_public_host, parts.hostname, resolver):
                 raise ToolError(f"Blocked a private or unresolvable address: {parts.hostname}")
             try:
                 async with client.stream("GET", url) as response:

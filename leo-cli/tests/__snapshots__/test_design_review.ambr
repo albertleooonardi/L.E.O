@@ -1,0 +1,57 @@
+# serializer version: 1
+# name: test_snapshots_lock_the_tree_approval_card_and_welcome
+  dict({
+    'approval': '''
+      ╭─  ▲ Approval · edit  ────────────────────────────────────────────────────────╮
+      │ Edit auth.py?  +1 -1                                                         │
+      │ @@ -1 +1 @@                                                                  │
+      │ -x = 1                                                                       │
+      │ +x = 2                                                                       │
+      ╰──────────────────────────────────────────────────────────────────────────────╯
+  
+    ''',
+    'ascii_graph': '''
+                                          +- * root ---------- ~ planning -+
+                                          | Add login to this project,     |
+                                          | with tests                     |
+                                          | nemotron-3.5-super - 3.1K - .. |
+                                          +----------------+---------------+
+                       +-----------------------------------+-----------------------------------+
+                       v                                   v                                   v
+      +- o backend ------- + accepted -+  +- o coding --------- * working -+  +- o docs ------------ x failed -+
+      | Login: write auth.py with      |  | Tests for login: write         |  | Docs: update README            |
+      | login and logout               |  | test_auth.py                   |  | demo-light                     |
+      | north-mini-code - 1.1K - 3 c.. |  | flint-v1.0 - 400 - 1 call - .. |  | no calls yet                   |
+      +--------------------------------+  +--------------------------------+  +--------------------------------+
+  
+    ''',
+    'graph': '''
+                                          ╭─ ◆ root ────────── ◌ planning ─╮
+                                          │ Add login to this project,     │
+                                          │ with tests                     │
+                                          │ nemotron-3.5-super · 3.1K · 5… │
+                                          ╰────────────────┬───────────────╯
+                       ╭───────────────────────────────────┼───────────────────────────────────╮
+                       ▾                                   ▾                                   ▾
+      ╭─ ● backend ─────── ✔ accepted ─╮  ╭─ ● coding ───────── ● working ─╮  ╭─ ● docs ──────────── ✗ failed ─╮
+      │ Login: write auth.py with      │  │ Tests for login: write         │  │ Docs: update README            │
+      │ login and logout               │  │ test_auth.py                   │  │ demo-light                     │
+      │ north-mini-code · 1.1K · 3 ca… │  │ flint-v1.0 · 400 · 1 call · f… │  │ no calls yet                   │
+      ╰────────────────────────────────╯  ╰────────────────────────────────╯  ╰────────────────────────────────╯
+      4 agents · 1 accepted · 1 failed · 9 calls · 4.6K tokens · free
+  
+    ''',
+    'welcome': '''
+      
+      L.E.O.C.O.D.E  v0.1.0
+      project  <project>
+      models   1 agent-ready
+      mode     asks before edits
+      
+       ↻ Continue: Add login to this project  · /resume 3
+      Describe a task. @path adds context.
+      /help commands · @ attach · ! shell
+  
+    ''',
+  })
+# ---

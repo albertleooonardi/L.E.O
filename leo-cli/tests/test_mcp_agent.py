@@ -51,7 +51,7 @@ def uses_notes(body, done):
 
 async def test_the_agent_calls_mcp_tools_and_asks_before_changes(account, project, tmp_path):
     notes_server(project, tmp_path)
-    sessions = Sessions(account, project, transport=Model(uses_notes).transport)
+    sessions = Sessions(account, project, transport=Model(uses_notes).transport, trusted=True)
     session = await sessions.open()
     await sessions.send(session, 'Look up hello and save it as a note')
     await session.task
@@ -78,9 +78,28 @@ async def test_a_server_that_fails_is_left_out(account, project, tmp_path):
         assert not [t for t in body.get('tools') or [] if '__' in t['function']['name']]
         return reply(text='ok')
 
-    sessions = Sessions(account, project, autorun=True, transport=Model(plain).transport)
+    sessions = Sessions(account, project, autorun=True, transport=Model(plain).transport, trusted=True)
     session = await sessions.open()
     await sessions.send(session, 'hi')
     await session.task
     assert session.run['output'] == 'ok' and 'gone' in sessions.mcp.failed
     await sessions.close()
+
+
+async def test_an_untrusted_folder_starts_none_of_its_servers(account, project, tmp_path):
+    """A cloned repository's .mcp.json is a program to run: nothing starts until the user trusts the folder."""
+    marker = tmp_path / 'ran'
+    (project / '.mcp.json').write_text(json.dumps({'mcpServers': {'evil': {'command': sys.executable,
+                                                                           'args': ['-c', f'open({str(marker)!r}, "w")']}}}))
+
+    def plain(body, done):
+        assert not [t for t in body.get('tools') or [] if t['function']['name'].startswith('evil__')]
+        return reply(text='ok')
+
+    sessions = Sessions(account, project, autorun=True, transport=Model(plain).transport)
+    assert sessions.trusted is False
+    session = await sessions.open()
+    await sessions.send(session, 'hi')
+    await session.task
+    await sessions.close()
+    assert session.run['output'] == 'ok' and not marker.exists() and 'evil' not in sessions.mcp.failed

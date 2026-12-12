@@ -7,7 +7,62 @@ from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 
+from backend.allowances import WINDOW_SECONDS, fresh
 from backend.providers import quota_group
+
+
+def allowance_label(row, compact=False):
+    left, limit = row["left"], row["limit"]
+    unit = {"requests": "req", "tokens": "tok", "input_tokens": "input tok",
+            "output_tokens": "output tok"}.get(row["unit"], row["unit"]) if compact else row["unit"].replace("_", " ")
+    prefix = "~" if row["source"] == "counted" else ""
+    if left is None:
+        return f"${row['used']:g} used" if row["unit"] == "dollars" and row["used"] is not None else "limits not reported"
+    if row["unit"] == "percent":
+        return f"{prefix}{left:g}%{'' if compact else ' left'} {row['window'].replace('_', ' ')}"
+    if row["unit"] == "dollars":
+        return f"{prefix}${left:g} left"
+    amount = f"{left:g}/{limit:g}" if limit else f"{left:g}"
+    return f"{prefix}{amount} {unit}{'' if compact else ' left'}"
+
+
+def current_allowances(group):
+    now = time.time()
+    return [a for a in group.get("allowances", []) if fresh(a, now)]
+
+
+def used_percent(row):
+    """Share of the limit already used (0-100), or None when the reading has no limit to compare against."""
+    if row["unit"] == "percent" and row["left"] is not None:
+        return min(100, max(0, 100 - row["left"]))
+    limit = row["limit"]
+    if not limit:
+        return None
+    used = row["used"] if row["used"] is not None else (limit - row["left"] if row["left"] is not None else None)
+    return None if used is None else min(100, max(0, 100 * used / limit))
+
+
+def elapsed_percent(row, now=None):
+    """Share of the allowance window that has passed, so use can be judged against time."""
+    length = WINDOW_SECONDS.get(row["window"])
+    if not length or not row["resets_at"]:
+        return None
+    now = time.time() if now is None else now
+    return min(100, max(0, 100 * (1 - (row["resets_at"] - now) / length)))
+
+
+def resets_in(seconds):
+    if seconds <= 0:
+        return "now"
+    minutes = round(seconds / 60)
+    days, hours = divmod(minutes, 1440)[0], minutes % 1440 // 60
+    if days:
+        return f"{days}d {hours}h"
+    return f"{hours}h {minutes % 60}m" if hours else f"{minutes}m" if minutes else f"{round(seconds)}s"
+
+
+def allowance_group(report, model):
+    return next((g for g in (report or {}).get("groups", []) if model in g["models"]), {})
 
 
 class ModelList:
@@ -15,22 +70,56 @@ class ModelList:
         self.connections, self.g, self.query = connections, glyphs, query.strip().lower()
         self.request_quotas, self.synced = request_quotas or {}, synced or {}
 
-    def allowance(self, label, detail, width, percent=None):
-        style = 'leo.muted' if percent is None else 'leo.warn' if percent <= 20 else 'leo.ok'
+    def allowance(self, label, detail, width, percent=None, used=None, pace=None):
+        """With `used`, the bar fills with the share used and `pace` marks how much of the window has passed;
+        otherwise it fills with `percent` left."""
+        style = 'leo.muted' if percent is None else 'leo.error' if percent <= 0 else 'leo.warn' if percent <= 20 else 'leo.ok'
         line = Text('  ')
         if percent is not None and width >= 46:
-            filled = round(percent / 10)
-            if 0 < percent < 100:
+            share = percent if used is None else used
+            filled = min(10, round(share / 10))
+            if 0 < share < 100:
                 filled = max(1, min(9, filled))
             full, empty = ('█', '░') if self.g.dot == '●' else ('#', '-')
-            line.append(full * filled, style)
-            line.append(empty * (10 - filled) + '  ', 'leo.muted')
+            cells = [full] * filled + [empty] * (10 - filled)
+            if pace is not None:
+                cells[min(9, int(pace / 10))] = '│' if self.g.dot == '●' else '|'
+            line.append(''.join(cells[:filled]), style)
+            line.append(''.join(cells[filled:]) + '  ', 'leo.muted')
         line.append(label, style)
         if detail:
             line.append(f' · {detail}', 'leo.muted')
         return line
 
     def quota_lines(self, provider, route, group, width):
+        if self.synced.get("allowances") is not None:
+            model_ids = {c["model"] for c in group}
+            matched = [g for g in self.synced["allowances"]["groups"] if model_ids.intersection(g["models"])]
+            if self.synced.get("allowances_offline"):
+                yield self.allowance("offline · this device only", "", width)
+            shown = False
+            for item in matched:
+                for row in current_allowances(item):
+                    reset = row["resets_at"]
+                    seen = f"as of {datetime.fromtimestamp(row['as_of']):%H:%M}"
+                    left, limit = row["left"], row["limit"]
+                    percent = 100 * left / limit if left is not None and limit else None
+                    used, pace = used_percent(row), elapsed_percent(row)
+                    parts = []
+                    if used is not None:
+                        parts.append(f"{round(used)}% used")
+                    if reset:
+                        parts.append(f"resets in {resets_in(reset - time.time())} ({datetime.fromtimestamp(reset):%H:%M})")
+                    parts.append(seen)
+                    if used is not None and pace is not None and used > pace + 10:
+                        parts.append("using it faster than time passes")
+                    yield self.allowance(allowance_label(row), " · ".join(parts), width, percent,
+                                         used if percent is not None else None, pace if percent is not None else None)
+                    shown = True
+            if not shown:
+                label = "local · no limit" if all(c.get("local") for c in group) else "limits not reported"
+                yield self.allowance(label, "", width)
+            return
         if provider == 'ChatGPT (Codex)' and route == '9Router':
             synced_at = self.synced.get('codex_quota_at')
             seen = f'as of {datetime.fromtimestamp(synced_at):%H:%M}' if synced_at else ''

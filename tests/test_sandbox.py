@@ -13,6 +13,8 @@ from backend.providers import ToolCalls, decode_chunk, make_request, stream
 from backend.sandbox import SandboxError, files_tar, rebuild_tar, tar_to_zip, workspace_path, zip_to_tar
 from backend.sandboxd import Settings, create_app
 
+TOKEN = 'a1' * 16  # 32 characters: sandboxd refuses anything shorter.
+
 
 # -- tool calling across protocols -------------------------------------------
 
@@ -217,14 +219,21 @@ class FakeDocker:
 
 @pytest.fixture
 def sandboxd(monkeypatch):
-    monkeypatch.setenv('LEO_SANDBOX_TOKEN', 'secret-token')
+    monkeypatch.setenv('LEO_SANDBOX_TOKEN', TOKEN)
     docker = FakeDocker()
     with TestClient(create_app(Settings(), httpx.MockTransport(docker))) as client:
-        client.headers['Authorization'] = 'Bearer secret-token'
+        client.headers['Authorization'] = f'Bearer {TOKEN}'
         yield client, docker
 
 
 SID = '0b1c2d3e-0000-4000-8000-000000000001'
+
+
+@pytest.mark.parametrize('token, reason', [('', 'not set'), ('leo-local-development', 'published'), ('short-but-secret', 'shorter')])
+def test_sandboxd_refuses_a_weak_token(monkeypatch, token, reason):
+    monkeypatch.setenv('LEO_SANDBOX_TOKEN', token)
+    with pytest.raises(RuntimeError, match=reason):
+        create_app(Settings(), httpx.MockTransport(FakeDocker()))
 
 
 def test_sandboxd_requires_token(sandboxd):
@@ -306,12 +315,12 @@ def test_sandboxd_replaces_a_router_whose_network_was_recreated(sandboxd):
 
 
 def test_sandboxd_starts_a_new_router_from_a_copy_of_the_old_shared_one(monkeypatch):
-    monkeypatch.setenv('LEO_SANDBOX_TOKEN', 'secret-token')
+    monkeypatch.setenv('LEO_SANDBOX_TOKEN', TOKEN)
     monkeypatch.setenv('LEO_LEGACY_ROUTER_VOLUME', 'leo_9router-data')
     docker = FakeDocker()
     docker.volumes.add('leo_9router-data')
     with TestClient(create_app(Settings(), httpx.MockTransport(docker))) as client:
-        client.headers['Authorization'] = 'Bearer secret-token'
+        client.headers['Authorization'] = f'Bearer {TOKEN}'
         assert client.put(f'/routers/{UID}', json={'password': 'p' * 24, 'adopt_legacy': True}).json()['adopted'] is True
         copy = docker.specs[f'leo-router-{UID}-adopt']
         host = copy['HostConfig']

@@ -7,22 +7,25 @@ from rich.style import Style as RichStyle
 from rich.syntax import PygmentsSyntaxTheme
 from rich.theme import Theme
 
+from .palette import PALETTE
+
 STYLES = ("accent", "muted", "ok", "warn", "error", "brand")
 
 THEMES = {
     "dark": {
-        "label": "Dark", "description": "neutral text and a quiet blue accent",
+        "label": "Dark", "description": "neutral text and a quiet blue accent, as on the website",
         "banner": ["#7dd3fc", "#67c6f9", "#5ab8f5", "#60a5fa", "#818cf8", "#a78bfa"],
-        "accent": "#b5cce0", "muted": "#a6a6a6", "ok": "#85bea1", "warn": "#d8b47c", "error": "#e19191", "brand": "#e7e7e7",
-        "code": "monokai", "select": "#b5cce0 bold",
-        "pt": {"accent": "#b5cce0", "muted": "#a6a6a6", "ok": "#85bea1", "warn": "#d8b47c", "error": "#e19191"},
+        # Part 3 of the design review: the same ok / warn / error / info values as the web app (design/tokens.json).
+        **{key: PALETTE["dark"][key] for key in ("ok", "warn", "error", "muted")}, "accent": PALETTE["dark"]["info"], "brand": "#e7e7e7",
+        "code": "monokai", "select": f"{PALETTE['dark']['info']} bold",
+        "pt": {**{key: PALETTE["dark"][key] for key in ("ok", "warn", "error", "muted")}, "accent": PALETTE["dark"]["info"]},
     },
     "light": {
         "label": "Light", "description": "deeper blues and violet, for a light terminal",
         "banner": ["#0369a1", "#0b5fa5", "#1d4ed8", "#3730a3", "#4c1d95", "#6d28d9"],
-        "accent": "#0e7490", "muted": "grey42", "ok": "#15803d", "warn": "#a16207", "error": "#b91c1c", "brand": "#1d4ed8",
+        **{key: PALETTE["light"][key] for key in ("ok", "warn", "error", "muted")}, "accent": PALETTE["light"]["info"], "brand": "#1d4ed8",
         "code": "friendly", "select": "#1d4ed8 bold",
-        "pt": {"accent": "#0e7490", "muted": "#6b6b6b", "ok": "#15803d", "warn": "#a16207", "error": "#b91c1c"},
+        "pt": {**{key: PALETTE["light"][key] for key in ("ok", "warn", "error", "muted")}, "accent": PALETTE["light"]["info"]},
     },
     "contrast": {
         "label": "High contrast", "description": "bright, bold colours that are easy to tell apart",
@@ -119,7 +122,7 @@ def prompt_style(value=None):
     return Style.from_dict({
         "selected-option": spec["select"], "number": "", "frame.border": "", "input-selection": spec["select"],
         "prompt": f"bold {pt['accent']}".strip(), "prompt.steer": f"bold {pt['warn']}".strip(),
-        "placeholder": f"italic {pt['muted']}".strip(), "key": key, "muted": pt["muted"],
+        "placeholder": f"italic {pt['muted']}".strip(), "key": key, "muted": pt["muted"], "warn": f"bold {pt['warn']}".strip(),
         "bottom-toolbar": "noreverse", "tb": pt["muted"], "tb.current": "bold", "tb.spin": pt["accent"],
         "tb.ok": pt["ok"], "tb.error": pt["error"], "tb.wait": f"bold reverse {pt['warn'].replace('bold ', '')}".strip(),
         "tb.key": f"bold {pt['accent']}".strip(), "tb.autorun": pt["warn"],

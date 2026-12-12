@@ -1,0 +1,124 @@
+# Tests, the frontend build, and the dependency audits on every push and pull request (production review 3.6).
+# The Docker job also runs the sandbox and agent-browser tests that the plain test job skips without Docker.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install
+        run: uv sync --frozen
+      - name: Test
+        run: uv run --frozen pytest -q
+
+  frontend:
+    name: Frontend build and browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - name: Type-check
+        run: npm run check
+        working-directory: frontend
+      # Design review 2026-12-10: axe on the chat in dark, light and at phone width, plus one check per web finding.
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - name: Browser tests (Playwright + axe)
+        run: npm run test:e2e
+        working-directory: frontend
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: design-review-screenshots
+          path: frontend/test-results/
+          if-no-files-found: ignore
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Python (the locked versions)
+        run: |
+          uv export --frozen --no-hashes --no-emit-project --no-emit-workspace > "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit --requirement "$RUNNER_TEMP/requirements.txt" --disable-pip --no-deps
+      - name: npm (what ships, high and critical)
+        run: |
+          for dir in frontend deploy/local-router deploy/browser; do
+            echo "::group::$dir"
+            npm audit --prefix "$dir" --omit=dev --audit-level=high
+            echo "::endgroup::"
+          done
+
+  docker:
+    name: Sandbox and browser in Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      LEO_TEST_SANDBOX_URL: http://127.0.0.1:8100
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: uv sync --frozen
+      - name: Sandbox token
+        run: echo "LEO_SANDBOX_TOKEN=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+      - name: Start sandboxd
+        run: |
+          docker compose -f compose.yaml -f tests/compose.sandbox-test.yaml up -d --build sandboxd
+          for _ in $(seq 60); do curl -fsS "$LEO_TEST_SANDBOX_URL/health" && exit 0; sleep 2; done
+          exit 1
+      - name: Sandbox tests
+        run: uv run --frozen pytest -q tests/test_sandbox_docker.py
+      - name: Agent browser tests
+        env:
+          LEO_DOCKER_BROWSER_TEST: "1"
+        run: uv run --frozen pytest -q tests/test_browser_docker.py
+      - name: Logs
+        if: failure()
+        run: docker compose -f compose.yaml -f tests/compose.sandbox-test.yaml logs --no-color --tail=200
+      - name: Stop
+        if: always()
+        run: docker compose -f compose.yaml -f tests/compose.sandbox-test.yaml down --volumes

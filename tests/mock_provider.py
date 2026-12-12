@@ -5,8 +5,10 @@ Replies name the model that produced them, so routing is visible in the UI. LEO_
 import asyncio
 import json
 import os
+import time
+from datetime import datetime, timezone
 from fastapi import FastAPI, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 app = FastAPI()
 
@@ -48,10 +50,41 @@ def models():
     return {'data': [{'id': 'leo-test-model'}, {'id': 'mock-design'}, {'id': 'mock-code'}]}
 
 
+limit_counts = {}
+
+
+def mock_limits(model):
+    family = os.getenv("LEO_MOCK_LIMIT_HEADERS")
+    if family not in ("openai", "anthropic"):
+        return {}, False
+    limit = int(os.getenv("LEO_MOCK_REQUEST_LIMIT", "50"))
+    now = time.time()
+    base = now - now % 60
+    key = model, base
+    for old in list(limit_counts):
+        if old[1] != base:
+            del limit_counts[old]
+    used = limit_counts[key] = limit_counts.get(key, 0) + 1
+    left = str(max(0, limit - used))
+    if family == "anthropic":
+        reset = datetime.fromtimestamp(base + 60, timezone.utc).isoformat()
+        headers = {"anthropic-ratelimit-requests-limit": str(limit),
+                   "anthropic-ratelimit-requests-remaining": left, "anthropic-ratelimit-requests-reset": reset}
+    else:
+        headers = {"x-ratelimit-limit-requests": str(limit), "x-ratelimit-remaining-requests": left,
+                   "x-ratelimit-reset-requests": f"{base + 60 - now:.2f}s"}
+    if used > limit:
+        headers["retry-after"] = str(max(1, round(base + 60 - now)))
+    return headers, used > limit
+
+
 @app.post('/v1/chat/completions')
 async def chat(request: Request):
     body = await request.json()
     system, model = body['messages'][0]['content'], body.get('model', 'leo-test-model')
+    limit_headers, blocked = mock_limits(model)
+    if blocked:
+        return JSONResponse({"error": {"message": "Mock request limit reached"}}, status_code=429, headers=limit_headers)
     chunk = 10
     if 'Return only JSON: {"passed"' in system:
         text = '{"passed": true, "issues": []}'
@@ -72,4 +105,4 @@ async def chat(request: Request):
             await asyncio.sleep(delay)
         yield 'data: ' + json.dumps({'choices': [{'delta': {}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 120, 'completion_tokens': len(text) // 4}}) + '\n\n'
         yield 'data: [DONE]\n\n'
-    return StreamingResponse(generate(), media_type='text/event-stream')
+    return StreamingResponse(generate(), media_type='text/event-stream', headers=limit_headers)

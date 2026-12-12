@@ -159,7 +159,7 @@ async def discover(connection, key, transport=None):
     return {"provider": kind, "models": sorted(models, key=lambda m: m["model"]), "skipped": skipped}
 
 
-async def check_access(connection, key, models, transport=None, concurrency=3):
+async def check_access(connection, key, models, transport=None, concurrency=3, *, transport_factory=None):
     """One tiny request per model: {model: {"reason": None if usable, "reasoning": effort setting to keep}}.
 
     Some APIs reject an effort setting for models the catalog marks as thinking (e.g. Gemma on Gemini's
@@ -169,7 +169,8 @@ async def check_access(connection, key, models, transport=None, concurrency=3):
     async def attempt(model, reasoning):
         candidate = {**connection, "model": model, "reasoning": reasoning}
         text = ""
-        async for chunk in providers.stream(candidate, key, [{"role": "user", "content": "Reply with the word OK."}], 512, 45, transport, "low"):
+        request_transport = transport_factory() if transport_factory else transport
+        async for chunk in providers.stream(candidate, key, [{"role": "user", "content": "Reply with the word OK."}], 512, 45, request_transport, "low"):
             text += chunk.text
         return text
 

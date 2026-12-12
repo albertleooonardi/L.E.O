@@ -57,7 +57,8 @@ def run(*args, timeout=120, check=True, **kwargs):
 
 def compose_env(secret):
     clean = {k: v for k, v in os.environ.items() if not k.startswith(('LEO_', 'COMPOSE_', 'SEARXNG_'))}
-    return {**clean, 'LEO_BROWSER_SECRET': secret}
+    # compose.yaml requires a sandbox token; this test never starts sandboxd, so any valid value will do.
+    return {**clean, 'LEO_BROWSER_SECRET': secret, 'LEO_SANDBOX_TOKEN': 'ef' * 32}
 
 
 def compose(env, *args, timeout=120, check=True):

@@ -3,7 +3,7 @@
     leo [FOLDER]                 work with the agent on this folder, or on FOLDER (signs in through the browser the first time)
     leocode login [--server URL]     sign in again, or to another server
     leocode -p "task"                one task, then print the answer (exit code 1 if it failed)
-    leocode resume [N]               continue an earlier session on this folder
+    leocode resume [N|NAME]          continue an earlier session on this folder (the latest one without N)
     leocode sync | models [add] | logout
     leocode update                   upgrade L.E.O.C.O.D.E to the latest version
 """
@@ -36,11 +36,12 @@ SIGN_IN_FIRST = "Not signed in yet. Run [bold]leocode[/] in a terminal to sign i
 def parser():
     p = argparse.ArgumentParser(prog="leocode", usage="leocode [FOLDER] [options]  |  leocode COMMAND",
                                 description="L.E.O.C.O.D.E: the multi-agent LLM Efficiency Orchestrator in your terminal.",
-                                epilog="Commands: login, logout, sync, models [add], resume [N], update. With no command, leo works on FOLDER, "
+                                epilog="Commands: login, logout, sync, models [add], resume [N|NAME], update. With no command, leo works on FOLDER, "
                                        "or on the current folder. In a message, @path attaches a file or folder.")
     p.add_argument("command", nargs="*", help=argparse.SUPPRESS)
     p.add_argument("-p", "--print", dest="task", metavar="TASK", help="run one task, print the answer, and exit")
     p.add_argument("--autorun", action="store_true", help="edit files and run commands without asking (risky ones still ask)")
+    p.add_argument("--trust", action="store_true", help="load this folder's skills, commands, and MCP servers for this run without asking")
     p.add_argument("--worktree", action="store_true", help="work in a new git worktree and branch instead of the folder itself")
     p.add_argument("--project", default=os.getcwd(), help="the folder to work on (default: the current folder)")
     p.add_argument("--server", help=f"L.E.O. server to sign in to (default {DEFAULT_SERVER})")
@@ -94,6 +95,10 @@ async def dispatch(args, account=None, transport=None):
                 summary = await account.rerank_models()
                 console.print(Text(f"Updated {summary['changed']} model profiles.", style='leo.ok'))
                 return 0
+            try:
+                await account.sync_if_due()
+            except AccountError as exc:
+                console.print(Text(str(exc), style="leo.warn"))
             if not account.store().list_connections(account.user_id):
                 console.print(SIGN_IN_FIRST)
                 return 1
@@ -109,7 +114,8 @@ async def dispatch(args, account=None, transport=None):
         if not await ready(account, console, interactive=not args.task and sys.stdin.isatty()):
             return 1
         from .sessions import Sessions  # Imported here so `leo --help` and `leocode login` start fast.
-        sessions = Sessions(account, args.project, autorun=True if args.autorun else None, transport=transport)
+        trusted = await folder_trust(account, args.project, console, trust=args.trust, interactive=not args.task and sys.stdin.isatty())
+        sessions = Sessions(account, args.project, autorun=True if args.autorun else None, transport=transport, trusted=trusted)
         if args.task:
             return await one_shot(sessions, args.task, args.worktree, transport)
         app = App(sessions, account, console)
@@ -119,8 +125,12 @@ async def dispatch(args, account=None, transport=None):
             if not history:
                 console.print("No earlier sessions on this folder; starting a new one.")
             else:
-                index = int(args.command[1]) - 1 if len(args.command) > 1 and args.command[1].isdigit() else 0
-                await app.reopen(history[min(index, len(history) - 1)]["id"])
+                wanted = " ".join(args.command[1:])
+                found = sessions.find(wanted) if wanted else history[0]  # A number or name; the latest without one.
+                if found:
+                    await app.reopen(found["id"])
+                else:
+                    console.print(f"No session {wanted} on this folder; starting a new one. /resume lists the saved ones.")
         if args.worktree and not sessions.items:
             await app.cmd_new("--worktree")
         await app.run()
@@ -128,6 +138,38 @@ async def dispatch(args, account=None, transport=None):
     except AccountError as exc:  # SignedOut is one too.
         console.print(Text(f"{glyphs(console).fail} {exc}", style="leo.error"))
         return 1
+
+
+async def folder_trust(account, project, console, trust=False, interactive=True, ask=None):
+    """Whether to load the folder's own skills, command files, and MCP servers (None: Sessions decides; nothing to load).
+
+    The first time leocode meets a folder that brings any, it asks; a yes is saved in the user's config, never in the folder."""
+    from .trust import PROJECT_CONFIG, Trust, brings_config
+    store = Trust(account.home)
+    if trust or store.trusted(project):
+        return True
+    if not brings_config(project):
+        return None
+    found = ", ".join(name for name in PROJECT_CONFIG if os.path.exists(os.path.join(project, name)))
+    if not interactive:
+        theme.apply(Console(stderr=True)).print(Text(f"{glyphs(console).warn} This folder is not trusted, so its {found} were not loaded. "
+                                        "Run leocode in it once to trust it, or pass --trust.", style="leo.warn"))
+        return False
+    console.print(Panel(Text.assemble(
+        ("Do you trust the files in this folder?\n\n", "leo.title"), (home_path(os.path.realpath(project)), "leo.accent"),
+        (f"\n\nIt brings its own {found}. Skills and commands steer the agent, and MCP servers are programs that run on this "
+         "machine. Trust it only if you wrote it or know where it comes from. Your answer is saved in your own settings; "
+         "/trust changes it later.", "leo.muted")), border_style="leo.warn", padding=(1, 2), expand=False))
+    ask = ask or (lambda: console.input("Trust this folder? [y/N] "))
+    try:
+        answer = (await asyncio.to_thread(ask)).strip().lower()
+    except EOFError:
+        answer = ""
+    if answer in ("y", "yes"):
+        store.update(project, trusted=True)
+        return True
+    console.print(Text("Working without this folder's skills, commands, and MCP servers. /trust on loads them.", style="leo.muted"))
+    return False
 
 
 def signed_in(account):
@@ -206,15 +248,11 @@ async def ready(account, console, interactive=False, transport=None):
 
     With no usable model, an interactive leo offers to set one up right here instead of stopping."""
     signed_out = False
-    if account.secrets.get("device-token") and account.stale():
-        try:
-            await account.sync()
-        except SignedOut as exc:
-            signed_out = True
-            console.print(Text(f"{glyphs(console).warn} {exc}. Using the models already on this device.", style="leo.warn"))
-        except AccountError:
-            console.print(Text(f"{glyphs(console).warn} Your L.E.O. server is not reachable; using the models synced earlier.",
-                               style="leo.warn"))
+    try:
+        await account.sync_if_due()
+    except AccountError as exc:
+        signed_out = isinstance(exc, SignedOut)
+        console.print(Text(f"{glyphs(console).warn} {exc}", style="leo.warn"))
     if models.usable(account):
         return True
     if interactive:
@@ -244,10 +282,12 @@ def welcome(account, sessions, art=True, width=100, reveal=None, glow=None, unic
     if config.get("username"):
         facts.append(("account", Text(config["username"])))
     hint = "/help commands · @ attach · ! shell" if width >= 44 else "/help · /models"
+    resume = continue_line(sessions, g, min(width, 78))
     if not art or width < art_module.LOGO_MIN_WIDTH:
         parts = [Text(""), Text.assemble((NAME, "leo.title"), (f"  v{__version__}", "leo.muted"))]
         parts += [Text.assemble((f"{label:<9}", "leo.muted"), value) for label, value in facts]
-        parts += [Text(""), Text("Describe a task. @path adds context.", style="leo.muted"), Text(hint, style="leo.muted"), Text("")]
+        parts += [Text(""), *([resume] if resume else []), Text("Describe a task. @path adds context.", style="leo.muted"),
+                  Text(hint, style="leo.muted"), Text("")]
         return Group(*parts)
     inner = min(width, 78) - 6
     columns = 2 if inner >= 64 else 1
@@ -270,8 +310,23 @@ def welcome(account, sessions, art=True, width=100, reveal=None, glow=None, unic
     card = Panel(body, box=boxes.ROUNDED if unicode else boxes.ASCII, border_style="leo.border", padding=(0, 2),
                  width=min(width, 78), title=Text(f" {NAME} ", style="leo.title"), title_align="left",
                  subtitle=Text(f" {hint} ", style="leo.muted"), subtitle_align="right")
-    return Group(card, Text.assemble((f" {'✦' if unicode else '*'} tip  ", "leo.accent"),
+    return Group(card, *([resume] if resume else []), Text.assemble((f" {'✦' if unicode else '*'} tip  ", "leo.accent"),
                                      (clip(art_module.tip(os.getpid()), max(min(width, 78) - 9, 4)), "leo.muted")), Text(""))
+
+
+def continue_line(sessions, g, width):
+    """T7: the latest earlier session on this folder, one /resume away; None when there is none."""
+    try:
+        current = sessions.current.id if sessions.current else None
+        last = next((item for item in sessions.history() if item.get("id") != current and item.get("title")), None)
+    except Exception:  # noqa: BLE001 - the welcome card must never fail over a saved session.
+        return None
+    if not last:
+        return None
+    command = f"/resume {last['number']}" if last.get("number") else "/resume"
+    room = max(width - len(command) - 18, 8)  # " ↻ Continue: " and "  · " take 17 cells.
+    return Text.assemble((f" {'↻' if g.unicode else '>'} ", "leo.accent"), ("Continue: ", "leo.muted"), (clip(" ".join(str(last["title"]).split()), room), ""),
+                         (f"  {g.sep} ", "leo.muted"), (command, "leo.accent"))
 
 
 def show_welcome(account, sessions, console):
@@ -336,7 +391,9 @@ async def ask_line(approval, stdin, err):
     """The approval answer from a plain terminal line (the full-screen prompt is not used by `leocode -p`)."""
     g = glyphs(err)
     if not stdin.isatty():
-        err.print(Text(f"{g.warn} Declined: no terminal to ask on. Use --autorun for unattended runs.", style="leo.warn"))
+        hint = ("Risky commands always ask, even with --autorun." if approval.get("detail", {}).get("risky")
+                else "Use --autorun for unattended runs.")
+        err.print(Text(f"{g.warn} Declined: no terminal to ask on. {hint}", style="leo.warn"))
         return "deny"
     options = answers(approval)
     while True:

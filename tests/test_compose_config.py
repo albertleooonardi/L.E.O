@@ -15,6 +15,8 @@ import pytest
 
 ROOT = Path(__file__).parents[1]
 SECRET = 'ab' * 32
+SANDBOX_TOKEN = 'cd' * 32
+SANDBOX_MISSING = 'set LEO_SANDBOX_TOKEN in .env'
 MISSING = 'set LEO_BROWSER_SECRET in .env to enable the agent browser'
 
 pytestmark = pytest.mark.skipif(shutil.which('docker') is None, reason='docker CLI not installed')
@@ -30,6 +32,7 @@ def compose(*files, env=None, env_file_text=''):
 
 def _compose(files, env_file, env):
     clean = {k: v for k, v in os.environ.items() if not k.startswith(('LEO_', 'COMPOSE_', 'SEARXNG_'))}
+    clean['LEO_SANDBOX_TOKEN'] = SANDBOX_TOKEN
     args = ['docker', 'compose', '--env-file', str(env_file), '--project-name', 'leo-config-test']
     for file in files:
         args += ['-f', file]
@@ -45,6 +48,7 @@ def config(*files, **kwargs):
 
 def quiet(*files, env=None):
     clean = {k: v for k, v in os.environ.items() if not k.startswith(('LEO_', 'COMPOSE_', 'SEARXNG_'))}
+    clean['LEO_SANDBOX_TOKEN'] = SANDBOX_TOKEN
     args = ['docker', 'compose', '--env-file', os.devnull]
     for file in files:
         args += ['-f', file]
@@ -68,9 +72,26 @@ def test_base_file_turns_search_on_and_has_no_browser():
         environment = base['services'][name]['environment']
         assert environment['LEO_DEFAULT_SEARCH_URL'] == 'http://searxng:8080'
         assert 'LEO_BROWSER_URL' not in environment
-        assert networks(base['services'][name]) == {'default', 'routers'}
+        assert networks(base['services'][name]) == {'default', 'routers', 'sandbox-control'}
     assert 'browser' not in base['services'] and 'browser-egress' not in base['services']
     assert not any(name.endswith('browser') for name in base['networks'])
+
+
+def test_sandbox_token_is_required_and_shared():
+    result = quiet('compose.yaml', env={'LEO_SANDBOX_TOKEN': ''})
+    assert result.returncode != 0 and SANDBOX_MISSING in result.stderr, result.stderr
+    services = config('compose.yaml')['services']
+    for name in ('api', 'worker', 'sandboxd'):
+        assert services[name]['environment']['LEO_SANDBOX_TOKEN'] == SANDBOX_TOKEN, name
+
+
+def test_only_api_and_worker_reach_sandboxd():
+    base = config('compose.yaml')
+    services = base['services']
+    assert networks(services['sandboxd']) == {'sandbox-control'}
+    assert {name for name, service in services.items() if 'sandbox-control' in networks(service)} == {'api', 'worker', 'sandboxd'}
+    with_browser = config('compose.yaml', 'compose.browser.yaml', env={'LEO_BROWSER_SECRET': SECRET})['services']
+    assert {name for name, service in with_browser.items() if 'sandbox-control' in networks(service)} == {'api', 'worker', 'sandboxd'}
 
 
 def test_searxng_image_is_pinned():
@@ -104,7 +125,7 @@ def test_browser_file_wires_the_browser():
         assert services[name]['environment']['LEO_DEFAULT_SEARCH_URL'] == 'http://searxng:8080'
         # The base file's settings stay: the browser file only adds.
         assert services[name]['environment']['LEO_SANDBOX_URL'] == 'http://sandboxd:8100'
-        assert networks(services[name]) == {'default', 'routers', 'browser-control'}
+        assert networks(services[name]) == {'default', 'routers', 'sandbox-control', 'browser-control'}
 
     assert both['networks']['browser']['internal'] is True
     assert both['networks']['browser-control']['internal'] is True

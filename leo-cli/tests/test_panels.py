@@ -94,7 +94,8 @@ async def test_mcp_lists_cli_servers_and_checks_them(tmp_path):
                                                              'shared': {'url': 'https://old.example/mcp'}}}))
     (project / '.leo-cli' / 'mcp.json').write_text(json.dumps({'mcpServers': {'shared': {'command': 'no-such-command-here'},
                                                                               'empty': {}}}))
-    servers = mcp.configured(project, home)
+    assert [s['name'] for s in mcp.configured(project, home)] == ['mine', 'shared'], "an untrusted folder's servers are left out"
+    servers = mcp.configured(project, home, trusted=True)
     assert [(s['name'], s['scope']) for s in servers] == [('mine', 'you'), ('shared', 'project'), ('empty', 'project')], 'the project wins'
     results = [await mcp.check(s) for s in servers]
     assert results[0] == {'ok': True, 'tools': ['echo', 'add'], 'error': None}, 'lines that are not JSON-RPC are skipped'
@@ -103,7 +104,7 @@ async def test_mcp_lists_cli_servers_and_checks_them(tmp_path):
     (home / 'chat-connectors.json').write_text(json.dumps([{'name': 'Notion', 'url': 'https://mcp.notion.example/mcp', 'enabled': True,
                                                             'auth': 'oauth', 'status': 'sign_in', 'signed_in': False, 'tools': []}]))
     out = shown(mcp.view(mcp.chat_connectors(home), servers, results, glyphs(unicode=True), home, project))
-    assert 'From L.E.O Chat' in out and 'Notion' in out and 'sign in on the website' in out
+    assert 'From L.E.O. Chat' in out and 'Notion' in out and 'sign in on the website' in out
     assert 'mine' in out and 'ready' in out and 'echo, add' in out and '.leo-cli/mcp.json' in out and 'command not found' in out
 
 
@@ -154,3 +155,62 @@ async def test_print_mode_shows_the_tree_on_stderr(tmp_path, monkeypatch, projec
     assert await app.one_shot(sessions, 'ROOT task') == 0
     captured = capsys.readouterr()
     assert captured.out == 'Done.\n' and 'child work' in captured.err and 'accepted' in captured.err
+
+
+def test_context_graph_counts_recorded_tools_and_loaded_skills():
+    from types import SimpleNamespace
+
+    from leo_cli.panels import context_graph
+
+    calls = [
+        {"agent": "main", "id": "one", "name": "read_file"},
+        {"agent": "child", "id": "two", "name": "read_file"},
+        {"agent": "child", "id": "three", "name": "use_skill", "ok": True,
+         "output": "Skill review (folder: /private/path).\n\nSkill instructions"},
+        {"agent": "child", "id": "four", "name": "use_skill", "ok": False},
+    ]
+    store = SimpleNamespace(events_of=lambda *_: [{"id": i, "data": call}
+                                                  for i, call in enumerate([*calls, calls[0]])])
+    for width in (42, 100):
+        out = shown(context_graph({"id": "run"}, store, glyphs(unicode=True), width), width)
+        assert "read_file  ×2" in out and "use_skill  ×2" in out and "review  ×1" in out
+        assert "/private/path" not in out and "Skill instructions" not in out
+
+
+async def test_page_scrolls_and_returns_from_alternate_screen():
+    import asyncio
+    from io import StringIO
+
+    from prompt_toolkit.application import create_app_session, get_app
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output.vt100 import Vt100_Output
+    from rich.text import Text
+
+    from leo_cli.pages import open_page
+
+    screen = StringIO()
+    output = Vt100_Output(screen, lambda: Size(rows=8, columns=60), term="xterm")
+    ready = asyncio.Event()
+
+    def render(width):
+        get_app().after_render += lambda _: ready.set()
+        return Text("\n".join(f"entry {i}" for i in range(1, 25)), style="leo.accent")
+
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=output):
+        page = asyncio.create_task(open_page("Context", render, "standard"))
+        try:
+            await asyncio.wait_for(ready.wait(), 2)
+            ready.clear()
+            pipe.send_text("\x1b[F")  # End
+            await asyncio.wait_for(ready.wait(), 2)
+            assert "–24/24" in screen.getvalue()
+            pipe.send_text("\x1b")  # Esc
+            await asyncio.wait_for(page, 2)
+        finally:
+            if not page.done():
+                page.cancel()
+                await asyncio.gather(page, return_exceptions=True)
+
+    assert "\x1b[?1049h" in screen.getvalue()
+    assert "\x1b[?1049l" in screen.getvalue()

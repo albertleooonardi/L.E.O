@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run everything L.E.O. needs locally with one command; Ctrl+C stops it all.
 #
-#   ./start.sh               workspace in .leo/
-#   ./start.sh .leo-bench    workspace in another folder (connections, keys, chats, settings)
+#   ./start.sh               the workspace of the last start (.leo/ the first time), so you stay signed in
+#   ./start.sh .leo-bench    workspace in another folder (connections, keys, chats, settings); later plain starts reuse it
 #
 # Installs dependencies on first run, rebuilds the UI when its source changed, starts web search
 # (SearXNG from deploy/searxng/runtime, or reuses one already answering on LEO_SEARCH_PORT, default 8888;
@@ -11,7 +11,13 @@
 # it off; its headless Chromium comes from deploy/browser/runtime, never the user's own Chrome), then runs the API and worker on http://127.0.0.1:8000 and opens it in the browser.
 set -euo pipefail
 cd "$(dirname "$0")"
-export LEO_DATA_DIR="${1:-${LEO_DATA_DIR:-.leo}}"
+# No folder given: reuse the workspace of the last start (kept in .leo-workspace), so the same account and chats
+# come back; a first start uses .leo.
+LAST_WORKSPACE_FILE=".leo-workspace"
+last_workspace=""
+if [ -f "$LAST_WORKSPACE_FILE" ]; then last_workspace="$(head -n 1 "$LAST_WORKSPACE_FILE" | tr -d '\r')"; fi
+export LEO_DATA_DIR="${1:-${LEO_DATA_DIR:-${last_workspace:-.leo}}}"
+printf '%s\n' "$LEO_DATA_DIR" >"$LAST_WORKSPACE_FILE"
 export LEO_LOCAL_ROUTER="${LEO_LOCAL_ROUTER:-1}"
 export LEO_PORT="${LEO_PORT:-8000}"
 LEO_SEARCH_PORT="${LEO_SEARCH_PORT:-8888}"

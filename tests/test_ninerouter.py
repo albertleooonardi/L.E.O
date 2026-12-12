@@ -55,6 +55,12 @@ class FakeRouter:
                           'name': body['name'], 'isActive': True}
             accounts.append(connection)
             return httpx.Response(201, json={'connection': connection})
+        if path == '/api/providers/key-gemini/models':
+            # Google's native catalog: no prices and no parameter list.
+            return httpx.Response(200, json={'models': [
+                {'name': 'models/gemini-3.5-flash', 'displayName': 'Gemini 3.5 Flash', 'inputTokenLimit': 1048576,
+                 'supportedGenerationMethods': ['generateContent', 'countTokens']},
+            ]})
         if path.startswith('/api/providers/') and path.endswith('/models'):
             return httpx.Response(200, json={'models': [
                 {'id': 'cohere/free:free', 'name': 'Free model', 'context_length': 128000, 'pricing': {'prompt': '0', 'completion': '0'}},
@@ -263,6 +269,17 @@ def test_account_list_reports_a_failed_router_recovery(router_client, store, san
     assert response.status_code == 200
     assert response.json()['available'] is False
     assert response.json()['error'] == 'Cannot reach the sandbox service'
+
+
+def test_gemini_models_count_as_free_and_call_tools(router_client, store):
+    """Google lists no prices, so a Gemini key's models start on its free tier (the owner can mark one paid), and its
+    chat models call tools, so agent runs can use them."""
+    assert router_client.post('/api/model-providers/connect', json={'provider': 'gemini', 'api_key': 'g-key'}).status_code == 201
+    [model] = router_client.get('/api/model-providers/gemini/models').json()['models']
+    assert model['model'] == 'gemini/gemini-3.5-flash' and model['free'] and model['tools'] is True
+    router_client.post('/api/model-providers/gemini/models', json={'models': [model['model']]})
+    [saved] = store.list_connections(store.user_id)
+    assert saved['free'] and saved['tools'] is True
 
 
 @pytest.mark.parametrize('url', ['http://127.0.0.1:49877', 'http://leo-router-{uid}:20128'])

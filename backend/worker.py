@@ -58,8 +58,7 @@ async def execute(store, run, owner, transport=None, sandbox=None):
             if current["cancel_requested"]:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-                engine = Orchestrator(store, current, owner, transport)
-                await blocking(store.finish, run["id"], owner, "cancelled", error="Stopped by user", usage=await blocking(engine.usage), user_id=user_id)
+                await finish_stopped(store, current, owner, transport)
                 return True
             # Agent runs count their time from the last approval, since waiting for the owner is not work.
             if time.time() - max(run["created_at"], run["state"].get("resumed_at") or 0) > engine.limits()[3]:
@@ -71,6 +70,17 @@ async def execute(store, run, owner, transport=None, sandbox=None):
         if task.cancelled():
             return True
         await asyncio.gather(task, return_exceptions=False)
+    except asyncio.CancelledError:
+        # Closing the CLI can interrupt its worker between recording Esc and the next heartbeat.
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        current = await blocking(store.get_run, run["id"], user_id, True)
+        if current and current["status"] == "running" and current["lease_owner"] == owner and current["cancel_requested"]:
+            try:
+                await finish_stopped(store, current, owner, transport)
+            except LostLease:
+                pass
+        raise
     except LostLease:
         # The engine can settle the run while cancellation or timeout is being handled.
         pass
@@ -80,6 +90,12 @@ async def execute(store, run, owner, transport=None, sandbox=None):
             await asyncio.gather(task, return_exceptions=True)
         await close_sessions(store, run["id"], user_id)
     return True
+
+
+async def finish_stopped(store, run, owner, transport):
+    engine = Orchestrator(store, run, owner, transport)
+    await blocking(store.finish, run["id"], owner, "cancelled", error="Stopped by user",
+                   usage=await blocking(engine.usage), user_id=run.get("user_id"))
 
 
 def _renew(store, run_id, owner, user_id):

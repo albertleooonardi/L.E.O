@@ -181,3 +181,10 @@ async def test_a_relayed_model_with_the_leo_server_down_names_the_server():
         [c async for c in stream(provider, 'k', [{'role': 'user', 'content': 'Hi'}], 64, 10, httpx.MockTransport(refuse))]
     assert 'L.E.O. server at http://localhost:8000' in str(found.value) and 'provider' not in str(found.value)
     assert found.value.unreachable and found.value.retryable
+
+
+def test_router_wrapped_upstream_429_is_a_rate_limit():
+    body = {"error": {"message": "[openrouter/x/y:free] [429]: Provider returned error"}}
+    with pytest.raises(providers.ProviderError, match=r"HTTP 429") as raised:
+        providers.check_status(httpx.Response(503, json=body, headers={"retry-after": "12"}))
+    assert raised.value.retryable and raised.value.retry_after == 12

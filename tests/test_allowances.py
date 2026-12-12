@@ -189,13 +189,14 @@ def test_modern_cli_usage_retry_is_idempotent(client, store):
 def test_daily_upgrade_backfills_existing_web_and_cli_rows(store):
     import uuid
     from sqlalchemy import text
-    from backend.store import usage_daily
+    from backend.store import quota_days, usage_daily
 
     model(store, "model-a")
     run = make_run(store)
     at = time.time()
     with store.writing.begin() as db:
         usage_daily.drop(db)
+        quota_days.drop(db)
         db.execute(text("UPDATE leo_schema_version SET version = 3"))
     store.add_call(dict(id=str(uuid.uuid4()), run_id=run["id"], stage="generating", provider="model-a", model="model-a",
                         status="completed", input_tokens=5, output_tokens=3, reserved_tokens=0, reserved_cost=0,
@@ -332,3 +333,35 @@ def test_upload_receipts_expire_and_old_replays_are_refused(store, monkeypatch):
     store.add_cli_usage(store.user_id, "device", [old, recent])
     assert receipts() == 1
     assert store.cli_usage_report(store.user_id)["totals"]["calls"] == 2
+
+
+def test_a_rejection_without_a_size_takes_the_limit_from_an_earlier_reading_of_the_window():
+    blocked = observation("requests", "day", "learned", left=0, as_of=100, resets_at=500)
+    size = observation("requests", "day", "counted", limit=50, as_of=90)
+    row = display_row([blocked, size], 110, lambda _: 0)
+    assert (row["source"], row["limit"], row["left"], row["used"]) == ("learned", 50, 0, 50)
+    assert display_row([blocked], 110, lambda _: 0)["limit"] is None
+
+
+def test_upgrade_creates_quota_days_for_existing_call_ledger(store):
+    import uuid
+    from sqlalchemy import select, text
+    from backend.store import quota_days
+
+    model(store, "model-a")
+    run = make_run(store)
+    call_id = str(uuid.uuid4())
+    with store.writing.begin() as db:
+        quota_days.drop(db)
+        db.execute(text("UPDATE leo_schema_version SET version = 6"))
+    store.add_call(dict(id=call_id, run_id=run["id"], stage="generating", provider="model-a", model="model-a",
+                        status="started", input_tokens=5, output_tokens=0, reserved_tokens=20, reserved_cost=0,
+                        cost=0, estimated=True, created_at=time.time(), elapsed_ms=0))
+
+    store.migrate()
+    store.update_call(call_id, status="completed", output_tokens=3)
+    store.migrate()
+
+    assert store.call_rows(run["id"])[0]["status"] == "completed"
+    with store.engine.connect() as db:
+        assert db.scalar(select(quota_days.c.calls).where(quota_days.c.user_id == store.user_id)) == 1

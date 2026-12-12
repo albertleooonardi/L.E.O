@@ -7,7 +7,11 @@ import uuid
 from urllib.parse import urlsplit
 
 from . import providers, tools
+from .allowance_balances import BalanceReader
+from .allowances import fresh, observation, state as allowance_state
 from .context import parse_plan, parse_review, prepare_context, static_review, token_bound
+from .public_http import PublicTransport
+from .model_urls import LEGACY_ROUTER, BlockedURL, check_model_url, model_needs_public_transport
 from .router import EFFORT, SEARCH_CUES, TIERS, call_cost, choose_mode, classify, rank, wants_review
 from .sandbox import SandboxError
 from .store import LostLease
@@ -31,6 +35,10 @@ def server_of(provider):
     """Where a model is served: models relayed through L.E.O. all sit behind the user's one 9Router, others behind their host."""
     url = provider["base_url"]
     return url.split("/api/cli/relay/")[0] + " relay" if "/api/cli/relay/" in url else urlsplit(url).netloc
+
+
+def quota_reset(provider, blocked):
+    return max(blocked.get(provider["id"], 0), blocked.get(providers.quota_group(provider), 0))
 
 
 class Cancelled(Exception):
@@ -63,6 +71,17 @@ class Orchestrator:
         self.user_id = run.get("user_id")
         self.started = time.monotonic()
         self.agent = run["mode"] == "agent"
+
+    async def model_transport(self, base_url):
+        config = self.store.config
+        router = await asyncio.to_thread(self.store.get_router, self.user_id) if self.user_id and not config.allow_private_models else None
+        trusted = (router and router["url"], LEGACY_ROUTER)
+        if self.transport is not None:
+            await check_model_url(base_url, config.allow_private_models, trusted)
+            return self.transport
+        if model_needs_public_transport(base_url, config.allow_private_models, trusted):
+            return PublicTransport()
+        return None
 
     def limits(self):
         """Calls, tokens, cost, and seconds this run may use. Agent runs have their own, larger allowance,
@@ -104,16 +123,49 @@ class Orchestrator:
                 "uncertain_calls": sum(r["status"] != "completed" for r in rows),
                 "context_messages_omitted": self.state.get("omitted", 0),
                 "review_passed": self.state.get("review_passed"), "static_checks": self.state.get("checks", []),
-                "route": self.state.get("route")}
+                "route": self.state.get("route"), "quota_notices": self.state.get("quota_notices", [])}
+
+    def emit_budget(self):
+        usage = self.usage()
+        caps = self.limits()
+        started = max(self.run["created_at"], self.state.get("resumed_at") or 0)
+        used = (usage["calls"], usage["input_tokens"] + usage["output_tokens"] + usage["reserved_tokens"],
+                usage["estimated_cost"], round(time.time() - started, 1))
+        self.store.event(self.id, "budget", dict(zip(("calls", "tokens", "cost", "seconds"), zip(used, caps))))
+
+    def emit_quota(self, provider, reason, *, left=0, unit="requests", window="unknown", resets_at=None,
+                   state="blocked", message=None):
+        scope = providers.allowance_scope(provider)
+        seen = self.state.setdefault("quota_events", [])
+        key = [scope, provider["model"], reason, unit, window]
+        if key in seen:
+            return
+        seen.append(key)
+        payload = dict(scope=scope, model=provider["model"], state=state, left=left, unit=unit,
+                       window=window, resets_at=resets_at, reason=reason, message=message)
+        if state == "blocked":
+            self.state.setdefault("quota_notices", []).append(payload)
+        self.store.event(self.id, "quota", payload)
+
+    def report_rate_limit(self):
+        notify = getattr(self.store, "report_rate_limit", None)
+        if notify:
+            notify()
+
+    def observe_limits(self, provider, rows):
+        self.store.save_allowances(self.user_id, providers.allowance_scope(provider), rows)
+        for row in rows:
+            if allowance_state(row) == "low":
+                self.emit_quota(provider, "low", state="low", **{k: row[k] for k in ("left", "unit", "window", "resets_at")})
 
     def candidates(self, role, skill=None, difficulty=None, tools=False, tier=None):
         """Eligible connections in the order to try them, and why the first was chosen.
 
         With a `tier`, models of that strength come first, then stronger ones (nearest first), then weaker ones."""
         selected = self.prefs.get(f"{role}_id")
-        blocked = self.store.blocked_quotas()
+        blocked = self.store.blocked_quotas(self.user_id)
         choices = [{"skills": [], "tier": "standard", "reasoning": False, **p} for p in self.state["providers"]
-                   if p["enabled"] and (p["free"] or self.prefs["allow_paid"]) and providers.quota_group(p) not in blocked]
+                   if p["enabled"] and (p["free"] or self.prefs["allow_paid"]) and not quota_reset(p, blocked)]
         # Live disabled/deleted connections are never used, even by queued snapshots.
         live = {p["id"]: p for p in self.store.list_connections(self.user_id)}
         choices = self.store.with_usage([{**p, "tools": live[p["id"]].get("tools")} for p in choices
@@ -154,9 +206,17 @@ class Orchestrator:
         return ordered, reason
 
     def requests_left(self, provider):
-        """About how many requests today this model's shared limit has left, as far as this device knows; None if unknown."""
+        """Best available daily request allowance for the root model."""
+        scope = providers.allowance_scope(provider)
+        if self.user_id:
+            synced = getattr(self.store, "synced_allowance", lambda _scope: None)(scope)
+            local = next((item for item in self.store.allowance_report(self.user_id)["groups"] if item["scope"] == scope), None)
+            readings = [row for group in (synced, local) if group for row in group["allowances"]
+                        if row["unit"] == "requests" and row["window"] == "day" and row["left"] is not None and fresh(row, time.time())]
+            if readings:
+                return int(min(row["left"] for row in readings))
         group = providers.quota_group(provider)
-        limit = self.store.quota_limit(group) if group else None
+        limit = self.store.quota_limit(group, self.user_id) if group else None
         if not limit:
             return None
         models = [c["model"] for c in self.store.list_connections(self.user_id) if providers.quota_group(c) == group]
@@ -166,8 +226,11 @@ class Orchestrator:
     def hit_shared_limit(self, provider, exc, queue):
         """A limit on the whole account: remember it, and skip every model on it until it lifts. The rest of `queue`."""
         group = providers.quota_group(provider)
-        self.store.note_quota(group or provider["id"], exc.limit, time.time() + exc.shared_seconds)
-        rest = [p for p in queue if providers.quota_group(p) != group]
+        reset = time.time() + exc.shared_seconds
+        self.store.note_quota(group or provider["id"], exc.limit, reset, self.user_id, providers.allowance_scope(provider))
+        self.emit_quota(provider, "limit_reached", window="day", resets_at=reset)
+        self.report_rate_limit()
+        rest = [p for p in queue if not group or providers.quota_group(p) != group]
         others = len(queue) - len(rest)
         name = provider["name"].split(" · ")[0]
         self.store.event(self.id, "warning", {"message": f"{name}: the limit for this account is used up. Skipping "
@@ -254,7 +317,7 @@ class Orchestrator:
         if spent + cost > max_cost:
             raise BudgetExceeded("Estimated run cost would exceed your spending limit")
         call_id = str(uuid.uuid4())
-        self.store.add_call(dict(id=call_id, run_id=self.id, stage=stage, provider=provider["name"], model=provider["model"],
+        self.store.add_call(dict(id=call_id, run_id=self.id, stage=stage, provider=provider["name"], model=provider["model"], connection_id=provider["id"],
             status="started", input_tokens=input_bound, output_tokens=0, reserved_tokens=input_bound + max_output,
             reserved_cost=cost, cost=cost, estimated=True, created_at=time.time(), elapsed_ms=0))
         return call_id
@@ -277,11 +340,28 @@ class Orchestrator:
             effort = "medium"  # A whole page is design work: a little more thinking buys a visibly better page.
         system = system or self.system_for(skill)
         errors = []
+        blocked = self.store.blocked_quotas(self.user_id)
+        for model in self.state["providers"]:
+            reset = quota_reset(model, blocked)
+            if reset and model["enabled"] and (model["free"] or self.prefs["allow_paid"]):
+                self.emit_quota(model, "limit_reached", resets_at=reset)
         queue, waited = list(choices), False
         streamed = False  # Text of this stage already sent; a retry or fallback starts it again.
         while queue:
             provider = queue.pop(0)
             self.check()
+            live = await asyncio.to_thread(self.store.get_connection, provider["id"], self.user_id, True)
+            if not live or not live["enabled"] or any(live.get(key) != provider.get(key)
+                                                      for key in ("base_url", "protocol", "model")):
+                errors.append(f"{provider['name']}: Connection was removed, disabled, or changed")
+                continue
+            try:
+                transport = await self.model_transport(live["base_url"])
+            except BlockedURL as exc:
+                errors.append(f"{provider['name']}: {exc}")
+                continue
+            if live["cooldown_until"] > time.time() or quota_reset(live, self.store.blocked_quotas(self.user_id)):
+                continue
             output_limit_for_call = min(output_limit or self.prefs["max_output_tokens"], self.prefs["max_output_tokens"])
             if tools and messages is not None and not output_limit:
                 # An agent writes a whole file in one tool call, and reasoning tokens count too: the chat reply limit
@@ -320,12 +400,19 @@ class Orchestrator:
             input_tokens = output_tokens = None
             finish = None
             calls = providers.ToolCalls()
+            limits = []
+
+            def record_limits(rows):
+                limits.extend(rows)
+                self.observe_limits(live, rows)
+
             try:
                 # The timeout is for silence, not length: a model writing a whole page streams for minutes.
                 idle = self.prefs["timeout_seconds"]
                 async with asyncio.timeout(idle) as deadline:
-                    async for chunk in providers.stream(provider, self.store.decrypt(provider), context, output_limit_for_call,
-                                                          idle, self.transport, effort, tools):
+                    async for chunk in providers.stream(provider, self.store.decrypt(live), context, output_limit_for_call,
+                                                          idle, transport, effort, tools,
+                                                          on_limits=record_limits):
                         deadline.reschedule(asyncio.get_running_loop().time() + idle)
                         self.check()
                         text += chunk.text
@@ -378,29 +465,50 @@ class Orchestrator:
                     self.state["last_generator"] = provider["model"]
                 if tool_calls and provider.get("tools") is not True:
                     self.store.mark_tools(provider["id"], True)
+                self.emit_budget()
                 result = {"text": text, "tool_calls": tool_calls, "model": provider["model"]} if tools else text
                 self.state["completed"][stage] = result
                 self.save(usage=self.usage(), **({"output": text} if visible else {}))
                 return result
             except (providers.ProviderError, TimeoutError) as exc:
                 self.store.update_call(call_id, status="failed", elapsed_ms=int((time.monotonic() - started) * 1000))
+                self.emit_budget()
                 error = str(exc) or "Provider timed out"
+                throttled = isinstance(exc, providers.ProviderError) and "HTTP 429" in error
+                if throttled and (urlsplit(live["base_url"]).hostname == "openrouter.ai" or live["model"].startswith("cx/")):
+                    reader = getattr(self.store, "balance_reader", None)
+                    if reader is None:
+                        reader = self.store.balance_reader = BalanceReader(self.store)
+                    await reader.refresh_after_limit(self.user_id, live, transport=self.transport)
+
                 if isinstance(exc, providers.ProviderError) and exc.shared_seconds:
                     errors.append(f"{provider['name'].split(' · ')[0]}: the limit for this account is used up")
-                    queue = self.hit_shared_limit(provider, exc, queue)
+                    queue = self.hit_shared_limit(live, exc, queue)
                     continue
                 if isinstance(exc, providers.ProviderError) and exc.unreachable:
                     errors.append(f"{provider['name']}: {error}")
                     queue = self.skip_unreachable(provider, error, queue)
                     continue
-                if (isinstance(exc, providers.ProviderError) and "HTTP 429" in error and provider is choices[0] and not waited
-                        and exc.retry_after <= RATE_LIMIT_WAIT):
+                if throttled:
+                    now = time.time()
+                    exhausted = max((row for row in limits if row["left"] == 0 and fresh(row, now)),
+                                    key=lambda row: row["resets_at"] or 0, default=None)
+                    reset = max(now + exc.retry_after, (exhausted and exhausted["resets_at"]) or 0)
+                    if exhausted is None:
+                        exhausted = observation("requests", "unknown", "learned", left=0, resets_at=reset)
+                        self.store.save_allowances(self.user_id, providers.allowance_scope(live), [exhausted])
+                    self.report_rate_limit()
+                if throttled and provider is choices[0] and not waited and reset - now <= RATE_LIMIT_WAIT:
                     # The best fit is only briefly limited: waiting beats handing the task to a weaker model.
                     waited = True
-                    self.store.event(self.id, "warning", {"message": f"{provider['name']} is rate-limited; retrying in {exc.retry_after:.0f}s."})
-                    await asyncio.sleep(exc.retry_after)
+                    delay = max(0, reset - time.time())
+                    self.store.cooldown(provider["id"], delay)
+                    self.store.event(self.id, "warning", {"message": f"{provider['name']} is rate-limited; retrying in {delay:.0f}s."})
+                    await asyncio.sleep(delay)
                     queue.insert(0, provider)
                     continue
+                if throttled:
+                    self.emit_quota(live, "rate_limited", unit=exhausted["unit"], window=exhausted["window"], resets_at=reset)
                 errors.append(f"{provider['name']}: {error}")
                 if tier and isinstance(exc, providers.ProviderError) and not exc.retryable and provider["id"] not in self.state.get("broken_models", []):
                     self.state.setdefault("broken_models", []).append(provider["id"])
@@ -410,11 +518,12 @@ class Orchestrator:
                     self.store.mark_tools(provider["id"], False)
                 if isinstance(exc, providers.ProviderError) and exc.retryable:
                     strikes = _strikes[provider["id"]] = _strikes.get(provider["id"], 0) + 1
-                    self.store.cooldown(provider["id"], min(3600, max(exc.retry_after or 30, 30 * 2 ** (strikes - 1))))
+                    backoff = min(3600, max(exc.retry_after or 30, 30 * 2 ** (strikes - 1)))
+                    self.store.cooldown(provider["id"], max(backoff, reset - time.time()) if throttled else backoff)
                 more = bool(queue)
                 self.store.event(self.id, "warning", {"message": f"{provider['name']}: {error.rstrip('.')}." + (" Trying the next eligible connection." if more else "")})
                 # Retain full reservations for failed/ambiguous requests: they may have been billed.
-        blocked = self.store.blocked_quotas()
+        blocked = self.store.blocked_quotas(self.user_id)
         if not errors and blocked:
             raise ValueError(f"All your models are at their limits; the first comes back in {wait_words(min(blocked.values()) - time.time())}.")
         raise ValueError(short_errors(errors) or "No eligible connection is available. Check enabled providers, paid usage, and rate-limit cooldowns.")
@@ -599,7 +708,8 @@ class Orchestrator:
         except NeedsApproval as pending:
             # A connector tool set to Ask: wait for the user; a worker resumes from the checkpoint once they answer.
             self.state["pending_approval"] = pending.approval
-            self.store.wait(self.id, self.owner, self.state, pending.approval)
+            if not self.store.wait(self.id, self.owner, self.state, pending.approval):
+                self.store.finish(self.id, self.owner, "cancelled", error="Stopped by user", usage=self.usage())
         except Cancelled:
             self.store.finish(self.id, self.owner, "cancelled", error="Stopped by user", usage=self.usage())
         except LostLease:

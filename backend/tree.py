@@ -68,10 +68,20 @@ class TreeRun(AgentRun):
             self.o.save()
             self.publish(node_id)
 
+    def first_model(self):
+        choices, _ = self.o.candidates("agent", tools=True, tier=self.tree["nodes"]["main"]["tier"])
+        return choices[0] if choices else None
+
     def requests_left(self):
-        """Requests left on the shared limit of the root's first-choice model, as far as this device knows; None if unknown."""
-        choices = self.o.candidates("agent", tools=True, tier=self.tree["nodes"]["main"]["tier"])[0]
-        return self.o.requests_left(choices[0]) if choices else None
+        """Requests left on the root's first-choice model."""
+        model = self.first_model()
+        return self.o.requests_left(model) if model else None
+
+    def quota_warning(self, left, message):
+        model = self.first_model()
+        if model:
+            self.o.emit_quota(model, "low", state="low", left=left, window="day", message=message)
+        self.store.event(self.o.id, "warning", {"message": message})
 
     def work_done(self):
         return any(node["files"] or node["commands"] or node["id"] != "main" for node in self.tree["nodes"].values())
@@ -104,7 +114,8 @@ class TreeRun(AgentRun):
             left = self.requests_left()
             if len(levels) > 1 and left is not None and left < QUOTA_FOR_A_TREE:
                 self.tree["solo"] = True
-                self.store.event(self.o.id, "warning", {"message": f"About {left} requests are left today on these models, too few for a tree, so the root works alone."})
+                self.quota_warning(left, f"About {left} requests left today on free models. "
+                                         f"A tree needs about {QUOTA_FOR_A_TREE}. Working alone.")
         self.update("main", status="working" if self.works("main") else "planning")
         for attempt in (1, 2):
             try:
@@ -379,6 +390,7 @@ How to work:
                 if name != "main":
                     return f"Error: only about {left} requests are left today, too few for another child. Report what is not done."
                 self.tree["solo"] = True
+                self.quota_warning(left, f"About {left} requests left today. Too few for another agent. Working alone.")
                 self.update("main", status="working")
                 return (f"Error: only about {left} requests are left today, too few for another child. You now have bash, write_file, and edit_file, "
                         "and can no longer delegate: finish the rest yourself, and verify it by running it.")

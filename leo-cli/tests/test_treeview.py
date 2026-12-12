@@ -127,7 +127,7 @@ def art(nodes, usage=None, width=100, **kwargs):
 def test_a_root_alone_is_still_drawn():
     usage = {'main': {'calls': 3, 'input_tokens': 10600, 'output_tokens': 3300, 'cost': 0}}
     out = art(tree(root_status='done'), usage)
-    assert out[0].startswith('╭─ ◆ ROOT') and out[0].endswith('✔ done ─╮') and out[-1].startswith('╰─') and out[-1].endswith('╯')
+    assert out[0].startswith('╭─ ◆ root') and out[0].endswith('✔ done ─╮') and out[-1].startswith('╰─') and out[-1].endswith('╯')
     assert len(out) == treeview.BOX_HEIGHT and len({len(line) for line in out}) == 1, 'a closed box, every row the same width'
     text = '\n'.join(out)
     assert 'the task' in text and 'strong-m' in text and '3 calls' in text and '13.9K' in text and 'free' in text
@@ -138,7 +138,7 @@ def test_children_hang_under_their_parent_with_connectors():
                  node('a2', 'a', 'working', 'Tests'), node('b', status='waiting', task='Docs', model=None))
     out = art(nodes, width=100)
     text = '\n'.join(out)
-    assert all(word in text for word in ('ROOT', 'MANAGER', 'WORKER', 'Auth module', 'Login route', 'Tests', 'Docs', 'accepted', 'working', 'waiting'))
+    assert all(word in text for word in ('root', 'manager', 'worker', 'Auth module', 'Login route', 'Tests', 'Docs', 'accepted', 'working', 'waiting'))
     assert all(len(line) <= 100 for line in out)
     row = lambda word: next(i for i, line in enumerate(out) if word in line)  # noqa: E731
     assert row('the task') < row('Auth module') == row('Docs') < row('Login route') == row('Tests')
@@ -169,7 +169,7 @@ def test_boxes_shrink_to_fit_then_it_gives_up():
 
 def test_the_graph_is_ascii_when_the_terminal_is():
     out = '\n'.join(art(tree(node('a', task='修复 the “bug” — now', model='vendor/模型:free')), {'a': {'calls': 1, 'input_tokens': 5}}, unicode=False))
-    assert out.isascii() and 'the' in out and '+- * ROOT' in out and '+- o WORKER' in out and 'v' in out
+    assert out.isascii() and 'the' in out and '+- * root' in out and '+- o worker' in out and 'v' in out
     unicode = '\n'.join(art(tree(node('a', task='修复 the bug'))))
     assert '修' not in unicode, 'wide characters would break the columns'
 

@@ -4,6 +4,9 @@ A skill is a folder with a SKILL.md whose front matter has a name and a descript
 Skills live in ~/.config/leo-cli/skills/ (yours everywhere) and .leo-cli/skills/ (this project; it wins on a name
 clash). Command files are prompt templates: .leo-cli/commands/<name>.md, with $ARGUMENTS where the text after the
 command goes. These are separate from L.E.O. Chat's routing skills (General, Frontend, Coding...).
+
+A project's own skills and command files load only once the user trusts the folder (see trust.py): a cloned repository
+must not be able to slip instructions in under the name of one of the user's skills.
 """
 import asyncio
 import re
@@ -37,12 +40,13 @@ def slug(name):
 
 
 class Skills:
-    def __init__(self, project, home):
-        self.project, self.home = Path(project), Path(home)
+    def __init__(self, project, home, trusted=False):
+        self.project, self.home, self.trusted = Path(project), Path(home), trusted
 
     @property
     def folders(self):
-        return [self.home / "skills", self.project / ".leo-cli" / "skills"]  # Later folders win.
+        project = [self.project / ".leo-cli" / "skills"] if self.trusted else []
+        return [self.home / "skills", *project]  # Later folders win.
 
     def discover(self):
         found = {}
@@ -56,7 +60,7 @@ class Skills:
 
     def commands(self):
         found = {}
-        for folder in (self.home / "commands", self.project / ".leo-cli" / "commands"):
+        for folder in [self.home / "commands"] + ([self.project / ".leo-cli" / "commands"] if self.trusted else []):
             for file in sorted(folder.glob("*.md")) if folder.is_dir() else []:
                 if NAME.match(file.stem):
                     found[file.stem] = file
@@ -86,6 +90,8 @@ class Skills:
 
     async def install(self, source):
         """Copy a skill from a local folder, or clone it from git, into this project's skills."""
+        if not self.trusted:
+            raise SandboxError("This folder is not trusted, so its skills are not loaded. The user can trust it with /trust.")
         source = source.strip()
         with tempfile.TemporaryDirectory() as scratch:
             if re.match(r"^(https://|git@|ssh://)", source):

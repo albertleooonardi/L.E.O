@@ -5,15 +5,19 @@ devices, from the totals leo reports).
 """
 import json
 import time
+from collections import Counter
+from itertools import zip_longest
 
 from rich.console import Group
+from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
 from backend.agent import COMPACT_AT, SCHEMAS
 from backend.context import token_bound
 
-from .treeview import money, tokens
+from .treeview import cut, money, plural, tokens
+from .views import allowance_group, allowance_label, current_allowances, elapsed_percent, resets_in, used_percent
 
 
 def ago(stamp):
@@ -118,7 +122,7 @@ def usage_view(store, uid, session_id=None, folder_ids=(), g=None, tree=None, qu
     head = Text.assemble(("Usage", "leo.title"), (f"  {g.sep}  {len(models)} models on this device", "leo.muted"))
     if query and query != "all":
         head.append(f"  {g.sep}  matching {query!r}", style="leo.muted")
-    parts = [*([tree, Text("")] if tree else []), head, totals, Text("")]
+    parts = [*([tree, Text("")] if tree else []), head, totals, Rule("Model breakdown", align="left", style="leo.border", characters=g.rule)]
     parts.append(table if shown else Text(f"No model matches {query!r}.", style="leo.muted"))
     if hidden:
         idle = sum(1 for m in hidden if not used_by(m))
@@ -135,6 +139,49 @@ def usage_view(store, uid, session_id=None, folder_ids=(), g=None, tree=None, qu
     notes.append("all devices: the website's Usage page" if wide else "all devices: website")
     parts.append(Text(f"  {g.sep}  ".join(notes), style="leo.muted"))
     return Group(*parts)
+
+
+def account_usage_view(report, synced, window, g, width):
+    models = report["models"]
+    head = Text(f"Account usage · {window}", style="leo.title")
+    if not models:
+        return Group(head, Text("No model calls in this range.", style="leo.muted"))
+    totals = {key: sum(model[key] or 0 for model in models) for key in ("calls", "input_tokens", "output_tokens", "cost")}
+    heading = Rule("Models and allowances", align="left", style="leo.border", characters=g.rule)
+    parts = [head, Text(summary(totals, short=width < 72), style="leo.accent"), heading]
+    priority = {"blocked": 0, "low": 1, "ok": 2, "unknown": 3}
+    for model in models:
+        group = allowance_group(synced, model["model"])
+        reading = min(current_allowances(group), key=lambda row: priority[row["state"]], default=None)
+        label = f"{reading['state']} · {allowance_label(reading, compact=True)}" if reading else (
+            "local · no limit" if group.get("state") == "unlimited" else "limits not reported")
+        amount = tokens((model["input_tokens"] or 0) + (model["output_tokens"] or 0))
+        parts.append(Text.assemble((model["model"], "bold"),
+                                   (f"  {amount} tok · {plural(model['calls'], 'call')} · ${model['cost']:.4f} · ", "leo.muted"),
+                                   (label, "leo.warn" if reading and reading["state"] in ("low", "blocked") else "leo.muted")))
+        parts.append(model_bars(model, totals, reading, g, width))
+    return Group(*parts)
+
+
+def model_bars(model, totals, reading, g, width):
+    """Under each model: its share of all tokens, and how much of its allowance is used with the window's pace marked."""
+    cells = 10 if width < 72 else 16
+    total = (totals["input_tokens"] or 0) + (totals["output_tokens"] or 0)
+    mine = (model["input_tokens"] or 0) + (model["output_tokens"] or 0)
+    share = mine / total if total else 0
+    line = Text("  ")
+    line.append_text(meter(share, cells, g, "leo.accent"))
+    line.append(f" {100 * share:.0f}% of tokens", style="leo.muted")
+    used = used_percent(reading) if reading else None
+    if used is not None:
+        pace = elapsed_percent(reading)
+        style = "leo.error" if used >= 100 else "leo.warn" if used >= 80 or (pace is not None and used > pace + 10) else "leo.ok"
+        line.append("   ")
+        line.append_text(meter(used / 100, cells, g, style, mark=None if pace is None else pace / 100))
+        line.append(f" {used:.0f}% used", style=style)
+        if reading["resets_at"]:
+            line.append(f" · resets in {resets_in(reading['resets_at'] - time.time())}", style="leo.muted")
+    return line
 
 
 def context_view(run, store, uid, model=None, g=None):
@@ -182,3 +229,53 @@ def context_view(run, store, uid, model=None, g=None):
                                          f"({tokens(compact_at)}), so a long task can fill it first; lower Context tokens in Settings "
                                          "when you use this model for long tasks.")
     return Group(head, Text(""), bar, Text(""), rows, Text(""), Text(note + " Sizes are estimates (about 3 bytes a token).", style="leo.muted"))
+
+
+def context_graph(run, store, g, width):
+    """Map recorded tool calls and loaded skills, including calls compacted out of the transcript."""
+    tools, skills = Counter(), Counter()
+    seen = set()
+    for event in store.events_of(run["id"], "agent_tool") if run else ():
+        data = event["data"]
+        key = (data.get("agent"), data.get("id") or event["id"])
+        if key in seen:
+            continue
+        seen.add(key)
+        tools[data["name"]] += 1
+        if data["name"] == "use_skill" and data.get("ok"):
+            header = data.get("output", "").partition("\n")[0]
+            skill = header.removeprefix("Skill ").partition(" (folder:")[0]
+            if header.startswith("Skill ") and skill:
+                skills[skill] += 1
+
+    if not tools:
+        return Text("Tool and skill nodes appear after the agent runs a tool.", style="leo.muted")
+
+    def branch(title, entries, color, room):
+        yield Text(f"{g.dot} {title}", style=color)
+        if not entries:
+            yield Text(f"{g.elbow} None yet", style="leo.muted")
+        for index, (name, count) in enumerate(entries.most_common(), 1):
+            edge = g.elbow if index == len(entries) else g.tee
+            label = cut(" ".join(name.split()), max(1, room - len(edge) - len(str(count)) - 4), g.ellipsis)
+            yield Text.assemble((edge + " ", "leo.border"), (label, color), (f"  ×{count}" if g.unicode else f"  x{count}", "leo.muted"))
+
+    hub = Text(f"{g.agent} Latest task", style="leo.title")
+    if width < 54:
+        return Group(hub, *branch("Tools", tools, "leo.accent", width),
+                     *branch("Skills loaded via use_skill", skills, "leo.ok", width))
+
+    # A shared hub links the two branches. Each column has its own rail and node labels.
+    column = min(37, width // 2)
+    left = list(branch("Tools", tools, "leo.accent", column))
+    right = list(branch("Skills loaded via use_skill", skills, "leo.ok", column))
+    rail = ("┌", "┴", "┐") if g.unicode else ("+", "+", "+")
+    half = (column - 1) // 2
+    links = rail[0] + g.rule * half + rail[1] + g.rule * (column - half - 1) + rail[2]
+    rows = Table.grid(padding=0)
+    rows.add_column(width=column, no_wrap=True)
+    rows.add_column(width=column, no_wrap=True)
+    for a, b in zip_longest(left, right, fillvalue=""):
+        rows.add_row(a, b)
+    hub.pad_left(max(0, half + 1 - hub.cell_len // 2))
+    return Group(hub, Text(links, style="leo.border"), rows)

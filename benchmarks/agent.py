@@ -146,7 +146,7 @@ async def main():
     parser.add_argument("--password", default=os.getenv("LEO_BENCH_PASSWORD"))
     parser.add_argument("--token", default=os.getenv("LEO_API_TOKEN"), help="Server access token instead of a user account")
     parser.add_argument("--sandbox-url", default=os.getenv("LEO_TEST_SANDBOX_URL", "http://127.0.0.1:8100"))
-    parser.add_argument("--sandbox-token", default=os.getenv("LEO_SANDBOX_TOKEN", "leo-local-development"))
+    parser.add_argument("--sandbox-token", default=os.getenv("LEO_SANDBOX_TOKEN", ""))
     parser.add_argument("--tasks", default=",".join(t["id"] for t in AGENT_TASKS))
     parser.add_argument("--approve-budget", action="store_true", help="Approve requests for more budget or steps (pushes are always declined)")
     parser.add_argument("--restart-worker-after", type=float, default=0, help="Restart the worker this many seconds into each task")

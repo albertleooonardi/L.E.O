@@ -232,3 +232,38 @@ async def test_a_store_call_that_outlasts_the_lease_stops_the_run(store, monkeyp
     stopped_at = Looping.steps
     await asyncio.sleep(0.3)
     assert Looping.steps == stopped_at and stopped_at > 0
+
+
+async def test_worker_shutdown_finishes_a_requested_stop(store, monkeypatch):
+    add_provider(store)
+    run_id = submit(store, store.user_id, "long")
+    entered = asyncio.Event()
+
+    class RunningEngine(Looping):
+        async def execute(self):
+            entered.set()
+            await asyncio.Future()
+
+    monkeypatch.setattr(worker, "Orchestrator", RunningEngine)
+    driving = asyncio.create_task(worker.process_one(store, "w", run_id=run_id))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert store.cancel(run_id, store.user_id)
+    finally:
+        driving.cancel()
+        await asyncio.gather(driving, return_exceptions=True)
+
+    assert store.get_run(run_id, store.user_id)["status"] == "cancelled"
+    assert len(store.events_of(run_id, "done")) == 1
+
+
+def test_stop_settles_a_run_with_an_expired_worker_lease(store):
+    add_provider(store)
+    run_id = submit(store, store.user_id, "long")
+    store.claim("w", run_id=run_id)
+    assert store.cancel(run_id, store.user_id)
+    with store.writing.begin() as db:
+        db.execute(update(runs).where(runs.c.id == run_id).values(lease_until=0))
+    assert store.cancel(run_id, store.user_id)
+    assert store.get_run(run_id, store.user_id)["status"] == "cancelled"
+    assert len(store.events_of(run_id, "done")) == 1

@@ -21,14 +21,16 @@ import tarfile
 import tempfile
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
-from .sandbox import AGENT_UID, MAX_IMPORT_BYTES, WORKSPACE, SandboxError, TarBuilder, rebuild_tar, workspace_path
+from .sandbox import AGENT_UID, MAX_IMPORT_FILES, MAX_TAR_BYTES, WORKSPACE, SandboxError, TarBuilder, archive_chunks, collect_archive, rebuild_tar, workspace_path
 
 SESSION = re.compile(r"[a-f0-9-]{8,64}")
 LABEL = "leo.session"
@@ -47,6 +49,22 @@ def _bytes(value):
     return int(float(match[1]) * {"": 1, "k": 1024, "m": 1024 ** 2, "g": 1024 ** 3}[match[2]])
 
 
+# The value .env.example and compose.yaml used to ship. Anyone who has read them knows it, so it guards nothing.
+KNOWN_TOKENS = {"leo-local-development", "change-me", "changeme"}
+MIN_TOKEN_LENGTH = 32
+
+
+def check_token(token):
+    """sandboxd holds the Docker socket, which is root on the host: refuse to serve behind a missing, short, or published token."""
+    hint = "Set LEO_SANDBOX_TOKEN (the API and worker use the same value) to the output of: openssl rand -hex 32"
+    if not token:
+        raise RuntimeError(f"LEO_SANDBOX_TOKEN is not set. {hint}")
+    if token in KNOWN_TOKENS:
+        raise RuntimeError(f"LEO_SANDBOX_TOKEN is the published development value. {hint}")
+    if len(token) < MIN_TOKEN_LENGTH:
+        raise RuntimeError(f"LEO_SANDBOX_TOKEN is shorter than {MIN_TOKEN_LENGTH} characters. {hint}")
+
+
 class Settings:
     def __init__(self):
         self.token = os.getenv("LEO_SANDBOX_TOKEN", "")
@@ -58,6 +76,7 @@ class Settings:
         self.pids = int(os.getenv("LEO_SANDBOX_PIDS", "512"))
         self.runtime = os.getenv("LEO_SANDBOX_RUNTIME", "")  # e.g. runsc (gVisor) for stronger isolation
         self.idle_seconds = int(os.getenv("LEO_SANDBOX_IDLE_SECONDS", "1800"))
+        self.volume_retention_days = max(0, int(os.getenv("LEO_SANDBOX_VOLUME_RETENTION_DAYS", "0")))
         self.socket = os.getenv("LEO_DOCKER_SOCKET", "/var/run/docker.sock")
         self.router_image = os.getenv("LEO_ROUTER_IMAGE", "decolua/9router:0.5.112")
         # Reachable by the API and worker, with internet access for the providers the router signs in to.
@@ -206,21 +225,44 @@ async def _git(args, cwd, token=None, timeout=600):
 
 def create_app(settings=None, docker_transport=None):
     settings = settings or Settings()
-    if not settings.token:
-        raise RuntimeError("Set LEO_SANDBOX_TOKEN for sandboxd (the API and worker use the same value)")
+    check_token(settings.token)
     docker = Docker(settings.socket, docker_transport)
     locks, last_used = {}, {}
 
+    async def prune_workspace(sid, container_id, cutoff):
+        async with locks.setdefault(sid, asyncio.Lock()):
+            info = await docker.inspect(container_id)
+            if not info or info["State"]["Status"] != "exited":
+                return
+            finished = datetime.fromisoformat(info["State"]["FinishedAt"].replace("Z", "+00:00")).timestamp()
+            if finished >= cutoff or last_used.get(sid, 0) >= cutoff:
+                return
+            volume = f"leo-ws-{sid}"
+            attached = any(m.get("Name") == volume for m in info.get("Mounts", []))
+            if not attached or info.get("Config", {}).get("Labels", {}).get(LABEL) != sid:
+                return
+            await docker.request("DELETE", f"/containers/{container_id}", ok=(404,))
+            await docker.request("DELETE", f"/volumes/{volume}", ok=(404,))
+            last_used.pop(sid, None)
+
     async def reaper():
-        # Containers idle for a while are stopped; their workspace volume stays and they restart on next use.
         while True:
             await asyncio.sleep(60)
             try:
-                listed = (await docker.request("GET", "/containers/json", params={"filters": f'{{"label":["{LABEL}"]}}'})).json()
+                filters = json.dumps({"label": [LABEL]})
+                params = {"filters": filters, "all": "true"} if settings.volume_retention_days else {"filters": filters}
+                listed = (await docker.request("GET", "/containers/json", params=params)).json()
+                now = time.time()
                 for item in listed:
                     sid = item.get("Labels", {}).get(LABEL, "")
-                    if time.time() - last_used.setdefault(sid, time.time()) > settings.idle_seconds:
-                        await docker.request("POST", f"/containers/{item['Id']}/stop", ok=(304, 404), params={"t": 5})
+                    if not SESSION.fullmatch(sid):
+                        continue
+                    if item.get("State") == "exited" and settings.volume_retention_days:
+                        await prune_workspace(sid, item["Id"], now - settings.volume_retention_days * 86400)
+                    elif item.get("State") == "running" and now - last_used.setdefault(sid, now) > settings.idle_seconds:
+                        async with locks.setdefault(sid, asyncio.Lock()):
+                            if now - last_used.get(sid, now) > settings.idle_seconds:
+                                await docker.request("POST", f"/containers/{item['Id']}/stop", ok=(304, 404), params={"t": 5})
             except Exception as exc:  # The reaper must never stop the service.
                 print(f"sandboxd: idle check failed: {exc}")
 
@@ -294,25 +336,49 @@ def create_app(settings=None, docker_transport=None):
 
         Docker unpacks archives as root, so it never writes straight into /workspace, where the agent may have
         planted links; the copy runs with the sandbox user's own permissions."""
-        # Reject an import whose destination already traverses a link planted by sandbox code. `cp -a`
-        # would safely replace some links, but rejecting the attempt makes the boundary explicit and auditable.
-        destinations = set()
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as source:
-            for member in source:
-                target = workspace_path(member.name)
-                parts = target.removeprefix(WORKSPACE + "/").split("/")
-                destinations.update(WORKSPACE + "/" + "/".join(parts[:n]) for n in range(1, len(parts) + 1))
-        if destinations:
-            checks = " || ".join(f"test -L {shlex.quote(path)}" for path in sorted(destinations))
-            linked = await docker.exec(name, f"if {checks}; then exit 73; fi", 30)
+        # Check paths in bounded batches to stay below the OS command-length limit.
+        def import_destinations():
+            destinations = set()
+            try:
+                with tarfile.open(fileobj=data, mode="r|*") as source:
+                    for index, member in enumerate(source, start=1):
+                        if index > 2 * MAX_IMPORT_FILES:
+                            raise SandboxError("Archive contains too many entries")
+                        target = workspace_path(member.name)
+                        parts = target.removeprefix(WORKSPACE + "/").split("/")
+                        destinations.update(WORKSPACE + "/" + "/".join(parts[:n]) for n in range(1, len(parts) + 1))
+            except tarfile.TarError as exc:
+                raise SandboxError("Not a valid tar archive") from exc
+            return sorted(destinations)
+
+        destinations = await run_in_threadpool(import_destinations)
+        checks, length = [], 0
+        staging = f"leo-import-{secrets.token_hex(16)}"
+
+        async def check_links(checks):
+            linked = await docker.exec(name, f"if {' || '.join(checks)}; then exit 73; fi", 30)
             if linked["exit_code"] == 73:
                 raise SandboxError("Import destination contains a symbolic link")
             if linked["exit_code"] != 0:
                 raise SandboxError("Could not validate import destinations")
-        staging = f"leo-import-{secrets.token_hex(16)}"
-        packed = rebuild_tar(data, staging)
-        await docker.request("PUT", f"/containers/{name}/archive", params={"path": "/tmp"}, content=packed,
-                             headers={"Content-Type": "application/x-tar"})
+
+        for path in destinations:
+            condition = f"test -L {shlex.quote(path)}"
+            size = len(condition.encode("utf-8", errors="surrogateescape")) + 4
+            if size > 24_000:
+                raise SandboxError("Archive contains an oversized path")
+            if length + size > 24_000:
+                await check_links(checks)
+                checks, length = [], 0
+            checks.append(condition)
+            length += size
+        if checks:
+            await check_links(checks)
+        data.seek(0)
+        with tempfile.TemporaryFile() as packed:
+            await run_in_threadpool(rebuild_tar, data, staging, packed)
+            await docker.request("PUT", f"/containers/{name}/archive", params={"path": "/tmp"}, content=archive_chunks(packed),
+                                 headers={"Content-Type": "application/x-tar"})
         result = await docker.exec(name, f'cp -a "/tmp/{staging}/." "{WORKSPACE}/" && rm -rf "/tmp/{staging}"', 300)
         if result["exit_code"] != 0:
             raise SandboxError("Could not copy files into the workspace: " + result["output"][-500:])
@@ -445,22 +511,31 @@ def create_app(settings=None, docker_transport=None):
 
     @app.put("/sessions/{sid}/import")
     async def import_files(sid: str, request: Request):
-        data = await request.body()
-        if len(data) > MAX_IMPORT_BYTES:
-            raise HTTPException(413, "Archive is too large")
-        await import_tar(await ensure(sid), data)
+        with tempfile.TemporaryFile() as data:
+            if not await collect_archive(request.stream(), data, MAX_TAR_BYTES):
+                raise HTTPException(413, "Archive is too large")
+            await import_tar(await ensure(sid), data)
         return {"ok": True}
 
     @app.get("/sessions/{sid}/export")
     async def export(sid: str, path: str = WORKSPACE):
         name = await ensure(sid)
-        try:
-            response = await docker.request("GET", f"/containers/{name}/archive", params={"path": workspace_path(path)})
-        except DockerError as exc:
-            if exc.status == 404:
-                raise HTTPException(404, f"No such file or folder: {path}") from exc
-            raise
-        return Response(response.content, media_type="application/x-tar")
+        request = docker.client.build_request("GET", f"/containers/{name}/archive", params={"path": workspace_path(path)})
+        response = await docker.client.send(request, stream=True)
+        if not response.is_success:
+            await response.aclose()
+            if response.status_code == 404:
+                raise HTTPException(404, f"No such file or folder: {path}")
+            raise DockerError(response.status_code, f"Docker returned HTTP {response.status_code}")
+
+        async def archive():
+            try:
+                async for chunk in response.aiter_bytes():
+                    yield chunk
+            finally:
+                await response.aclose()
+
+        return StreamingResponse(archive(), media_type="application/x-tar")
 
     @app.post("/sessions/{sid}/clone")
     async def clone(sid: str, body: CloneInput):
@@ -479,16 +554,24 @@ def create_app(settings=None, docker_transport=None):
                     created = True
             if code != 0:
                 raise SandboxError("git clone failed: " + output.strip()[-600:])
-            builder = TarBuilder()
-            for path in sorted(Path(target).rglob("*")):
-                relative = path.relative_to(target).as_posix()
-                if path.is_symlink():
-                    builder.add_symlink(relative, os.readlink(path))
-                elif path.is_dir():
-                    builder.add_dir(relative)
-                elif path.is_file():
-                    builder.add_file(relative, path.read_bytes(), path.stat().st_mode)
-            await import_tar(name, builder.getvalue())
+            def pack_repo(output):
+                root = Path(target)
+                builder = TarBuilder(output=output)
+                for path in sorted(root.rglob("*")):
+                    relative = path.relative_to(root).as_posix()
+                    if path.is_symlink():
+                        builder.add_symlink(relative, os.readlink(path))
+                    elif path.is_dir():
+                        builder.add_dir(relative)
+                    elif path.is_file():
+                        with path.open("rb") as file:
+                            details = os.fstat(file.fileno())
+                            builder.add_stream(relative, file, details.st_size, details.st_mode)
+                builder.finish()
+
+            with tempfile.TemporaryFile() as packed:
+                await run_in_threadpool(pack_repo, packed)
+                await import_tar(name, packed)
             _, head = await _git(["rev-parse", "--abbrev-ref", "HEAD"], target)
         return {"ok": True, "branch": head.strip(), "created_branch": created}
 

@@ -251,7 +251,10 @@ class Store:
                 db.execute(text("SELECT pg_advisory_xact_lock(1279610625)"))
             db.execute(text("CREATE TABLE IF NOT EXISTS leo_schema_version (version INTEGER PRIMARY KEY)"))
             version = db.execute(text("SELECT version FROM leo_schema_version")).scalar() or 0
-            revisions = (self._baseline_schema, self._remove_run_secrets, self._retention_indexes, self._allowance_schema, self._usage_receipt_schema, self._usage_connection_schema)
+            revisions = (
+                self._baseline_schema, self._remove_run_secrets, self._retention_indexes, self._allowance_schema,
+                self._usage_receipt_schema, self._usage_connection_schema, self._quota_day_schema,
+            )
             if version > len(revisions):
                 raise RuntimeError(f"Database schema version {version} requires a newer version of L.E.O.")
             for number, apply in enumerate(revisions[version:], start=version + 1):
@@ -260,10 +263,15 @@ class Store:
                 db.execute(text("INSERT INTO leo_schema_version(version) VALUES (:version)"), {"version": number})
 
     @staticmethod
+    def _quota_day_schema(db):
+        quota_days.create(db, checkfirst=True)
+
+    @staticmethod
     def _allowance_schema(db):
         allowances.create(db, checkfirst=True)
         usage_daily.create(db, checkfirst=True)
         Store._usage_connection_schema(db)
+        Store._quota_day_schema(db)
         for row in db.execute(select(calls, runs.c.user_id).join(runs, calls.c.run_id == runs.c.id)
                               .where(calls.c.status != "started")).mappings():
             daily_web(db, row)
@@ -1162,23 +1170,27 @@ class Store:
             return [dict(r) for r in db.execute(select(events).where(events.c.run_id == run_id, events.c.id > after).order_by(events.c.id).limit(200)).mappings()]
 
     def cancel(self, run_id: str, user_id: str | None = None):
+        """Return whether this call requested or completed a stop."""
         with self.writing.begin() as db:
-            # Queued runs and runs waiting for an approval have no worker; they stop at once.
-            query = update(runs).where(runs.c.id == run_id, runs.c.status.in_(["queued", "waiting"]))
+            # A run without a live worker can stop immediately, including a run abandoned during shutdown.
+            inactive = or_(runs.c.status.in_(["queued", "waiting"]),
+                           and_(runs.c.status == "running", runs.c.lease_until <= time.time()))
+            query = update(runs).where(runs.c.id == run_id, inactive)
             if user_id:
                 query = query.where(runs.c.user_id == user_id)
             result = db.execute(query.values(
                 status="cancelled", phase="cancelled", cancel_requested=True, error="Stopped by user", updated_at=time.time()
             ).returning(runs.c.conversation_id))
-            queued = result.scalar()
-            if queued:
-                db.execute(update(conversations).where(conversations.c.id == queued, conversations.c.active_run == run_id).values(active_run=None))
+            conversation_id = result.scalar()
+            if conversation_id:
+                self._interrupt_calls(db, run_id)
+                db.execute(update(conversations).where(conversations.c.id == conversation_id, conversations.c.active_run == run_id).values(active_run=None))
                 db.execute(insert(events).values(run_id=run_id, kind="done", data={"status": "cancelled", "output": "", "error": "Stopped by user", "usage": {}}, created_at=time.time()))
-                return
-            query = update(runs).where(runs.c.id == run_id, runs.c.status.not_in(TERMINAL))
+                return True
+            query = update(runs).where(runs.c.id == run_id, runs.c.status.not_in(TERMINAL), runs.c.cancel_requested.is_(False))
             if user_id:
                 query = query.where(runs.c.user_id == user_id)
-            db.execute(query.values(cancel_requested=True))
+            return bool(db.execute(query.values(cancel_requested=True)).rowcount)
 
     def finish(self, run_id, owner, status, output="", error=None, usage=None, user_id: str | None = None):
         with self.writing.begin() as db:
@@ -1198,13 +1210,17 @@ class Store:
             db.execute(insert(events).values(run_id=run_id, kind="done", data={"status": status, "output": output, "error": error, "usage": usage or {}}, created_at=time.time()))
 
     def wait(self, run_id, owner, state, approval):
-        """Pause a run for the owner's approval: release the lease and keep the checkpoint for resumption."""
+        """Pause for approval. Return False if a stop request reached the store first."""
+        owned = (runs.c.id == run_id, runs.c.lease_owner == owner, runs.c.status == "running")
         with self.writing.begin() as db:
-            result = db.execute(update(runs).where(runs.c.id == run_id, runs.c.lease_owner == owner, runs.c.status == "running").values(
+            result = db.execute(update(runs).where(*owned, runs.c.cancel_requested.is_(False)).values(
                 status="waiting", phase="waiting", state=state, lease_owner=None, lease_until=0, updated_at=time.time()))
             if not result.rowcount:
+                if db.scalar(select(runs.c.cancel_requested).where(*owned)):
+                    return False
                 raise LostLease()
             db.execute(insert(events).values(run_id=run_id, kind="approval", data=approval, created_at=time.time()))
+            return True
 
     def resolve_approval(self, run_id, approval_id, approved, user_id: str | None = None):
         """Record the owner's answer and queue the run again; a worker resumes it from its checkpoint."""

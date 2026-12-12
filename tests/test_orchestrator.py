@@ -414,6 +414,26 @@ async def test_long_rate_limit_still_falls_back(store):
     assert result['output'] == 'Fallback'
 
 
+async def test_quota_reset_keeps_exhausted_model_out_of_later_runs(store):
+    first = add_provider(store)
+    store.save_connection(Connection(name='Backup', base_url='http://backup.test/v1', model='backup', free=True,
+                                     priority=50).model_dump(), user_id=store.user_id)
+    contacted = []
+
+    def handler(request):
+        contacted.append(request.url.host)
+        if request.url.host == 'local.test':
+            return httpx.Response(429, headers={'retry-after': '1', 'ratelimit-remaining': '0',
+                                                'ratelimit-reset': '7200'})
+        return sse_response('Fallback')
+
+    for _ in range(2):
+        result = await execute(store, make_run(store), handler)
+        assert result['output'] == 'Fallback'
+    assert contacted == ['local.test', 'backup.test', 'backup.test']
+    assert store.get_connection(first['id'], store.user_id)['cooldown_until'] > time.time() + 7100
+
+
 async def test_quick_mode_repairs_failed_static_checks_once(store):
     add_provider(store)
     attempts = []

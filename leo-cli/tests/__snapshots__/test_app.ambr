@@ -1,0 +1,53 @@
+# serializer version: 1
+# name: test_allowance_console_and_status_bar[dark]
+  dict({
+    'console': '''
+      Models  1 enabled / 1 total
+      
+      Local test  local · 1 model
+        ████████░│  ~9/50 requests left · 82% used · resets in 1h 0m (<time>) · as of <time>
+       Model                                                                Strength  Tools  Cost 
+       ● test-model                                                         standard  yes    free 
+      /models add connects a provider · /sync refreshes quotas · /context shows session tokens
+      Account usage · 7d
+      12 calls · 47.7K tokens (47.0K in, 700 out) · $0.0100
+      Models and allowances ──────────────────────────────────────────────────────────────────────────────────────────────────
+      test-model  47.7K tok · 12 calls · $0.0100 · low · ~9/50 req
+        ━━━━━━━━━━━━━━━━ 100% of tokens   ━━━━━━━━━━━━━──│ 82% used · resets in 1h 0m
+        ▲ About 9 requests left today on free models. A tree needs about 15. Working alone.
+  
+    ''',
+    'live_budget': '3/8 calls · 12.0K/200.0K tok · $0.01/$0.50',
+    'status_bar_allowance': dict({
+      40: '',
+      65: '◆ ~9/50 req',
+      120: '◆ ~9/50 req',
+    }),
+  })
+# ---
+# name: test_allowance_console_and_status_bar[mono]
+  dict({
+    'console': '''
+      Models  1 enabled / 1 total
+      
+      Local test  local · 1 model
+        ########-|  ~9/50 requests left · 82% used · resets in 1h 0m (<time>) · as of <time>
+       Model                                                                Strength  Tools  Cost 
+       * test-model                                                         standard  yes    free 
+      /models add connects a provider · /sync refreshes quotas · /context shows session tokens
+      Account usage · 7d
+      12 calls · 47.7K tokens (47.0K in, 700 out) · $0.0100
+      Models and allowances --------------------------------------------------------------------------------------------------
+      test-model  47.7K tok · 12 calls · $0.0100 · low · ~9/50 req
+        ################ 100% of tokens   #############--| 82% used · resets in 1h 0m
+        ! About 9 requests left today on free models. A tree needs about 15. Working alone.
+  
+    ''',
+    'live_budget': '3/8 calls · 12.0K/200.0K tok · $0.01/$0.50',
+    'status_bar_allowance': dict({
+      40: '',
+      65: '! ~9/50 req',
+      120: '! ~9/50 req',
+    }),
+  })
+# ---

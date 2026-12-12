@@ -1,4 +1,4 @@
-"""MCP servers, for /mcp: the connectors added in L.E.O Chat (synced from the server) and the ones set up for the CLI.
+"""MCP servers, for /mcp: the connectors added in L.E.O. Chat (synced from the server) and the ones set up for the CLI.
 
 CLI servers are configured the way other terminal agents do it, in JSON:
 
@@ -7,8 +7,8 @@ CLI servers are configured the way other terminal agents do it, in JSON:
         "linear": {"url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer ..."}}}}
 
 in ~/.config/leo-cli/mcp.json (yours everywhere), .leo-cli/mcp.json, or .mcp.json (this project; the project wins on a
-name clash). The agent gets every server's tools, named `<server>__<tool>`: local servers are started once per leo
-window and kept running, remote ones are called over HTTP. Chat connectors keep their sign-ins on the server, so their
+name clash, and its servers start only once the user trusts the folder, see trust.py). The agent gets every server's
+tools, named `<server>__<tool>`: local servers are started once per leo window and kept running, remote ones are called over HTTP. Chat connectors keep their sign-ins on the server, so their
 tools are called through it. A tool that only reads runs freely; the others ask first, like edits and commands.
 """
 import asyncio
@@ -23,14 +23,17 @@ PROTOCOL = "2025-06-18"
 CHECK_SECONDS = 15
 
 
-def config_files(project, home):
-    return [("you", Path(home) / "mcp.json"), ("project", Path(project) / ".leo-cli" / "mcp.json"), ("project", Path(project) / ".mcp.json")]
+def config_files(project, home, trusted=False):
+    project_files = [("project", Path(project) / ".leo-cli" / "mcp.json"), ("project", Path(project) / ".mcp.json")]
+    return [("you", Path(home) / "mcp.json")] + (project_files if trusted else [])
 
 
-def configured(project, home):
-    """The CLI's MCP servers: [{name, scope, file, command/args/env or url/headers, error}], later files winning."""
+def configured(project, home, trusted=False):
+    """The CLI's MCP servers: [{name, scope, file, command/args/env or url/headers, error}], later files winning.
+
+    A project's own servers are commands that run on this machine, so they are left out until the folder is trusted."""
     found = {}
-    for scope, path in config_files(project, home):
+    for scope, path in config_files(project, home, trusted):
         if not path.is_file():
             continue
         try:
@@ -185,12 +188,12 @@ async def local_tools(server):
 
 
 class Relayed:
-    """A connector of L.E.O Chat: its sign-in stays on the server, which makes the call for this device."""
+    """A connector of L.E.O. Chat: its sign-in stays on the server, which makes the call for this device."""
 
     def __init__(self, connector, account):
         self.connector, self.account = connector, account
 
-    async def tools(self):
+    def tools(self):
         return [describe(tool) for tool in self.connector.get("tools") or [] if isinstance(tool, dict)]
 
     async def call(self, tool, arguments):
@@ -201,32 +204,38 @@ class Relayed:
 
 
 class Servers:
-    """The MCP servers whose tools the agent gets in this leocode window: the CLI's own, then L.E.O Chat's connectors.
+    """The MCP servers whose tools the agent gets in this leocode window: the CLI's own, then L.E.O. Chat's connectors.
 
-    Started on first use and kept until the window closes; a server that fails to start is left out (and /mcp says why)."""
+    CLI servers start on first use. Chat connectors refresh from the synced catalog before each run."""
 
-    def __init__(self, project, home, account=None):
-        self.project, self.home, self.account = project, home, account
+    def __init__(self, project, home, account=None, trusted=False):
+        self.project, self.home, self.account, self.trusted = project, home, account, trusted
         self.started, self.lock = False, asyncio.Lock()
         self.clients, self.index, self.specs, self.failed = {}, {}, [], {}
+        self.local_names, self.chat_catalog = set(), None
 
     async def start(self):
         async with self.lock:
-            if self.started:
+            if not self.started:
+                entries = [server for server in configured(self.project, self.home, self.trusted) if not server.get("error")]
+                self.local_names = {server["name"] for server in entries}
+                await asyncio.gather(*(self.open(server["name"], server) for server in entries))
+                self.started = True
+            catalog = chat_connectors(self.home) if self.account else None
+            if catalog == self.chat_catalog:
                 return
-            self.started = True
-            entries = [(server["name"], server) for server in configured(self.project, self.home) if not server.get("error")]
-            names = {name for name, _ in entries}
-            for connector in chat_connectors(self.home) or []:
+            self.chat_catalog = catalog
+            self.clients = {name: client for name, client in self.clients.items() if name in self.local_names}
+            self.index = {name: tool for name, tool in self.index.items() if not tool["chat"]}
+            self.specs = [spec for spec in self.specs if spec["name"] in self.index]
+            for connector in catalog or []:
                 usable = connector.get("enabled", True) and connector.get("id") and connector.get("status") == "connected"
-                if usable and self.account and connector["name"] not in names:
-                    entries.append((connector["name"], {"chat": connector}))
-            await asyncio.gather(*(self.open(name, server) for name, server in entries))
+                if usable and connector["name"] not in self.local_names:
+                    client = Relayed(connector, self.account)
+                    self.register(connector["name"], client, client.tools(), connector.get("permissions") or {})
 
     async def open(self, name, server):
-        if server.get("chat"):
-            client = Relayed(server["chat"], self.account)
-        elif server.get("url"):
+        if server.get("url"):
             client = Remote(server)
         else:
             client = Local(server, self.project)
@@ -238,8 +247,10 @@ class Servers:
             self.failed[name] = str(exc) or type(exc).__name__
             await client.close()
             return
+        self.register(name, client, tools, {})
+
+    def register(self, name, client, tools, permissions):
         self.clients[name] = client
-        permissions = (server.get("chat") or {}).get("permissions") or {}
         for tool in tools:
             if permissions.get(tool["name"]) == "deny" or not tool["input_schema"] or tool["input_schema"].get("type") != "object":
                 continue
@@ -247,7 +258,7 @@ class Servers:
             if model_name in self.index:
                 continue
             self.index[model_name] = {"server": name, "tool": tool["name"], "read_only": tool["read_only"],
-                                      "allowed": permissions.get(tool["name"]) == "allow", "chat": bool(server.get("chat"))}
+                                      "allowed": permissions.get(tool["name"]) == "allow", "chat": isinstance(client, Relayed)}
             self.specs.append({"name": model_name, "description": f"[MCP: {name}] {tool['description'] or tool['name']}"[:1024],
                                "parameters": tool["input_schema"]})
 
@@ -267,10 +278,11 @@ class Servers:
     async def close(self):
         await asyncio.gather(*(client.close() for client in self.clients.values()), return_exceptions=True)
         self.clients, self.index, self.specs, self.started = {}, {}, [], False
+        self.chat_catalog = None
 
 
 def chat_connectors(home):
-    """The connectors of L.E.O Chat as of the last sync, or None when the server did not send them."""
+    """The connectors of L.E.O. Chat as of the last sync, or None when the server did not send them."""
     try:
         return json.loads((Path(home) / "chat-connectors.json").read_text())
     except (OSError, ValueError):
@@ -308,11 +320,11 @@ def view(chat, servers, results, g, home, project):
             grid.add_column(column, overflow="fold")
         return grid
 
-    parts = [Text("From L.E.O Chat", style="leo.title")]
+    parts = [Text("From L.E.O. Chat", style="leo.title")]
     if chat is None:
         parts.append(Text("Not synced yet: run /sync (your L.E.O. server needs the latest version to send them).", style="leo.muted"))
     elif not chat:
-        parts.append(Text("None yet. Add connectors in L.E.O Chat → Settings → Connectors, then /sync.", style="leo.muted"))
+        parts.append(Text("None yet. Add connectors in L.E.O. Chat → Settings → Connectors, then /sync.", style="leo.muted"))
     else:
         grid = table("Name", "Status", "Tools", "Address")
         for item in chat:
@@ -327,7 +339,7 @@ def view(chat, servers, results, g, home, project):
             grid.add_row(Text(item["name"]), state, tool_cell(item.get("tools") or []), Text(item.get("url", ""), style="leo.muted"))
         parts.append(grid)
         parts.append(Text("The agent can use the connected ones too: your server keeps their sign-ins and makes each call. "
-                          "Tools denied in L.E.O Chat stay off.", style="leo.muted"))
+                          "Tools denied in L.E.O. Chat stay off.", style="leo.muted"))
     parts += [Text(""), Text("Set up for L.E.O.C.O.D.E", style="leo.title")]
     if not servers:
         parts.append(Text.assemble(("None yet. Add servers to ", "leo.muted"), (str(Path(home) / "mcp.json"), "leo.accent"),

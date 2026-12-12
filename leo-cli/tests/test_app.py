@@ -357,9 +357,10 @@ def ui(account, project):
     return App(sessions, account, console)
 
 
-async def test_autorun_new_sessions_and_unknown_commands(ui, project):
+async def test_autorun_new_sessions_and_unknown_commands(ui, project, account):
     await ui.command('/autorun on --save')
-    assert ui.sessions.policy.autorun and '"autorun": true' in (project / '.leo-cli' / 'settings.json').read_text()
+    assert ui.sessions.policy.autorun and not (project / '.leo-cli' / 'settings.json').exists()
+    assert Sessions(account, project).policy.autorun, "saved in the user's own config"
     await ui.command('/new')
     await ui.command('/new')
     await ui.command('/sessions')
@@ -471,7 +472,7 @@ async def test_resume_lists_and_reopens_earlier_sessions(ui, account, project):
     await ui.command('/resume 1')
     out = text_of(ui.console)
     assert re.search(r'^1\s+Create hello\.txt\s+\d\d \w{3} \d\d:\d\d', out, re.M), 'numbered, with when it was last active'
-    assert 'Resumed: Create hello.txt' in out and 'Done: Wrote' in out
+    assert 'Resumed 1: Create hello.txt' in out and 'Done: Wrote' in out
     assert ui.sessions.current.id == earlier.id
 
 
@@ -585,7 +586,7 @@ async def test_help_and_model_names_keep_their_brackets(ui, account):
     await ui.command('/help')
     await ui.command('/models')
     out = text_of(ui.console)
-    for usage in ('/models [add]', '/login [server]', '/new [--worktree]', '/theme [name]', '/autorun on|off [--save]'):
+    for usage in ('/models [add]', '/login [server]', '/new [NAME] [--worktree]', '/resume [N|NAME]', '/theme [name]', '/autorun on|off [--save]'):
         assert usage in out, usage
     assert 'Sessions' in out and 'Keys' in out, 'grouped'
     # /models groups by provider, so the name after " · " is what must keep its brackets.
@@ -1022,7 +1023,7 @@ async def test_a_real_tree_prints_its_graph_when_the_task_ends(tree_ui):
     await session.task
     ui.follow(session)
     out = text_of(ui.console)
-    assert out.count('child work') >= 1 and 'WORKER' in out and 'accepted' in out and out.index('Done.') < out.index('WORKER')
+    assert out.count('child work') >= 1 and '● coding' in out and 'accepted' in out and out.index('Done.') < out.index('◆ root')
     await ui.sessions.close()
 
 
@@ -1054,3 +1055,193 @@ async def test_models_rerank_asks_the_server_then_syncs(ui, account, monkeypatch
     monkeypatch.setattr(account, 'rerank_models', rerank)
     await ui.command('/models rerank')
     assert asked == [True] and '3 models' in text_of(ui.console)
+
+
+async def test_a_folder_that_brings_config_asks_once_for_trust(account, project):
+    from leo_cli import theme
+    from leo_cli.trust import Trust
+    console = theme.apply(Console(record=True, width=120, color_system=None))
+    assert await app.folder_trust(account, project, console, ask=lambda: 'y') is None, 'nothing to load: no question'
+    (project / '.mcp.json').write_text('{"mcpServers": {}}')
+    assert await app.folder_trust(account, project, console, interactive=False) is False, 'scripts never load an untrusted folder'
+    assert await app.folder_trust(account, project, console, trust=True, interactive=False) is True, '--trust, for this run only'
+    assert await app.folder_trust(account, project, console, ask=lambda: '') is False and not Trust(account.home).trusted(project)
+    shown = console.export_text()
+    assert 'Do you trust the files in this folder?' in shown and '.mcp.json' in shown
+    assert await app.folder_trust(account, project, console, ask=lambda: 'y') is True and Trust(account.home).trusted(project)
+    assert await app.folder_trust(account, project, console, ask=lambda: 1 / 0) is True, 'asked only once'
+    assert Sessions(account, project).trusted
+
+
+async def test_trust_command_saves_the_answer(ui, project, account):
+    (project / '.leo-cli' / 'skills' / 'x').mkdir(parents=True)
+    ui.sessions = Sessions(account, project)
+    assert not ui.sessions.trusted
+    await ui.command('/trust on')
+    assert ui.sessions.trusted and ui.sessions.skills.trusted and Sessions(account, project).trusted
+    await ui.command('/trust off')
+    assert not Sessions(account, project).trusted
+
+
+async def test_sessions_by_name_and_number_across_windows(ui, project, account):
+    ui.sessions.policy.set_autorun(True)
+    await ui.submit('Build the API')
+    await ui.command('/rename backend')
+    await ui.command('/new frontend')
+    await ui.submit('Build the UI')
+    for session in ui.sessions.items:
+        await session.task
+    await ui.command('/switch back')
+    assert ui.sessions.current.title == 'backend' and ui.sessions.current.number == 1
+    await ui.command('/switch nope')
+    assert 'No session nope on this folder' in text_of(ui.console)
+    await ui.sessions.close()
+
+    later = App(Sessions(account, project, transport=Model(writes_hello).transport), account,
+                Console(record=True, width=120, color_system=None))
+    await later.command('/resume')
+    rows = [line.split()[:2] for line in text_of(later.console).splitlines() if line.split()[:1] in (['1'], ['2'])]
+    assert sorted(rows) == [['1', 'backend'], ['2', 'frontend']], 'the numbers they had in the first window'
+    await later.command('/resume frontend')
+    assert (later.sessions.current.number, later.sessions.current.title) == (2, 'frontend')
+    await later.command('/switch 1')  # Not open in this window yet: reopened from the saved ones.
+    assert later.sessions.current.title == 'backend' and 'Resumed 1: backend' in text_of(later.console)
+    await later.sessions.close()
+
+
+@pytest.mark.parametrize("theme_name", ["dark", "mono"])
+async def test_allowance_console_and_status_bar(ui, monkeypatch, theme_name, snapshot):
+    from leo_cli import theme, ui as module
+
+    console = Console(record=True, width=120, file=io.StringIO(), color_system=None, theme=theme.rich_theme(theme_name))
+    ui.console = ui.renderer.console = console
+    ui.renderer.g = module.glyphs(unicode=theme_name != "mono")
+    monkeypatch.setattr(theme, "current", lambda: theme_name)
+    connection = ui.sessions.store.list_connections(ui.sessions.uid)[0]
+    model = connection["model"]
+    stamp = time.time()
+    reading = {"unit": "requests", "window": "day", "limit": 50, "used": 41, "left": 9,
+               "state": "low", "source": "counted", "as_of": stamp, "resets_at": stamp + 3600}
+    report = {"groups": [{"scope": "test", "models": [model], "connections": [connection["id"]],
+                          "state": "low", "allowances": [reading]}]}
+    ui.account.save(allowances=report)
+
+    async def allowance_fixture():
+        return report
+
+    async def usage_fixture(window):
+        assert window == "7d"
+        return {"models": [{"model": model, "calls": 12, "input_tokens": 47_000, "output_tokens": 700, "cost": 0.01}]}
+
+    monkeypatch.setattr(ui.account, "read_allowances", allowance_fixture)
+    monkeypatch.setattr(ui.account, "account_usage", usage_fixture)
+    await ui.cmd_models("")
+    await ui.cmd_usage("7d")
+    lines = text_of(console).splitlines()
+    assert any("~9/50 requests left" in line and "as of" in line for line in lines)
+    assert f"{model}  47.7K tok · 12 calls · $0.0100 · low · ~9/50 req" in lines
+
+    session = await ui.sessions.open()
+    monkeypatch.setattr(type(session), "busy", property(lambda self: True))
+    monkeypatch.setattr(module, "get_app", lambda: (_ for _ in ()).throw(RuntimeError()))
+    ui.renderer.model = model
+    ui.renderer.event("budget", {"calls": [3, 8], "tokens": [12000, 200000], "cost": [.01, .50], "seconds": [42, 600]})
+    chips = {}
+    for width, visible in ((40, False), (65, True), (120, True)):
+        monkeypatch.setattr(module.shutil, "get_terminal_size", lambda: SimpleNamespace(columns=width))
+        activity, bar = "".join(text for _, text in ui.toolbar()).split("\n")
+        assert ("~9/50 req" in bar) == visible, bar
+        chips[width] = re.search(r"[◆!] ~9/50 req", bar)[0] if visible else ""
+        if width == 120:
+            assert "3/8 calls · 12.0K/200.0K tok · $0.01/$0.50" in activity
+    if theme_name == "mono":
+        assert "! ~9/50 req" in bar
+    ui.renderer.event("warning", {"message": "About 9 requests left today on free models. A tree needs about 15. Working alone."})
+    assert "About 9 requests left today on free models. A tree needs about 15. Working alone." in text_of(console)
+    assert {
+        "console": re.sub(r"\d{2}:\d{2}", "<time>", text_of(console)),
+        "status_bar_allowance": chips,
+        "live_budget": activity[activity.index("3/8 calls"):].strip(),
+    } == snapshot
+
+
+async def test_one_escape_stops_the_run_and_keeps_the_draft(account, project):
+    import httpx
+
+    responding = asyncio.Event()
+
+    async def hold(request):
+        responding.set()
+        await asyncio.Future()
+
+    sessions = Sessions(account, project, transport=httpx.MockTransport(hold))
+    with create_pipe_input() as typed, create_app_session(input=typed, output=DummyOutput()):
+        ui = App(sessions, account, Console(color_system=None))
+        running = asyncio.create_task(ui.run())
+        try:
+            await until(lambda: ui.prompt is not None and ui.prompt.app.is_running)
+            typed.send_text("Create hello.txt\r")
+            await asyncio.wait_for(responding.wait(), 5)
+            await until(lambda: ui.prompt.app.is_running)
+            typed.send_text("draft\x1b")
+            await until(lambda: sessions.current.run["cancel_requested"], seconds=1)
+            await until(lambda: sessions.current.status == "cancelled", seconds=3)
+            assert ui.prompt.app.is_running and ui.prompt.default_buffer.text == "draft"
+            typed.send_text("\x15/exit\r")
+            await asyncio.wait_for(running, 5)
+        finally:
+            if not running.done():
+                running.cancel()
+                await asyncio.gather(running, return_exceptions=True)
+
+
+async def test_escape_stops_a_run_from_its_approval_menu(account, project):
+    sessions = Sessions(account, project, transport=Model(writes_hello).transport)
+    session = await sessions.open()
+    await sessions.send(session, "Create hello.txt")
+    await session.task
+    approval = session.approval
+    assert approval
+    with create_pipe_input() as typed, create_app_session(input=typed, output=DummyOutput()):
+        ui = App(sessions, account, Console(color_system=None))
+        typed.send_text("\x1b")
+        await asyncio.wait_for(ui.ask(session, approval), 3)
+    assert session.status == "cancelled"
+    assert not (project / "hello.txt").exists()
+    await sessions.close()
+
+
+async def test_voice_command_fills_the_next_prompt(ui, monkeypatch):
+    from leo_cli import ui as module, voice
+
+    class Recorder:
+        def stop(self):
+            return b"\0\0" * voice.RATE
+
+    class Prompt:
+        def __init__(self, **kwargs):
+            pass
+
+        async def prompt_async(self, message):
+            return ""
+
+    async def heard(pcm):
+        return "add a retry to the uploader"
+
+    monkeypatch.setattr(voice, "settings", lambda: ("http", "u", "k", "m"))
+    monkeypatch.setattr(voice, "Recorder", Recorder)
+    monkeypatch.setattr(voice, "transcribe", heard)
+    monkeypatch.setattr(module, "PromptSession", Prompt)
+    await ui.cmd_voice("")
+    assert ui.saved_text == "add a retry to the uploader"
+
+
+async def test_voice_command_reports_missing_nemo_without_recording(ui, monkeypatch):
+    from leo_cli import voice
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("LEO_VOICE_URL", raising=False)
+    monkeypatch.delenv("LEO_VOICE_API_KEY", raising=False)
+    monkeypatch.setitem(__import__("sys").modules, "nemo.collections.asr", None)
+    monkeypatch.setattr(voice, "Recorder", lambda: pytest.fail("must not record without NeMo"))
+    await ui.cmd_voice("")
+    assert ui.saved_text == ""

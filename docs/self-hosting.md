@@ -15,7 +15,10 @@ cd L.E.O
 cp .env.example .env
 ```
 
-Edit `.env`: replace the development values for `LEO_DB_PASSWORD`, `LEO_SANDBOX_TOKEN`, and `SEARXNG_SECRET`.
+Edit `.env`: replace the development values for `LEO_DB_PASSWORD` and `SEARXNG_SECRET`, and set `LEO_SANDBOX_TOKEN`
+to the output of `openssl rand -hex 32`. Compose stops with "set LEO_SANDBOX_TOKEN in .env" until it is set, and
+sandboxd refuses a value shorter than 32 characters or the old default `leo-local-development`: sandboxd holds the
+Docker socket, so its token guards root on the host.
 For the initial loopback-only bootstrap, leave `LEO_API_TOKEN` empty and retain the default loopback host settings. Then:
 
 ```bash

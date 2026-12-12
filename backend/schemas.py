@@ -130,6 +130,7 @@ class PasswordChange(StrictModel):
     # Required when the account already has a password; OAuth-only accounts set their first one without it.
     current_password: str | None = Field(default=None, max_length=128)
     new_password: str = Field(min_length=8, max_length=128)
+    sign_out_devices: bool = True
 
 
 class RunInput(StrictModel):
@@ -285,6 +286,9 @@ class CliAnswer(StrictModel):
 
 
 class CliUsageEntry(StrictModel):
+    entry_id: str | None = Field(default=None, min_length=1, max_length=64)
+    connection_id: str | None = Field(default=None, min_length=1, max_length=36)
+    failed: int = Field(default=0, ge=0, le=100000)
     session: str = Field(min_length=1, max_length=64)
     model: str = Field(min_length=1, max_length=160)
     connection: str = Field(min_length=1, max_length=120)
@@ -293,8 +297,27 @@ class CliUsageEntry(StrictModel):
     output_tokens: int = Field(ge=0, le=10**10)
     cost: float = Field(ge=0, le=100000, allow_inf_nan=False)
     estimated: bool = False
-    at: float
+    at: float = Field(ge=0, le=253402214400, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_failed(self):
+        if self.failed > self.calls:
+            raise ValueError("Failed calls cannot exceed total calls")
+        return self
+
+
+class AllowanceInput(StrictModel):
+    scope: str = Field(min_length=1, max_length=200)
+    unit: Literal["requests", "tokens", "input_tokens", "output_tokens", "percent", "dollars"]
+    window: Literal["minute", "hour", "5h", "day", "week", "month", "key", "unknown"]
+    source: Literal["headers", "learned", "counted"]
+    used: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    limit: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    left: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    resets_at: float | None = Field(default=None, ge=0, le=253402214400, allow_inf_nan=False)
+    as_of: float = Field(gt=0, allow_inf_nan=False)
 
 
 class CliUsageInput(StrictModel):
-    entries: list[CliUsageEntry] = Field(max_length=500)
+    entries: list[CliUsageEntry] = Field(default_factory=list, max_length=500)
+    allowances: list[AllowanceInput] = Field(default_factory=list, max_length=500)

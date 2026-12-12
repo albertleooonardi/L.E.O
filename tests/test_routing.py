@@ -161,6 +161,8 @@ async def test_connections_report_calls_and_average_tokens(store):
     provider = add_provider(store)
     unused = store.save_connection(Connection(name='Unused', base_url='http://unused.test/v1', model='unused', free=True, priority=90).model_dump(), user_id=store.user_id)
     await execute(store, make_run(store), lambda request: sse_response('hello'))
+    assert store.model_usage() == {}, 'the worker populated the cache before the call'
+    store._usage_expires = 0  # Simulate the configured TTL passing.
     rows = {c['id']: c for c in store.with_usage(store.list_connections(store.user_id))}
     assert rows[provider['id']]['calls'] == 1 and rows[provider['id']]['avg_output_tokens'] is not None
     assert rows[unused['id']]['calls'] == 0 and rows[unused['id']]['avg_output_tokens'] is None

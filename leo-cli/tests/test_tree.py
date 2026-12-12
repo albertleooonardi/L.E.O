@@ -100,7 +100,7 @@ def members(tmp_path, monkeypatch):
 
 
 async def run(account, project, team, prompt='ROOT task', autorun=True):
-    sessions = Sessions(account, project, autorun=autorun, transport=team.transport)
+    sessions = Sessions(account, project, autorun=autorun, transport=team.transport, trusted=True)
     session = await sessions.open()
     await sessions.send(session, prompt)
     await asyncio.wait_for(session.task, 30)
@@ -625,12 +625,12 @@ async def test_an_account_limit_comes_back_at_its_time(members, project):
     team = Team({'ROOT': ['ok']}, limited={'strong-a:free'})
     account = members(('strong-a:free', 'standard-other'), shared_host=True)
     sessions, session = await run(account, project, team)
-    assert sessions.store.blocked_quotas()
+    assert sessions.store.blocked_quotas(sessions.uid)
     from sqlalchemy import update
     from backend.store import quotas
     with sessions.store.engine.begin() as db:
         db.execute(update(quotas).values(reset_at=0))
-    assert not sessions.store.blocked_quotas()
+    assert not sessions.store.blocked_quotas(sessions.uid)
 
 
 async def test_all_models_at_their_limits_gives_one_short_error(members, project):
@@ -673,6 +673,10 @@ async def test_with_little_quota_left_the_root_works_alone(members, project):
     assert 'write_file' in team.tools_of('ROOT') and 'delegate' not in team.tools_of('ROOT') and (project / 'a.txt').exists()
     assert list(nodes(session)) == ['main']
     assert any('10' in e['data']['message'] and 'alone' in e['data']['message'] for e in sessions.store.events_of(session.run_id, 'warning'))
+    events = sessions.store.get_events(session.run_id)
+    [notice] = [e for e in events if e["kind"] == "quota"]
+    assert notice["data"]["left"] == 10 and notice["data"]["message"].endswith("Working alone.")
+    assert notice["id"] < next(e["id"] for e in events if e["kind"] == "model")
 
 
 async def test_with_plenty_of_quota_the_tree_is_normal_and_the_root_knows(members, project):

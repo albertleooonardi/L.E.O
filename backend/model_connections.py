@@ -51,13 +51,13 @@ class ModelConnections:
                 try:
                     free = float(pricing.get('prompt')) == 0 and float(pricing.get('completion')) == 0
                 except (TypeError, ValueError):
-                    free = False
+                    free = bool(spec.get('free_tier')) and not pricing  # No prices listed: the provider's own default.
                 caps = item.get('capabilities') or {}
                 parameters = item.get('supported_parameters') or []
                 m = profile(f"{spec['prefix']}/{model}", item.get('description', ''),
                             caps.get('reasoning', 'reasoning' in parameters), item.get('context_length') or item.get('inputTokenLimit') or caps.get('contextWindow'),
                             free, item.get('displayName') or item.get('name') or model,
-                            'tools' in parameters if parameters else None)
+                            'tools' in parameters if parameters else spec.get('tools'))
                 for field, value in [('input_price', pricing.get('prompt')), ('output_price', pricing.get('completion'))]:
                     try:
                         price = float(value) * 1_000_000

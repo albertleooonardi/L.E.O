@@ -57,8 +57,9 @@ If no browser can open (for example over SSH), `leocode` prints the link; open i
 you click Allow.
 
 In a session, `/login [server]` signs in again (another account or server) and `/logout` signs out. From a script,
-use `leocode login [--server URL]`, `leocode sync` (leocode also syncs on its own when the models are more than an hour old),
-`leocode models`, and `leocode logout`. You can sign a lost device out under
+use `leocode login [--server URL]`, `leocode sync`, `leocode models`, and `leocode logout`. Leocode checks for changes
+when starting a session, sending a task, or listing models or Chat connectors if its last sync was at least a minute
+ago. If the server is offline, Leocode keeps using its cached settings. You can sign a lost device out under
 **Settings → Account → CLI devices**. Keys that were already downloaded still work until you rotate them, so rotate
 them for a lost laptop.
 
@@ -71,7 +72,8 @@ leocode ~/code/my-app                    # ...or on another folder
 leocode -p "fix the failing tests"       # one task; the answer goes to stdout, exit code 1 if it failed
 leocode -p "..." --autorun               # unattended: no questions, except for risky actions
 leocode --worktree                       # work in a new git worktree and branch, leaving your folder alone
-leocode resume                           # continue the last session on this folder (leocode resume 2: the one before)
+leocode resume                           # continue the last session on this folder
+leocode resume backend                   # ...or one by its name or number (leocode resume 2)
 ```
 
 **Attach files with @.** In a message, `@path` attaches a file's current text (`fix the bug in @src/app.py`) or a
@@ -94,7 +96,7 @@ the arrow keys and Enter, or press the option's number. Esc (or Ctrl-C) says no.
 |---|---|
 | 1. Yes | Yes, once. |
 | 2. Yes, and allow … for the rest of this session | For commands, it remembers a prefix such as `npm test`; for edits, all edits. |
-| 3. Yes, and always allow … in this project | The same, saved to `.leo-cli/settings.json`. |
+| 3. Yes, and always allow … in this project | The same, saved for this folder in your own settings (`~/.config/leo-cli/projects.json`), never in the folder. |
 | 4. No | The agent is told to do it differently. |
 
 Keys pressed in the first moment after a question appears are ignored, so a message you were typing to steer the agent
@@ -109,15 +111,30 @@ with autorun, and are never remembered:
 - `git push`;
 - installing skills.
 
+**Several sessions on one folder.** Give each piece of work its own session, for example one for the backend and one
+for the frontend:
+
+```text
+/rename backend          name the session you are in
+/new frontend            start a second one; the first keeps running
+/switch backend          go back (/switch 1 works too)
+/resume                  after closing leocode: list the saved sessions, then /resume frontend
+```
+
+A session keeps its number for good: session 2 is session 2 in `/sessions`, `/resume`, and `leocode resume 2`, in any
+window. Add `--worktree` to `/new` to give a session its own git branch, so two sessions never edit the same files.
+Two leocode windows can work on one folder at once; a session that is busy in one window is followed there.
+
 **Commands in a session.** Type `/` to see them as you type; Tab completes a command, your skills, your command
 files, and `@` paths. The status bar at the bottom shows every session, what the current one is doing, and the keys that work now.
 
 | Command | What it does |
 |---|---|
-| `/new [--worktree]` | Start another session. Several sessions can run at once. |
+| `/new [NAME] [--worktree]` | Start another session, e.g. `/new frontend`. Several sessions can run at once. |
+| `/rename NAME` | Name this session, so `/switch NAME` and `/resume NAME` find it. |
 | `/sessions` | List the sessions in this window. |
-| `/switch N` | Show session N. |
-| `/resume [N]` | List earlier sessions on this folder, or reopen one. |
+| `/switch N\|NAME` | Show session N, or the one with that name (reopens a saved one). |
+| `/resume [N\|NAME]` | List earlier sessions on this folder, or reopen one. |
 | `/cd PATH` | Work on another folder in this window (its own rules, skills, and sessions). |
 | `/clear` | Start over in this session. |
 | `/autorun on\|off [--save]` | Turn the approval questions off or on. |
@@ -140,6 +157,11 @@ files, and `@` paths. The status bar at the bottom shows every session, what the
   The agent loads a skill when the work needs it, and `/name args` asks for it directly.
 - **Command files.** `.leo-cli/commands/<name>.md` holds a prompt template for `/name`. `$ARGUMENTS` is replaced with
   what you type after the command.
+- **Trusting a folder.** A project's own skills, command files, and MCP servers (`.leo-cli/skills/`,
+  `.leo-cli/commands/`, `.leo-cli/mcp.json`, `.mcp.json`) load only after you trust the folder. The first time leocode
+  opens a folder that has any of them, it asks; `/trust on|off` changes the answer later, and `leocode -p --trust` trusts
+  it for one scripted run. Autorun and remembered approvals are kept in your own settings, so a cloned repository cannot
+  turn them on.
 
 **Adding models.** `/models add` (or `leocode models add`) shares the connections in Settings → Models:
 - **Sign in with an account:** ChatGPT, GitHub Copilot, Kiro, Kimi, Kilo Code, Qoder, Grok CLI, or Z.ai GLM Coding. Your
@@ -162,7 +184,7 @@ to filter by model, provider, or skill. To remove a model or turn it off, use th
   tools down; their sign-ins and tokens stay on the server, which makes each call for leocode. Tools denied there stay off.
   On a personal install this includes the built-in **Browser**; each leocode process gets its own browser session.
 - **Set up for the CLI:** servers in `~/.config/leo-cli/mcp.json` (yours everywhere), `.leo-cli/mcp.json`, or
-  `.mcp.json` (this project; it wins on a name clash). Local servers start in the project folder when the first task
+  `.mcp.json` (this project, once you trust the folder; it wins on a name clash). Local servers start in the project folder when the first task
   begins and run until leocode closes; `/mcp` checks each one and lists its tools.
 
 ```json
@@ -175,6 +197,19 @@ to filter by model, provider, or skill. To remove a model or turn it off, use th
 The agent gets the tools of every working server, named `<server>__<tool>`. A tool that only reads (or that L.E.O Chat
 allows) runs freely; the others ask first, with the menu above, and "this session" or "always in this project"
 remembers that tool. A server that fails to start is left out; `/mcp` says why.
+
+## Voice input
+
+`/voice` records from the microphone until you press Enter, transcribes it with NVIDIA NeMo (Parakeet,
+`nvidia/parakeet-tdt-0.6b-v2`, run locally), and puts the text in the next prompt for you to edit. It works the same in
+`leo` and `leocode`.
+
+```bash
+pip install "leo-cli[voice]"   # sounddevice + nemo_toolkit[asr]
+```
+
+`LEO_VOICE_MODEL` picks another NeMo model. To use a NeMo (or any OpenAI-compatible) transcription server instead,
+set `LEO_VOICE_URL`, and optionally `LEO_VOICE_API_KEY` and `LEO_VOICE_MODEL`.
 
 ## How the tree of agents works
 

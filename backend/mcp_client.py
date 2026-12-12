@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .public_http import PublicTransport
+
 from .tools import _public_host
 
 PROTOCOL = "2025-06-18"
@@ -96,8 +98,9 @@ def result_text(result):
 class MCPClient:
     """One connection to a connector. Use `async with client.session():` around list_tools/call_tool."""
 
-    def __init__(self, url, token=None, transport=None, timeout=30):
+    def __init__(self, url, token=None, transport=None, timeout=30, *, allow_private=True):
         self.url, self.token, self.transport, self.timeout = url, token, transport, timeout
+        self.allow_private = allow_private
         self.session_id, self.http, self.next_id = None, None, 0
 
     async def _post(self, body):
@@ -136,7 +139,8 @@ class MCPClient:
 
     @asynccontextmanager
     async def session(self):
-        async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout, connect=10), transport=self.transport,
+        transport = self.transport or (None if self.allow_private else PublicTransport())
+        async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout, connect=10), transport=transport,
                                      follow_redirects=False, trust_env=False) as self.http:
             try:
                 await self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},

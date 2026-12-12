@@ -151,7 +151,7 @@ class Connectors:
             raise NeedsAuth()
         if force_refresh or (tokens.get("expires_at") and tokens["expires_at"] < time.time() + 60):
             try:
-                tokens = await mcp_auth.refresh(oauth["meta"], oauth["client"], tokens.get("refresh_token"), self.transport)
+                tokens = await mcp_auth.refresh(oauth["meta"], oauth["client"], tokens.get("refresh_token"), self.transport, allow_private=self.allow_private)
             except MCPError as exc:
                 self.mark(connector, "sign_in", str(exc))
                 raise NeedsAuth() from exc
@@ -185,7 +185,7 @@ class Connectors:
         url = await self.check(connector)
 
         async def attempt(token):
-            client = MCPClient(url, token, self.transport)
+            client = MCPClient(url, token, self.transport, allow_private=self.allow_private or is_builtin_browser(connector))
             async with client.session():
                 return await action(client)
 

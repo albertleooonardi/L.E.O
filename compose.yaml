@@ -35,9 +35,15 @@ services:
       LEO_OIDC_CLIENT_SECRET: ${LEO_OIDC_CLIENT_SECRET:-}
       LEO_OIDC_NAME: ${LEO_OIDC_NAME:-}
       LEO_MCP_ALLOW_PRIVATE: ${LEO_MCP_ALLOW_PRIVATE:-}
+      LEO_ALLOW_PRIVATE_MODELS: ${LEO_ALLOW_PRIVATE_MODELS:-}
+      LEO_WORKER_CONCURRENCY: ${LEO_WORKER_CONCURRENCY:-4}
+      LEO_EVENT_RETENTION_DAYS: ${LEO_EVENT_RETENTION_DAYS:-0}
+      LEO_USAGE_RETENTION_DAYS: ${LEO_USAGE_RETENTION_DAYS:-0}
+      LEO_RUN_RETENTION_DAYS: ${LEO_RUN_RETENTION_DAYS:-0}
+      LEO_WORKER_PER_USER: ${LEO_WORKER_PER_USER:-2}
       LEO_SERVER_AGENT: ${LEO_SERVER_AGENT:-}
       LEO_SANDBOX_URL: http://sandboxd:8100
-      LEO_SANDBOX_TOKEN: ${LEO_SANDBOX_TOKEN:-leo-local-development}
+      LEO_SANDBOX_TOKEN: ${LEO_SANDBOX_TOKEN:?set LEO_SANDBOX_TOKEN in .env to the output of openssl rand -hex 32}
       # The searxng service below: web search works with no setting. An address saved in Settings → Web search wins.
       LEO_DEFAULT_SEARCH_URL: http://searxng:8080
     ports:
@@ -49,7 +55,8 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # Each user's own 9Router joins `routers`; the API signs accounts in on it and the worker calls its models.
-    networks: [default, routers]
+    # sandboxd is on `sandbox-control` only, which it shares with the API and the worker and no other service.
+    networks: [default, routers, sandbox-control]
     depends_on:
       postgres:
         condition: service_healthy
@@ -69,7 +76,7 @@ services:
       - leo-data:/app/.leo
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    networks: [default, routers]
+    networks: [default, routers, sandbox-control]
     depends_on:
       api:
         condition: service_healthy
@@ -96,10 +103,11 @@ services:
       context: .
       target: sandboxd
     environment:
-      LEO_SANDBOX_TOKEN: ${LEO_SANDBOX_TOKEN:-leo-local-development}
+      LEO_SANDBOX_TOKEN: ${LEO_SANDBOX_TOKEN:?set LEO_SANDBOX_TOKEN in .env to the output of openssl rand -hex 32}
       LEO_SANDBOX_IMAGE: leo-sandbox:latest
       LEO_SANDBOX_NETWORK: leo-sandbox
       LEO_SANDBOX_PROXY: http://egress:3128
+      LEO_SANDBOX_VOLUME_RETENTION_DAYS: ${LEO_SANDBOX_VOLUME_RETENTION_DAYS:-0}
       LEO_SANDBOX_MEMORY: ${LEO_SANDBOX_MEMORY:-2g}
       LEO_SANDBOX_CPUS: ${LEO_SANDBOX_CPUS:-2}
       # Set to runsc after installing gVisor for stronger isolation between sandboxes and the host.
@@ -109,6 +117,9 @@ services:
       LEO_LEGACY_ROUTER_VOLUME: ${LEO_LEGACY_ROUTER_VOLUME:-leo_9router-data}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+    # The Docker socket is root on the host, so only the API and the worker can reach this service: not SearXNG,
+    # Postgres, or the egress proxy on the default network. It still has a route out for git clone and push.
+    networks: [sandbox-control]
     depends_on:
       sandbox-image:
         condition: service_completed_successfully
@@ -139,6 +150,9 @@ networks:
   sandbox:
     name: leo-sandbox
     internal: true
+  # sandboxd and the two services that call it.
+  sandbox-control:
+    name: leo-sandbox-control
   # Users' 9Routers: reachable from the API and worker, with internet access for the providers they sign in to.
   routers:
     name: leo-routers

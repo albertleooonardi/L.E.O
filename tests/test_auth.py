@@ -125,3 +125,42 @@ def test_server_token_can_still_start_runs(store):
     with TestClient(create_app(store.config, store)) as client:
         response = client.post('/api/runs', json={'prompt': 'Hi', 'request_id': str(uuid.uuid4())}, headers={'Authorization': 'Bearer server-secret'})
         assert response.status_code == 202
+
+
+def test_failed_logins_from_many_addresses_lock_the_account(store, monkeypatch):
+    """Rotating the client address (a spoofed X-Forwarded-For, a botnet) cannot get past the per-account limit."""
+    import backend.api
+    monkeypatch.setattr(backend.api, 'ACCOUNT_MAX_FAILURES', 5)
+    app = create_app(store.config, store)
+    for n in range(5):
+        with TestClient(app, client=(f'203.0.113.{n}', 5000)) as client:
+            assert client.post('/api/auth/login', json={'username': 'TestUser', 'password': 'wrong-pass'}).status_code == 401
+    with TestClient(app, client=('203.0.113.99', 5000)) as client:
+        assert client.post('/api/auth/login', json={'username': 'testuser', 'password': 'testpass123'}).status_code == 429
+        # Other accounts are not affected.
+        assert client.post('/api/auth/login', json={'username': 'nobody', 'password': 'wrong-pass'}).status_code == 401
+
+
+def test_railway_start_trusts_forwarded_headers_only_from_private_proxies():
+    """deploy/start.sh: a client on the internet cannot choose its own address with X-Forwarded-For."""
+    import re
+    from pathlib import Path
+
+    from uvicorn.middleware.proxy_headers import _TrustedHosts
+
+    script = (Path(__file__).parents[1] / 'deploy/start.sh').read_text()
+    assert "--forwarded-allow-ips '*'" not in script
+    trusted = _TrustedHosts(re.search(r'LEO_FORWARDED_ALLOW_IPS:-([^}"]+)', script).group(1))
+    assert '198.51.100.7' not in trusted, 'a direct client is not a proxy'
+    assert '100.64.3.4' in trusted and '10.1.2.3' in trusted and 'fd12::1' in trusted
+    # Through the platform proxy: the address it saw is used, not the one the client wrote first.
+    assert trusted.get_trusted_client_address('6.6.6.6, 198.51.100.7')[0] == '198.51.100.7'
+
+
+def test_the_sign_in_status_is_200_either_way(client, store):
+    """Design review W17: the landing page asks this, so a signed-out visit logs no 401 in the console."""
+    assert client.get('/api/auth/status').json() == {'signed_in': True, 'username': 'testuser'}
+    with TestClient(create_app(store=store)) as anonymous:
+        response = anonymous.get('/api/auth/status')
+        assert response.status_code == 200 and response.json() == {'signed_in': False, 'username': None}
+        assert anonymous.get('/api/auth/me').status_code == 401

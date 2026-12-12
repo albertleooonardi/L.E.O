@@ -284,3 +284,25 @@ def test_setup_without_tools_called_by_install_stops_instead_of_looping():
     out = subprocess.run(['bash', str(ROOT / 'setup.sh')], capture_output=True, text=True,
                          env={'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LEO_INSTALLING': '1'})
     assert out.returncode == 1 and 'needs uv and Node.js' in out.stderr, out
+
+
+def _workspace_after(tmp_path, args=(), env_dir=None):
+    """Run start.sh's workspace lines alone in tmp_path; return the chosen LEO_DATA_DIR."""
+    text = (ROOT / 'start.sh').read_text()
+    start = text.index('LAST_WORKSPACE_FILE=')
+    end = text.index('\n', text.index('>"$LAST_WORKSPACE_FILE"'))
+    script = text[start:end] + '\necho "$LEO_DATA_DIR"\n'
+    env = {k: v for k, v in os.environ.items() if k != 'LEO_DATA_DIR'}
+    if env_dir:
+        env['LEO_DATA_DIR'] = env_dir
+    out = subprocess.run(['bash', '-c', script, 'start.sh', *args], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    return out.stdout.strip()
+
+
+def test_start_sh_remembers_the_last_workspace(tmp_path):
+    assert _workspace_after(tmp_path) == '.leo'
+    assert _workspace_after(tmp_path, args=['.leo-fresh']) == '.leo-fresh'
+    assert _workspace_after(tmp_path) == '.leo-fresh'
+    assert _workspace_after(tmp_path, env_dir='.leo-other') == '.leo-other'
+    assert _workspace_after(tmp_path) == '.leo-other'

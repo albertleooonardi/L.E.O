@@ -3,9 +3,14 @@ import json
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 
 import httpx
+
+from .allowances import number, observation
+from .ninerouter import KEY_PROVIDERS
 
 
 # A limit on the whole account, not on the one model that happened to hit it.
@@ -32,6 +37,110 @@ def quota_group(provider):
     if model.endswith(":free"):
         return f"{host}:free"
     return f"{host}:{model.split('/', 1)[0]}" if "/" in model else None
+
+
+def upstream_host(provider):
+    """The host that really answers. Behind a 9Router the model prefix (`gemini/`, `openrouter/`) names it."""
+    host = urlsplit(provider["base_url"]).hostname
+    model = str(provider.get("model") or "")
+    if host in {entry["host"] for entry in KEY_PROVIDERS.values()} or "/" not in model:
+        return host
+    prefix = model.split("/", 1)[0]
+    return next((entry["host"] for entry in KEY_PROVIDERS.values() if entry["prefix"] == prefix), host)
+
+
+def allowance_scope(provider):
+    scope = provider.get("allowance_scope") or quota_group(provider)
+    return scope if scope and len(scope) <= 200 else f"model:{provider['id']}"
+
+
+def reset_timestamp(value, now):
+    if not value or len(value) > 128:
+        return None
+    value = value.strip()
+    numeric = number(value)
+    if numeric is not None:
+        result = numeric / 1000 if numeric >= 10**11 else numeric if numeric >= 10**9 else now + numeric
+    elif re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?(?:ms|[dhms]))+", value):
+        scale = {"d": 86400, "h": 3600, "m": 60, "s": 1, "ms": .001}
+        result = now + sum(float(n) * scale[u] for n, u in re.findall(r"([0-9]+(?:\.[0-9]+)?)(ms|[dhms])", value))
+    else:
+        try:
+            stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            result = stamp.timestamp() if stamp.tzinfo is not None else None
+        except (ValueError, OverflowError, OSError):
+            return None
+    return result if result is not None and 0 <= result <= 253402214400 else None
+
+
+def gemini_day(now):
+    pacific = ZoneInfo("America/Los_Angeles")
+    today = datetime.fromtimestamp(now, pacific).date()
+    start = datetime.combine(today, datetime.min.time(), pacific).timestamp()
+    end = datetime.combine(today + timedelta(days=1), datetime.min.time(), pacific).timestamp()
+    return start, end
+
+
+def router_error(response):
+    """(status, body) of the upstream error a 9Router relayed. It answers 503 and quotes the provider's status and body
+    in `error.message` (`[gemini/model] [429]: {...}`), so a limit there is invisible to the status code."""
+    try:
+        message = response.json()["error"]["message"]
+        found = re.match(r"\[[^\]]{1,200}\] \[(\d{3})\]: ?(.*)", message, re.S)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return (int(found[1]), found[2]) if found else None
+
+
+def read_limits(response, provider, now=None):
+    """Keep only validated numeric observations from supported response headers."""
+    now = time.time() if now is None else now
+    fields = []
+    headers = response.headers
+    host = upstream_host(provider)
+    families = [
+        ("x-ratelimit-{}-{}", ("requests", "tokens")),
+        ("anthropic-ratelimit-{1}-{0}", ("requests", "tokens", "input-tokens", "output-tokens")),
+        ("ratelimit-{0}", ("requests",)),
+    ]
+    for pattern, units in families:
+        for unit in units:
+            limit, left = (number(headers.get(pattern.format(key, unit))) for key in ("limit", "remaining"))
+            if limit is None and left is None:
+                continue
+            reset = reset_timestamp(headers.get(pattern.format("reset", unit)), now)
+            window = "unknown"
+            if pattern.startswith("anthropic") or host == "api.openai.com":
+                window = "minute"
+            elif host == "api.groq.com":
+                window = "day" if unit == "requests" else "minute"
+            fields.append(observation(unit.replace("-", "_"), window, "headers", limit=limit,
+                                      left=left, resets_at=reset, as_of=now))
+    status, text = response.status_code, ""
+    if not response.is_success:  # A streamed success body has not been read.
+        relayed = router_error(response)
+        status, text = relayed or (status, response.text)
+    if status == 429 and host == "generativelanguage.googleapis.com":
+        raw = text[:20000]
+        match = re.search(r'"quotaId"\s*:\s*"([A-Za-z0-9_-]+)"', raw)
+        if match and ("PerDay" in match[1] or "PerMinute" in match[1]):
+            window = "day" if "PerDay" in match[1] else "minute"
+            unit = "tokens" if "Token" in match[1] else "requests"
+            next_reset = gemini_day(now)[1] if window == "day" else now + 60
+            # QuotaFailure violations may include the numeric cap alongside the quota ID.
+            limit = None
+            try:
+                data = json.loads(text)
+                error = data[0]["error"] if isinstance(data, list) else data["error"]
+                details = error["details"]
+                limit = next((number(v.get("quotaValue")) for d in details for v in d.get("violations", [])
+                              if v.get("quotaId") == match[1]), None)
+            except (KeyError, TypeError, AttributeError, IndexError, ValueError):
+                pass
+            if limit is None and (said := re.search(r"\blimit: (\d{1,9})\b", raw)):
+                limit = number(said[1])  # "...limit: 20, model: ..." in the message, when no violation carries the cap.
+            fields.append(observation(unit, window, "learned", limit=limit, left=0, resets_at=next_reset, as_of=now))
+    return fields
 
 
 def shared_reset(response, detail):
@@ -207,7 +316,7 @@ def provider_detail(response):
 def check_status(response):
     if response.is_success:
         return
-    code = response.status_code
+    code = (router_error(response) or (response.status_code,))[0]
     hints = {401: "API key was rejected", 403: "Account or model access was denied", 404: "Endpoint or model was not found",
              400: "Provider rejected the request; check model, protocol, context size, and token parameter",
              402: "Provider credits are exhausted", 429: "Provider rate limit reached"}
@@ -302,7 +411,7 @@ def unreachable_message(base_url):
     return "Cannot reach the provider; check its URL and that the server is running"
 
 
-async def stream(provider, key, messages, max_tokens, timeout, transport=None, effort=None, tools=None):
+async def stream(provider, key, messages, max_tokens, timeout, transport=None, effort=None, tools=None, on_limits=None):
     path, payload = make_request(provider, messages, max_tokens, effort, tools)
     finished = False
     output_bytes = 0
@@ -311,6 +420,8 @@ async def stream(provider, key, messages, max_tokens, timeout, transport=None, e
             async with client.stream("POST", provider["base_url"] + path, headers=headers(provider, key), json=payload) as response:
                 if not response.is_success:
                     await response.aread()  # Error bodies are small and explain quota/model problems.
+                if on_limits:
+                    on_limits(read_limits(response, provider))
                 check_status(response)
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):

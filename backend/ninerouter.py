@@ -33,7 +33,10 @@ KEY_PROVIDERS = {
     "openrouter": {"name": "OpenRouter", "prefix": "openrouter", "host": "openrouter.ai"},
     "openai": {"name": "OpenAI", "prefix": "openai", "host": "api.openai.com"},
     "anthropic": {"name": "Anthropic", "prefix": "anthropic", "host": "api.anthropic.com"},
-    "gemini": {"name": "Google Gemini", "prefix": "gemini", "host": "generativelanguage.googleapis.com"},
+    # Google's catalog lists no prices or parameters: models start on the free tier (the owner can mark one paid in
+    # Settings), and every chat model calls tools.
+    "gemini": {"name": "Google Gemini", "prefix": "gemini", "host": "generativelanguage.googleapis.com", "free_tier": True,
+               "tools": True},
     "deepseek": {"name": "DeepSeek", "prefix": "ds", "host": "api.deepseek.com"},
     "groq": {"name": "Groq", "prefix": "groq", "host": "api.groq.com"},
     "mistral": {"name": "Mistral", "prefix": "mistral", "host": "api.mistral.ai"},

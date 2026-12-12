@@ -12,6 +12,7 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 
 from .mcp_client import MCPError, check_url
+from .public_http import PublicTransport
 
 
 def _origin_and_path(url):
@@ -38,7 +39,7 @@ async def discover(url, challenge="", transport=None, allow_private=False):
     """Where and how to sign in to the connector at `url`:
     {resource, authorize, token, register (or None), scopes (or None)}."""
     origin, path = _origin_and_path(url)
-    async with httpx.AsyncClient(timeout=15, transport=transport, follow_redirects=False, trust_env=False) as http:
+    async with httpx.AsyncClient(timeout=15, transport=transport or (None if allow_private else PublicTransport()), follow_redirects=False, trust_env=False) as http:
         named = re.search(r'resource_metadata="([^"]+)"', challenge or "")
         candidates = [named[1]] if named else [f"{origin}/.well-known/oauth-protected-resource{path}", f"{origin}/.well-known/oauth-protected-resource"]
         resource_meta = None
@@ -70,12 +71,12 @@ async def discover(url, challenge="", transport=None, allow_private=False):
             "scopes": " ".join(map(str, scopes)) if isinstance(scopes, list) and scopes else None}
 
 
-async def register(meta, redirect_uri, transport=None):
+async def register(meta, redirect_uri, transport=None, *, allow_private=False):
     """Register L.E.O. as a client of the connector's sign-in service: {client_id, client_secret (or None)}."""
     if not meta.get("register"):
         raise MCPError("This connector does not register apps automatically; paste a client ID (and secret) from its developer settings")
     try:
-        async with httpx.AsyncClient(timeout=15, transport=transport, follow_redirects=False, trust_env=False) as http:
+        async with httpx.AsyncClient(timeout=15, transport=transport or (None if allow_private else PublicTransport()), follow_redirects=False, trust_env=False) as http:
             response = await http.post(meta["register"], json={
                 "client_name": "L.E.O.", "redirect_uris": [redirect_uri], "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"], "token_endpoint_auth_method": "none"})
@@ -96,12 +97,12 @@ def authorize_url(meta, client, redirect_uri, state, challenge):
     return f"{meta['authorize']}{'&' if '?' in meta['authorize'] else '?'}{urlencode(query)}"
 
 
-async def _token(meta, client, form, transport):
+async def _token(meta, client, form, transport, allow_private):
     form = {**form, "client_id": client["client_id"], "resource": meta["resource"]}
     if client.get("client_secret"):
         form["client_secret"] = client["client_secret"]
     try:
-        async with httpx.AsyncClient(timeout=15, transport=transport, follow_redirects=False, trust_env=False) as http:
+        async with httpx.AsyncClient(timeout=15, transport=transport or (None if allow_private else PublicTransport()), follow_redirects=False, trust_env=False) as http:
             response = await http.post(meta["token"], data=form, headers={"Accept": "application/json"})
         body = response.json()
     except (httpx.HTTPError, ValueError) as exc:
@@ -114,12 +115,12 @@ async def _token(meta, client, form, transport):
             "expires_at": time.time() + float(expires) if isinstance(expires, (int, float)) else None}
 
 
-async def exchange(meta, client, code, verifier, redirect_uri, transport=None):
+async def exchange(meta, client, code, verifier, redirect_uri, transport=None, *, allow_private=False):
     return await _token(meta, client, {"grant_type": "authorization_code", "code": code, "code_verifier": verifier,
-                                       "redirect_uri": redirect_uri}, transport)
+                                       "redirect_uri": redirect_uri}, transport, allow_private)
 
 
-async def refresh(meta, client, refresh_token, transport=None):
+async def refresh(meta, client, refresh_token, transport=None, *, allow_private=False):
     if not refresh_token:
         raise MCPError("The connector's sign-in has expired; sign in again")
-    return await _token(meta, client, {"grant_type": "refresh_token", "refresh_token": refresh_token}, transport)
+    return await _token(meta, client, {"grant_type": "refresh_token", "refresh_token": refresh_token}, transport, allow_private)

@@ -19,7 +19,7 @@ pytestmark = pytest.mark.skipif(not URL, reason="needs a running sandboxd (set L
 
 @pytest.fixture
 async def box():
-    sandbox = Sandbox(URL, os.getenv("LEO_SANDBOX_TOKEN", "leo-local-development"))
+    sandbox = Sandbox(URL, os.getenv("LEO_SANDBOX_TOKEN", ""))
     sid = str(uuid.uuid4())
     await sandbox.ensure(sid)
     yield sandbox, sid
@@ -115,7 +115,7 @@ async def test_push_goes_through_a_bundle_and_keeps_the_token_out(box):
 
 
 async def test_a_users_router_starts_locked_down_and_keeps_its_volume():
-    sandbox, uid = Sandbox(URL, os.getenv("LEO_SANDBOX_TOKEN", "leo-local-development")), str(uuid.uuid4())
+    sandbox, uid = Sandbox(URL, os.getenv("LEO_SANDBOX_TOKEN", "")), str(uuid.uuid4())
     name = f"leo-router-{uid}"
     try:
         assert await sandbox.ensure_router(uid, "x" * 24) == f"http://{name}:20128"
