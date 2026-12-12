@@ -42,18 +42,25 @@ const examples = [
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="L.E.O — LLM Efficiency Orchestrator. Routes every request to the cheapest of your models that can do it well." />
-    <meta name="theme-color" content="#151515" />
+    <meta name="description" content="L.E.O. — LLM Efficiency Orchestrator. Routes every request to the cheapest of your models that can do it well." />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#151515" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <title>L.E.O — your models, one thoughtful answer</title>
+    <title>L.E.O. — your models, one thoughtful answer</title>
     <script is:inline>
-      try { document.documentElement.dataset.theme = localStorage.getItem('leo-theme') === 'light' ? 'light' : 'dark'; } catch {}
+      try {
+        // Theme: the saved choice (light or dark), otherwise follow the system.
+        const root = document.documentElement, saved = localStorage.getItem('leo-theme'), query = matchMedia('(prefers-color-scheme: light)');
+        root.dataset.themePref = saved === 'light' || saved === 'dark' ? saved : 'system';
+        const apply = () => { root.dataset.theme = root.dataset.themePref === 'system' ? (query.matches ? 'light' : 'dark') : root.dataset.themePref; };
+        apply(); query.addEventListener('change', apply);
+      } catch {}
     </script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="w-top">
-      <a class="w-brand" href="/welcome/" aria-label="L.E.O home"><span class="w-mark" aria-hidden="true"><Icon name="spark" size={13} /></span>L.E.O</a>
+      <a class="w-brand" href="/welcome/" aria-label="L.E.O. home"><span class="w-mark" aria-hidden="true"><Icon name="spark" size={13} /></span>L.E.O.</a>
       <nav class="w-nav" aria-label="Sections">
         <a href="#how">How it works</a>
         <a href="#code">L.E.O.C.O.D.E</a>
@@ -169,14 +176,15 @@ leocode</code></pre>
     </main>
 
     <footer class="w-foot">
-      <span class="w-brand w-brand-small"><span class="w-mark" aria-hidden="true"><Icon name="spark" size={11} /></span>L.E.O</span>
+      <span class="w-brand w-brand-small"><span class="w-mark" aria-hidden="true"><Icon name="spark" size={11} /></span>L.E.O.</span>
       <span>LLM Efficiency Orchestrator. Self-hosted; work in progress.</span>
     </footer>
 
     <script>
       // Signed in already: offer the way back to the chats instead of sign-in.
-      fetch('/api/auth/me', { credentials: 'include' }).then((res) => {
-        if (!res.ok) return;
+      // /api/auth/status answers 200 either way, so a signed-out visit logs no 401 in the console (W17).
+      fetch('/api/auth/status', { credentials: 'include' }).then((res) => res.ok ? res.json() : null).then((status) => {
+        if (!status?.signed_in) return;
         document.querySelectorAll<HTMLElement>('[data-signed-out]').forEach((el) => { el.hidden = true; });
         document.querySelectorAll<HTMLElement>('[data-signed-in]').forEach((el) => { el.hidden = false; });
       }).catch(() => {});
@@ -255,8 +263,8 @@ leocode</code></pre>
   .w-facts dd { margin: 0; }
   .w-steps { list-style: none; margin: 18px 0 0; padding: 0; border-top: 1px solid var(--border); }
   .w-step { display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); }
-  .w-dot { width: 8px; height: 8px; margin-top: 8px; border-radius: 50%; background: #59b88c; }
-  .w-step-skip .w-dot { background: transparent; box-shadow: inset 0 0 0 1.5px #c99a45; }
+  .w-dot { width: 8px; height: 8px; margin-top: 8px; border-radius: 50%; background: var(--ok); }
+  .w-step-skip .w-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--warn); }
   .w-step-model { font-weight: 500; font-size: 14.5px; }
   .w-step-role { font-weight: 400; color: var(--muted); }
   .w-step-note { grid-column: 2; font-size: 13px; color: var(--muted); }
@@ -309,8 +317,8 @@ leocode</code></pre>
     padding: 24px clamp(16px, 4vw, 48px) 40px; font-size: 13px; color: var(--subtle); border-top: 1px solid var(--border); }
   .w-foot .w-brand { color: var(--text); }
 
-  :global(:root[data-theme='light']) .w-step-ok .w-dot { background: #2f8f64; }
-  :global(:root[data-theme='light']) .w-step-skip .w-dot { box-shadow: inset 0 0 0 1.5px #a87a24; }
+  :global(:root[data-theme='light']) .w-step-ok .w-dot { background: var(--ok); }
+  :global(:root[data-theme='light']) .w-step-skip .w-dot { box-shadow: inset 0 0 0 1.5px var(--warn); }
   :global(:root[data-theme='light']) .w-router { box-shadow: inset 0 0 0 1px var(--border), 0 30px 70px -45px rgb(0 0 0 / 25%); }
 
   @media (max-width: 900px) {

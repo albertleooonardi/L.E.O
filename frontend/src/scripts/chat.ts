@@ -1,6 +1,8 @@
+import { allowanceMeter, allowanceText, localTime, stateLabel, worst, type AllowanceGroup, type AllowanceReport } from './allowances';
 import { canvas, extractPage, streamingHtml } from './canvas';
+import { highlight } from './highlight';
 import { renderMarkdown } from './markdown';
-import { breakdowns, compact, levelMeter, levelOf, money, node, percent, seconds, successRate, tokens, type Report } from './usage-ui';
+import { breakdowns, compact, plural, levelMeter, levelOf, money, node, percent, seconds, successRate, tokens, type Report } from './usage-ui';
 
 type Mode = 'auto' | 'quick' | 'reviewed' | 'deep' | 'agent';
 type Provider = { id: string; name: string; protocol: string; base_url: string; model: string; local: boolean; free: boolean; enabled: boolean; has_key: boolean; priority: number; context_window: number; input_price: number | null; output_price: number | null; token_parameter: string; skills: string[]; tier: string; reasoning: boolean; tools?: boolean | null; calls?: number; avg_input_tokens?: number | null; avg_output_tokens?: number | null };
@@ -8,7 +10,8 @@ type Skill = { id: string; name: string; description: string; keywords: string[]
 type Preset = { id: string; name: string; protocol: string; base_url: string; local?: boolean; free?: boolean; hint: string; skills?: string[]; tier?: string; reasoning?: boolean };
 type Preferences = { generator_id: string | null; planner_id: string | null; reviewer_id: string | null; mode: Mode; routing: string; allow_paid: boolean; max_cost: number; max_calls: number; max_repairs: number; max_tool_calls: number; max_output_tokens: number; context_tokens: number; token_budget: number; timeout_seconds: number; max_run_seconds: number; system_prompt: string; smart_routing?: boolean; web_search?: string; search_url?: string; default_search_url?: string; search_pages?: number; page_photos?: boolean;
   agent_max_steps: number; agent_max_calls: number; agent_token_budget: number; agent_max_cost: number; agent_max_run_seconds: number; agent_parallel: number; agent_command_timeout: number };
-type Usage = { route?: RouteInfo; calls?: number; input_tokens?: number; output_tokens?: number; estimated_cost?: number; estimated?: boolean; uncertain_calls?: number; context_messages_omitted?: number; review_passed?: boolean | null };
+type QuotaEvent = { model: string; scope: string; reason: string; state: string; left: number; unit: string; window: string; resets_at?: number; message?: string };
+type Usage = { quota_notices?: QuotaEvent[]; route?: RouteInfo; calls?: number; input_tokens?: number; output_tokens?: number; estimated_cost?: number; estimated?: boolean; uncertain_calls?: number; context_messages_omitted?: number; review_passed?: boolean | null };
 type Run = { id: string; conversation_id: string; status: string; phase: string; output: string; error?: string; usage: Usage; mode: Mode; created_at?: number };
 type Conversation = { id: string; title: string; updated_at: number; active_run: string | null; workspace?: boolean };
 type Workspace = { id: string; name: string; source: string; repo_url: string | null; branch: string | null; has_token: boolean; status?: string; error?: string };
@@ -76,13 +79,14 @@ window.addEventListener('scroll', syncScrolled, { passive: true }); syncScrolled
 function scrollToLatest() { if (window.innerHeight + window.scrollY >= document.body.scrollHeight - 350) requestAnimationFrame(() => window.scrollTo({ top: document.body.scrollHeight })); }
 
 // Render generated text as DOM nodes only. Model output never becomes HTML.
-function codeBlock(language: string, codeText: string) {
+function codeBlock(language: string, codeText: string, closed = true) {
   const wrapper = node('div', '', 'code-block');
   const heading = node('div', '', 'code-heading');
   const button = node('button', 'Copy', 'code-copy'); button.setAttribute('aria-label', `Copy ${language} code`);
   button.addEventListener('click', async () => { await copy(codeText); button.textContent = 'Copied'; setTimeout(() => button.textContent = 'Copy', 1500); });
   heading.append(node('span', language), button);
   const pre = document.createElement('pre'); pre.tabIndex = 0; const code = document.createElement('code'); code.textContent = codeText; pre.append(code);
+  if (closed) highlight(code, language, codeText);
   wrapper.append(heading, pre); return wrapper;
 }
 // Render generated text as DOM nodes only (see markdown.ts). Model output never becomes HTML.
@@ -93,7 +97,7 @@ function messageNode(message: Message, pending = false) {
   const content = document.createElement('div'); content.className = 'message-content';
   if (pending) { article.id = 'pending-response'; content.id = 'pending-content'; }
   if (message.role === 'assistant') {
-    const name = document.createElement('div'); name.className = 'message-name'; if (pending) { name.textContent = 'L.E.O'; name.append(node('span', '', 'working-dot')); article.append(name); }
+    const name = document.createElement('div'); name.className = 'message-name'; if (pending) { name.textContent = 'L.E.O.'; name.append(node('span', '', 'working-dot')); article.append(name); }
   }
   renderContent(content, message.content); article.append(content);
   if (message.role === 'assistant' && !pending) {
@@ -102,18 +106,29 @@ function messageNode(message: Message, pending = false) {
     const page = extractPage(message.content);
     if (page) { const preview = document.createElement('button'); preview.className = 'message-action preview-action'; preview.textContent = 'Open preview'; preview.addEventListener('click', () => canvas.show(page)); actions.prepend(preview); }
     const run = current?.runs.find(r => r.id === message.run_id);
-    if (run) { const label = document.createElement('span'); label.className = 'message-meta'; label.textContent = `${run.usage.route ? routeLabel(run.usage.route) : run.mode} · ${run.usage.calls || 0} calls${run.usage.review_passed === false ? ' · review unresolved' : ''}${run.status === 'failed' ? ' · incomplete run' : ''}`; actions.append(label); }
+    if (run) { const label = document.createElement('span'); label.className = 'message-meta'; label.textContent = `${run.usage.route ? routeLabel(run.usage.route) : run.mode} · ${plural(run.usage.calls || 0, 'call')}${run.usage.review_passed === false ? ' · review unresolved' : ''}${run.status === 'failed' ? ' · incomplete run' : ''}`; actions.append(label); }
+    const skips = run?.usage.quota_notices || [];
+    if (skips.length) {
+      const count = new Set(skips.map(quota => quota.model)).size;
+      actions.append(node('span', `· ${plural(count, 'model')} skipped (limit)`, 'message-meta'));
+      const notices = node('ul', '', 'allowance-notices');
+      notices.append(...skips.map(quota => node('li', quotaMessage(quota))));
+      article.append(notices);
+    }
     article.append(actions);
   }
   return article;
 }
+// Every view has one h1 (axe page-has-heading-one): the welcome heading, or this visually hidden one with the chat title.
+const chatHeading = el('chat-heading');
 function renderConversation() {
   const hasMessages = Boolean(current?.messages.length);
   document.body.classList.toggle('chat-active', hasMessages);
   el('welcome').hidden = hasMessages; el('messages').hidden = !hasMessages;
-  el('messages').replaceChildren(...(current?.messages.map(m => messageNode(m)) || []));
+  chatHeading.textContent = current?.title || 'Conversation';
+  el('messages').replaceChildren(chatHeading, ...(current?.messages.map(m => messageNode(m)) || []));
   el('conversation-title').textContent = current?.title || '';
-  document.title = current ? `${current.title} — L.E.O` : 'L.E.O';
+  document.title = current ? `${current.title} — L.E.O.` : 'L.E.O.';
   el('run-panel').hidden = true; el('run-events').replaceChildren();
   syncWorkspace();
   const last = current?.runs.at(-1);
@@ -170,15 +185,26 @@ function setUsagePanel(open: boolean, remember = true) {
 el('toggle-usage').addEventListener('click', () => setUsagePanel(el('usage-panel').hidden));
 el('context-meter').addEventListener('click', () => setUsagePanel(el('usage-panel').hidden));
 el('close-usage').addEventListener('click', () => setUsagePanel(false));
+// W12: plain words in the run panel; the exact figures and the explanation sit in the tooltip and on the usage page.
+function shortCost(value: number) { return !value ? '$0' : value < 0.01 ? '<$0.01' : `$${value.toFixed(2)}`; }
 function usageText(usage: Usage) {
   if (!usage.calls) return '';
   const tokens = (usage.input_tokens || 0) + (usage.output_tokens || 0);
-  return `${usage.calls} model calls · ${usage.estimated ? '~' : ''}${tokens.toLocaleString()} tokens · $${(usage.estimated_cost || 0).toFixed(5)} estimated${usage.uncertain_calls ? ` · ${usage.uncertain_calls} uncertain calls reserved` : ''}${usage.context_messages_omitted ? ` · ${usage.context_messages_omitted} older messages omitted` : ''}`;
+  return [plural(usage.calls, 'call'), `${usage.estimated ? '~' : ''}${compact.format(tokens)} tokens`, shortCost(usage.estimated_cost || 0),
+    usage.uncertain_calls ? `${plural(usage.uncertain_calls, 'call')} may be billed ⓘ` : '',
+    usage.context_messages_omitted ? `${plural(usage.context_messages_omitted, 'older message')} left out` : ''].filter(Boolean).join(' · ');
+}
+function usageTitle(usage: Usage) {
+  if (!usage.calls) return '';
+  const tokens = (usage.input_tokens || 0) + (usage.output_tokens || 0);
+  return `${plural(usage.calls, 'model call')}, ${usage.estimated ? 'about ' : ''}${tokens.toLocaleString()} tokens, estimated cost $${(usage.estimated_cost || 0).toFixed(5)}.`
+    + (usage.uncertain_calls ? ` ${plural(usage.uncertain_calls, 'call')} stopped without a clear result. The provider may still bill ${usage.uncertain_calls === 1 ? 'it' : 'them'}, so L.E.O. counts ${usage.uncertain_calls === 1 ? 'it' : 'them'} against your limits.` : '')
+    + (usage.context_messages_omitted ? ` ${plural(usage.context_messages_omitted, 'older message')} did not fit the context and ${usage.context_messages_omitted === 1 ? 'was' : 'were'} left out.` : '');
 }
 function showRun(run: Run) {
   el('run-panel').hidden = false;
   el('run-status').textContent = run.error || (run.status === 'completed' ? (run.usage.review_passed === false ? 'Finished · review unresolved' : 'Finished') : run.phase);
-  el('run-usage').textContent = usageText(run.usage);
+  el('run-usage').textContent = usageText(run.usage); el('run-usage').title = usageTitle(run.usage);
   el('status-dot').dataset.status = run.status;
 }
 function logActivity(message: string) {
@@ -278,7 +304,9 @@ function liveNode(mode: Mode, startedAt: number) {
   if (mode === 'auto') { track.querySelector<HTMLElement>('li')!.dataset.state = 'active'; }
   const status = node('p', '', 'live-status'); status.setAttribute('role', 'status');
   status.append(node('span', 'Waiting for a worker', 'live-text'), node('span', '0s', 'live-clock'));
-  live.append(track, status);
+  const budget = node('p', '', 'run-budget');
+  const quota = node('p', '', 'allowance-notices'); quota.setAttribute('role', 'status');
+  live.append(track, status, budget, quota);
   clearInterval(liveClock);
   const tick = () => {
     const clock = document.querySelector<HTMLElement>('#run-live .live-clock'); if (!clock) return clearInterval(liveClock);
@@ -310,8 +338,12 @@ function renderDraft() {
 }
 function watchRun(id: string) {
   closeStream(); activeRun = id; draft = ''; updateSend(); canvas.reset();
-  el('run-panel').hidden = true; el('run-status').textContent = 'Queued';  // The live view shows progress; the summary returns when the run ends. el('run-usage').textContent = ''; el('status-dot').dataset.status = 'running'; el('run-events').replaceChildren();
+  // The live view shows progress. The summary returns when the run ends.
+  el('run-panel').hidden = true; el('run-status').textContent = 'Queued';
+  el('run-usage').textContent = ''; el('status-dot').dataset.status = 'running'; el('run-events').replaceChildren();
   el('messages').append(messageNode({ role: 'assistant', content: '' }, true));
+  // W4: the streaming answer is busy; one short announcement goes out when it is done.
+  el('pending-response').setAttribute('aria-busy', 'true'); el('answer-status').textContent = '';
   const run = current?.runs.find(r => r.id === id);
   const mode = (run?.mode || select('composer-mode').value) as Mode;
   activeAgent = mode === 'agent';
@@ -348,18 +380,42 @@ function watchRun(id: string) {
     const stage = stageOf(data.stage || '');
     if (stage) setActivity(`${ACTIVITY[stage]}${stage === 'tasks' && planned ? ` (${finished + 1} of ${planned})` : ''} with ${data.model}`);
   });
+  listen('budget', (data: Record<string, [number, number]>) => {
+    const target = document.querySelector('#run-live .run-budget');
+    if (!target) return;
+    const formatTime = (n: number) => `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, '0')}`;
+    const entries = [
+      ['calls', (n: number) => String(n), ' calls'],
+      ['tokens', (n: number) => compactTokens(n), ' tokens'],
+      ['cost', (n: number) => `$${n.toFixed(2)}`, ''],
+      ['seconds', formatTime, ''],
+    ] as const;
+    target.replaceChildren('Budget', ...entries.map(([key, format, suffix]) => {
+      const [used, max] = data[key];
+      const item = node('span', ` · ${format(used)} of ${format(max)}${suffix}`);
+      item.dataset.state = max > 0 && used / max >= 1 ? 'blocked' : max > 0 && used / max >= .8 ? 'low' : 'ok';
+      return item;
+    }));
+  });
+  listen('quota', (data: QuotaEvent) => {
+    const message = quotaMessage(data);
+    if (!data.message) logActivity(message);
+    const target = document.querySelector('#run-live .allowance-notices');
+    if (target && target.textContent !== message) target.textContent = message;
+    void loadAllowances();
+  });
   listen('draft_reset', () => { draft = ''; renderDraft(); });
   listen('token', data => {
     draft += data.text; renderDraft(); scrollToLatest();
     const code = streamingHtml(draft); if (code !== null) canvas.stream(code);
   });
-  listen('plan', data => { logActivity(`Plan: ${data.text}`); planned = String(data.text || '').split('\n').filter(Boolean).length; setStage('plan', 'done', `${planned} task${planned === 1 ? '' : 's'}`); });
+  listen('plan', data => { logActivity(`Plan: ${data.text}`); planned = String(data.text || '').split('\n').filter(Boolean).length; setStage('plan', 'done', `${plural(planned, 'task')}`); });
   listen('task', data => { finished += 1; logActivity(`Task ${data.id}${data.skill ? ` (${data.skill})` : ''} completed: ${data.instruction}`); });
   listen('warning', data => logActivity(data.message));
   listen('tool', (data: { stage: string; queries: string[]; sources: { n: number; title: string; url: string }[] }) => {
     const hosts = data.sources.map(s => { try { return new URL(s.url).hostname.replace(/^www\./, ''); } catch { return s.url; } });
     setStage('research', data.sources.length ? 'done' : 'issues', data.sources.map(s => `[${s.n}] ${s.title}`).join('\n') || 'No usable pages');
-    setActivity(data.sources.length ? `Read ${data.sources.length} page${data.sources.length === 1 ? '' : 's'}: ${hosts.join(', ')}` : 'No usable pages found');
+    setActivity(data.sources.length ? `Read ${plural(data.sources.length, 'page')}: ${hosts.join(', ')}` : 'No usable pages found');
     if (data.queries.length) logActivity(`Searched: ${data.queries.join(' · ')}`);
     for (const source of data.sources) logActivity(`[${source.n}] ${source.title} — ${source.url}`);
   });
@@ -380,11 +436,14 @@ function watchRun(id: string) {
   });
   listenAgent(listen, id);
   listen('done', async data => {
+    void loadAllowances();
     source.close(); activeRun = null; activeAgent = false; stream = null; updateSend(); clearInterval(liveClock);
     if (!el('workspace-panel').hidden) void loadFiles();
     const page = data.status === 'completed' ? extractPage(data.output || '') : null;
     if (page) canvas.finish(page);
     logActivity(data.error || `Run ${data.status}`);
+    document.getElementById('pending-response')?.removeAttribute('aria-busy');
+    el('answer-status').textContent = data.status === 'completed' ? 'Answer ready' : data.status === 'failed' ? 'The run failed' : `Run ${data.status}`;
     const events = [...el('run-events').children].map(n => n.textContent || '');
     if (activeId) {
       try { await openChat(activeId); events.forEach(logActivity); await refreshHistory(); }
@@ -593,8 +652,7 @@ prompt.addEventListener('keydown', event => { if (event.key === 'Enter' && !even
 
 function refreshConnectionStatus() {
   const enabled = connections.filter(p => p.enabled);
-  el('connection-status').textContent = ready ? `${enabled.length} model${enabled.length === 1 ? '' : 's'} connected` : 'Server offline';
-  el('sidebar-status').textContent = el('connection-status').textContent; el('sidebar-dot').dataset.status = ready && enabled.length ? 'completed' : '';
+  el('connection-status').textContent = ready ? `${plural(enabled.length, 'model')} connected` : 'Server offline';
   el('connect-models').hidden = enabled.length > 0;
   el('composer-note').textContent = enabled.length ? 'Auto picks the right model for each task. Answers can be wrong; check what matters.' : 'Connect a local model or API in Settings.';
 }
@@ -644,7 +702,7 @@ function modelRow(p: Provider) {
   const strength = p.tier[0].toUpperCase() + p.tier.slice(1);
   const profile = document.createElement('small');
   profile.textContent = `${strength}${p.skills.length ? `, ${skillNames(p.skills).toLowerCase()}` : ', any task'}${p.free ? '' : ', paid'}${p.tools === true ? ', calls tools' : p.tools === false ? ', no tool calling' : ''}`;
-  detail.append(name, profile);
+  detail.append(name, profile, node('small', stateLabel(modelAllowance(p.id)), 'model-allowance-state'));
   if (!p.has_key && !p.local) {
     // Cloud models almost always need a key; make a missing one impossible to miss.
     row.classList.add('needs-key');
@@ -655,7 +713,7 @@ function modelRow(p: Provider) {
   price.textContent = p.free || p.local ? 'Free' : p.input_price == null ? 'Price not set' : `$${p.input_price} / $${p.output_price} per 1M`;
   const tokens = document.createElement('span');
   tokens.textContent = p.calls ? `~${compactTokens((p.avg_input_tokens || 0) + (p.avg_output_tokens || 0))} tokens a call` : 'Not used yet';
-  if (p.calls) tokens.title = `${p.calls} call${p.calls === 1 ? '' : 's'}: about ${p.avg_input_tokens} in and ${p.avg_output_tokens} out each`;
+  if (p.calls) tokens.title = `${plural(p.calls, 'call')}: about ${p.avg_input_tokens} in and ${p.avg_output_tokens} out each`;
   meta.append(price, tokens);
   const edit = document.createElement('button'); edit.className = 'text-button'; edit.textContent = 'Edit';
   edit.setAttribute('aria-label', `Edit ${modelLabel(p)}`);
@@ -663,6 +721,93 @@ function modelRow(p: Provider) {
   row.append(toggle, detail, meta, edit);
   return row;
 }
+let allowanceReport: AllowanceReport | undefined;
+let allowanceRequest = 0;
+let allowanceTimer: ReturnType<typeof setTimeout> | undefined;
+const dismissedAllowances = new Set<string>();
+let allowanceAlertKey = '';
+
+function quotaMessage(event: QuotaEvent) {
+  if (event.message) return event.message;
+  const back = event.resets_at ? `, back at ${localTime(event.resets_at)}` : '';
+  if (event.reason === 'low') return `${event.model} · ${event.left} ${event.unit.replaceAll('_', ' ')} left`;
+  return `${event.model} skipped · ${event.window === 'day' ? 'daily limit' : 'provider limit'} reached${back}`;
+}
+
+function modelAllowance(id: string) { return allowanceReport?.groups.find(g => g.connections.includes(id)); }
+
+function renderComposerAllowance() {
+  const eligible = connections.filter(p => p.enabled && (p.free || p.local || preferences?.allow_paid));
+  const selected = eligible.find(p => p.id === preferences?.generator_id);
+  const candidates = selected ? [modelAllowance(selected.id)] : eligible.map(p => modelAllowance(p.id));
+  const order = ['blocked', 'low', 'ok'];
+  const groups = candidates.filter((g): g is AllowanceGroup => !!g && order.includes(g.state));
+  const group = groups.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state))[0];
+  const reading = worst(group);
+  const chip = el('composer-allowance');
+  chip.hidden = !reading;
+  if (group && reading) {
+    const label = el('allowance-chip-label');
+    const name = selected?.model || (eligible.length === 1 ? eligible[0].model : 'Auto');
+    label.textContent = group.state === 'blocked' ? stateLabel(group) :
+      group.state === 'low' ? `${name} · ${reading.source === 'counted' ? '~' : ''}${reading.left}${reading.unit === 'percent' ? '%' : ''} left` : name;
+    chip.dataset.state = group.state;
+    const ratio = reading.limit && reading.left != null ? Math.min(1, reading.left / reading.limit) : 0;
+    el('allowance-ring').style.setProperty('--allowance-share', `${ratio * 100}%`);
+    el('allowance-toggle').title = `${group.models.join(', ')} · ${allowanceText(reading)}`;
+    el('allowance-popover').replaceChildren(node('strong', group.label), ...group.allowances.map(allowanceMeter));
+  }
+  const alert = el('allowance-alert');
+  const alertGroup = groups.find(g => g.state === 'blocked') || (group?.state === 'low' ? group : undefined);
+  const alertReading = worst(alertGroup);
+  const key = alertGroup && alertReading ? `${alertGroup.scope}:${alertGroup.state}:${Math.round((alertReading.resets_at || 0) / 60)}` : '';
+  allowanceAlertKey = key;
+  let dismissed = dismissedAllowances.has(key);
+  try { dismissed ||= sessionStorage.getItem(`leo-allowance:${key}`) === 'dismissed'; } catch {}
+  alert.hidden = !key || dismissed;
+  if (!alert.hidden && alertGroup && alertReading) {
+    const message = `${alertGroup.label} · ${alertGroup.state === 'blocked' ? stateLabel(alertGroup) : allowanceText(alertReading)}`;
+    if (el('allowance-alert-text').textContent !== message) el('allowance-alert-text').textContent = message;
+  }
+}
+
+async function loadAllowances(force = false) {
+  const request = ++allowanceRequest;
+  try {
+    const data = await api<AllowanceReport>(`/allowances${force ? '?force=true' : ''}`);
+    if (request !== allowanceRequest) return;
+    allowanceReport = data;
+    renderComposerAllowance();
+    if (!el<HTMLDialogElement>('settings-dialog').open || el('provider-form').hidden) renderProviders();
+    clearTimeout(allowanceTimer);
+    const next = data.groups.flatMap(g => g.allowances).reduce((soon, a) =>
+      a.resets_at ? Math.min(soon, a.resets_at * 1000) : soon, Date.now() + 60_000);
+    allowanceTimer = setTimeout(() => { if (!document.hidden) void loadAllowances(); }, Math.max(1000, next - Date.now()));
+  } catch { /* Older servers and offline sessions keep the composer usable. */ }
+}
+
+function setAllowancePopover(open: boolean) {
+  el('allowance-popover').hidden = !open;
+  el('allowance-toggle').setAttribute('aria-expanded', String(open));
+}
+el('allowance-toggle').addEventListener('click', () => setAllowancePopover(el('allowance-popover').hidden));
+document.addEventListener('click', event => {
+  if (event.target instanceof Node && !el('composer-allowance').contains(event.target)) setAllowancePopover(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !el('allowance-popover').hidden) {
+    setAllowancePopover(false);
+    el('allowance-toggle').focus();
+  }
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden && ready) void loadAllowances(); });
+el('dismiss-allowance').addEventListener('click', () => {
+  dismissedAllowances.add(allowanceAlertKey);
+  try { sessionStorage.setItem(`leo-allowance:${allowanceAlertKey}`, 'dismissed'); } catch {}
+  el('allowance-alert').hidden = true;
+});
+el('refresh-allowances').addEventListener('click', () => void loadAllowances(true));
+
 function renderProviders() {
   // Forms open inside the list, under the row being edited; move them out before the list is rebuilt.
   el('provider-list').before(el('provider-form')); el('provider-list').after(el('discover-panel'));
@@ -690,9 +835,11 @@ function renderProviders() {
     const title = document.createElement('div'); title.className = 'group-title';
     const name = document.createElement('strong'); name.textContent = label;
     const status = document.createElement('small');
-    status.textContent = `${on} model${on === 1 ? '' : 's'} enabled${account?.label ? ` · ${account.label}` : list[0]?.local ? ' · Local' : ''}`;
+    status.textContent = `${plural(on, 'model')} enabled${account?.label ? ` · ${account.label}` : list[0]?.local ? ' · Local' : ''}`;
     if (missingKey) group.classList.add('needs-key');
     title.append(name, status);
+    const limits = new Map(list.flatMap(p => { const item = modelAllowance(p.id); return item ? [[item.scope, item] as const] : []; }));
+    for (const item of limits.values()) for (const allowance of item.allowances) title.append(allowanceMeter(allowance));
     summary.append(providerMark(routed ? groupId : label.toLowerCase(), label), title);
     if (account) { const badge = node('span', account.active ? 'Connected' : 'Paused', 'provider-connected'); badge.dataset.active = String(account.active); summary.append(badge); }
     const keyed = list.find(p => p.has_key || p.local);
@@ -758,7 +905,8 @@ async function loadSettings() {
   defaultSearchUrl = preferences.default_search_url || ''; field('search-url').placeholder = defaultSearchUrl || 'http://localhost:8888'; syncSearchHint();
   field('allow-paid').checked = preferences.allow_paid; syncPaidLimit(); el<HTMLTextAreaElement>('system-prompt').value = preferences.system_prompt;
   for (const key of numericFields) field(key.replaceAll('_', '-')).value = String(preferences[key]);
-  void loadAccounts(); void loadConnectors();
+  syncPreset(); markDirty(false);
+  void loadAccounts(); void loadConnectors(); void loadAllowances();
 }
 
 // Connectors: the user's remote MCP servers. Settings manages them; the composer picks which ones a chat may use.
@@ -792,7 +940,7 @@ function renderConnectorMenu() {
       const chosen = new Set(chatConnectors()); box.checked ? chosen.add(c.id) : chosen.delete(c.id);
       chatChoices.set(activeId || 'new', [...chosen]); renderConnectorMenu();
     });
-    row.append(box, node('span', c.name), node('small', `${c.tools.length} tool${c.tools.length === 1 ? '' : 's'}`));
+    row.append(box, node('span', c.name), node('small', `${plural(c.tools.length, 'tool')}`));
     return row;
   });
   el('connector-menu-list').replaceChildren(...(rows.length ? rows : [node('p', 'No connectors yet. Add your MCP servers in Settings.', 'connector-menu-empty')]));
@@ -873,7 +1021,7 @@ function connectorCard(c: Connector) {
   card.append(actions);
   if (c.tools.length) {
     const tools = document.createElement('details'); tools.className = 'connector-tools';
-    const summary = document.createElement('summary'); summary.textContent = `${c.tools.length} tool${c.tools.length === 1 ? '' : 's'}`;
+    const summary = document.createElement('summary'); summary.textContent = `${plural(c.tools.length, 'tool')}`;
     tools.append(summary, ...c.tools.map(t => {
       const row = node('div', '', 'connector-tool');
       const text = node('div', '');
@@ -937,14 +1085,12 @@ async function loadUser() {
     const [user, offered] = await Promise.all([api<Me>('/auth/me'), signInProviders.length ? null : api<{ providers: { id: string; name: string }[] }>('/auth/providers').catch(() => null)]);
     if (offered) signInProviders = offered.providers;
     currentUser = user;
-    const badge = el('user-badge');
-    const name = el('user-badge-name');
-    if (badge && name) { badge.hidden = false; name.textContent = user.username; el('user-badge-initial').textContent = user.username.slice(0, 1).toUpperCase(); }
+    el('user-badge-name').textContent = user.username; el('user-badge-initial').textContent = user.username.slice(0, 1).toUpperCase();
+    el('header-logout').hidden = false;
     renderProfile(user);
   } catch {
-    currentUser = null;
-    const badge = el('user-badge');
-    if (badge) badge.hidden = true;
+    // Token-only servers have no user: the menu still holds Usage, Settings and the theme.
+    currentUser = null; el('user-badge-name').textContent = ''; el('header-logout').hidden = true;
   }
 }
 // Settings → Account: who you are, how you sign in, and your password.
@@ -965,6 +1111,7 @@ function renderProfile(user: Me) {
   const passwordButton = Object.assign(document.createElement('button'), { type: 'button', className: 'text-button', textContent: user.has_password ? 'Change' : 'Set a password' });
   passwordButton.addEventListener('click', () => {
     el('current-password-field').hidden = !user.has_password;
+    (el('sign-out-cli-devices') as HTMLInputElement).checked = true;
     el('password-form').hidden = false; el('identity-feedback').textContent = '';
     (user.has_password ? field('current-password') : field('new-password')).focus();
   });
@@ -992,7 +1139,7 @@ async function loadDevices() {
   const day = (t: number | null) => t ? new Date(t * 1000).toLocaleDateString() : 'never';
   el('cli-device-list').replaceChildren(...(devices.length ? devices.map(d => {
     const item = node('div', '', 'account-row'); const text = node('div', '');
-    text.append(node('strong', d.name), node('small', `Added ${day(d.created_at)} · last synced ${day(d.last_used_at)}`));
+    text.append(node('strong', d.name), node('small', `Added ${day(d.created_at)} · last used ${day(d.last_used_at)}`));
     const revoke = Object.assign(document.createElement('button'), { type: 'button', className: 'text-button danger', textContent: 'Revoke' });
     revoke.addEventListener('click', async () => {
       if (!window.confirm(`Revoke ${d.name}? It can no longer sync. Rotate your provider keys if the device is lost.`)) return;
@@ -1009,12 +1156,12 @@ async function unlinkIdentity(id: string, name: string) {
 }
 el('password-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const body = { current_password: el('current-password-field').hidden ? null : field('current-password').value, new_password: field('new-password').value };
+  const body = { current_password: el('current-password-field').hidden ? null : field('current-password').value, new_password: field('new-password').value, sign_out_devices: (el('sign-out-cli-devices') as HTMLInputElement).checked };
   if (body.new_password.length < 8) { el('identity-feedback').textContent = 'Use at least 8 characters.'; return; }
   try {
     await send('/auth/password', 'PUT', body);
     field('current-password').value = ''; field('new-password').value = ''; el('password-form').hidden = true;
-    el('identity-feedback').textContent = ''; toast('Password saved'); await loadUser();
+    el('identity-feedback').textContent = ''; toast('Password saved'); await loadUser(); void loadDevices();
   } catch (e) { el('identity-feedback').textContent = errorText(e); }
 });
 el('cancel-password').addEventListener('click', () => { field('current-password').value = ''; field('new-password').value = ''; el('password-form').hidden = true; });
@@ -1071,7 +1218,7 @@ el('discover-add').addEventListener('click', async () => {
   const models = [...el('discover-list').querySelectorAll<HTMLInputElement>('input[type=checkbox]:checked:not(:disabled)')].map(box => discovered[Number(box.dataset.index)]);
   if (!models.length) { el('discover-feedback').textContent = 'Select at least one model.'; return; }
   const check = field('discover-check').checked;
-  el('discover-feedback').textContent = check ? `Checking access to ${models.length} model${models.length === 1 ? '' : 's'}…` : 'Adding…';
+  el('discover-feedback').textContent = check ? `Checking access to ${plural(models.length, 'model')}…` : 'Adding…';
   try {
     const result = await send<{ created: Provider[]; skipped: { model: string; reason: string }[] }>(`/connections/${discoverSource.id}/adopt`, 'POST', { models, check });
     const message = `Added ${result.created.length}.` + (result.skipped.length ? ` Skipped: ${result.skipped.map(s => `${s.model} (${s.reason})`).join('; ')}` : '');
@@ -1104,7 +1251,7 @@ function renderSkills() {
     detail.append(name, info);
     const models = connections.filter(c => c.enabled && c.skills.includes(skill.id));
     const count = document.createElement('span'); count.className = `row-count${models.length ? '' : ' empty'}`;
-    count.textContent = models.length ? `${models.length} model${models.length === 1 ? '' : 's'}` : 'No model';
+    count.textContent = models.length ? `${plural(models.length, 'model')}` : 'No model';
     count.title = models.length ? models.map(modelLabel).join('\n') : 'Turn on a model with this skill, or tasks go to a generalist';
     const edit = document.createElement('button'); edit.className = 'text-button'; edit.textContent = 'Edit';
     edit.setAttribute('aria-label', `Edit the ${skill.name} skill`);
@@ -1202,6 +1349,9 @@ function renderAccounts() {
   status.dataset.state = accountInfo?.available ? 'connected' : 'unavailable';
   status.textContent = accountInfo?.available ? accountInfo.router_status === 'connected' ? 'Model router connected' : 'Model router ready' : 'Model router unavailable';
   status.title = accountInfo?.error || 'Provider connections are managed by 9Router';
+  // W13: an unavailable router says why and offers what to do next.
+  el('router-help').hidden = !accountInfo || accountInfo.available;
+  el('router-help-reason').textContent = accountInfo?.error ? `${accountInfo.error.replace(/\.?$/, '.')}` : 'The server could not reach it.';
   const accounts = accountInfo?.accounts || [];
   const empty = Object.assign(document.createElement('p'), { className: 'account-empty',
     textContent: accountInfo && !accountInfo.available ? accountInfo.error || 'Model-account sign-in is unavailable' : 'No model accounts yet.' });
@@ -1216,6 +1366,8 @@ function renderAccounts() {
   renderProviderChoices();
   if (accountInfo && !accountInfo.available && !signIn) el('account-feedback').textContent = accountInfo.error || 'Account sign-in is unavailable';
 }
+el('router-retry').addEventListener('click', () => el('refresh-model-router').click());
+el('router-use-key').addEventListener('click', () => { showChooser(); el('connect-key-tab').click(); });
 function renderProviderChoices() {
   el('connect-account-tab').setAttribute('aria-pressed', String(connectMethod === 'account'));
   el('connect-key-tab').setAttribute('aria-pressed', String(connectMethod === 'key'));
@@ -1285,7 +1437,7 @@ async function pollSignIn(p: AccountProvider) {
     if (finished.status === 'done') {
       const added = finished.result?.added || 0;
       el('account-chooser').hidden = true;
-      toast(`${p.name} connected${finished.result?.account ? ` as ${finished.result.account}` : ''}: ${added ? `${added} model${added === 1 ? '' : 's'} added` : 'no new models'}`);
+      toast(`${p.name} connected${finished.result?.account ? ` as ${finished.result.account}` : ''}: ${added ? `${plural(added, 'model')} added` : 'no new models'}`);
     } else el('account-feedback').textContent = finished.error || 'Sign-in failed';
     await loadSettings(); return;
   }
@@ -1295,7 +1447,7 @@ async function disconnectAccount(a: Account) {
   if (!window.confirm(`Remove ${a.name}${a.label ? ` (${a.label})` : ''}? Its connection and its models are removed from L.E.O.`)) return;
   try {
     const result = await send<{ removed_models: number }>(`/accounts/${a.id}`, 'DELETE');
-    toast(`${a.name} removed${result.removed_models ? `, with ${result.removed_models} model${result.removed_models === 1 ? '' : 's'}` : ''}`);
+    toast(`${a.name} removed${result.removed_models ? `, with ${plural(result.removed_models, 'model')}` : ''}`);
   } catch (e) { toast(errorText(e)); }
   await loadSettings();
 }
@@ -1367,7 +1519,7 @@ function visiblePickerModels() {
 }
 function updatePickerCount() {
   const adds = pickerSelected.size, removes = pickerRemove.size;
-  const models = (n: number) => `${n} model${n === 1 ? '' : 's'}`;
+  const models = (n: number) => `${plural(n, 'model')}`;
   el('router-model-count').textContent = removes ? `${adds} to add · ${removes} to remove` : `${adds} selected`;
   const button = el<HTMLButtonElement>('router-model-save');
   button.disabled = !(adds || removes) || pickerSaving;
@@ -1416,7 +1568,7 @@ el('router-model-save').addEventListener('click', async () => {
     }
     if (pickerSelected.size) added = (await send<{ created: Provider[] }>(`/model-providers/${encodeURIComponent(provider)}/models`, 'POST', { models: [...pickerSelected] })).created.length;
     ++pickerRequest; el('router-model-picker').hidden = true; openGroups.add(provider);
-    const n = (k: number) => `${k} model${k === 1 ? '' : 's'}`;
+    const n = (k: number) => `${plural(k, 'model')}`;
     await loadSettings(); await loadAccounts(); toast([added && `${n(added)} added`, removed && `${n(removed)} removed`].filter(Boolean).join(' · ') || 'No changes');
   } catch (e) { el('router-picker-feedback').textContent = errorText(e); }
   finally { pickerSaving = false; if (!el('router-model-picker').hidden) renderRouterModels(); else updatePickerCount(); }
@@ -1442,6 +1594,55 @@ el('provider-form').addEventListener('submit', async event => {
     field('provider-key').value = ''; el('provider-form').hidden = true; await loadSettings(); toast('Model connection saved');
   } catch (e) { el('provider-feedback').textContent = errorText(e); }
 });
+// W13: presets for the run limits, readable values next to raw numbers, and a guard for unsaved edits.
+const LIMIT_PRESETS: Record<string, Record<string, number>> = {
+  frugal: { 'max-calls': 4, 'max-repairs': 0, 'max-tool-calls': 4, 'max-output-tokens': 4096, 'context-tokens': 32000, 'token-budget': 64000, 'timeout-seconds': 90, 'max-run-seconds': 300 },
+  balanced: { 'max-calls': 8, 'max-repairs': 1, 'max-tool-calls': 8, 'max-output-tokens': 8192, 'context-tokens': 64000, 'token-budget': 200000, 'timeout-seconds': 120, 'max-run-seconds': 600 },
+  generous: { 'max-calls': 16, 'max-repairs': 2, 'max-tool-calls': 16, 'max-output-tokens': 16384, 'context-tokens': 200000, 'token-budget': 800000, 'timeout-seconds': 240, 'max-run-seconds': 1800 },
+};
+const limitInputs = () => [...el('panel-limits').querySelectorAll<HTMLInputElement>('input[type=number]')];
+function readable(input: HTMLInputElement) {
+  const value = Number(input.value); if (!input.value || !Number.isFinite(value)) return '';
+  if (/seconds|timeout/.test(input.id)) return value >= 3600 ? `${+(value / 3600).toFixed(1)} h` : value >= 60 ? `${+(value / 60).toFixed(1)} min` : `${value} s`;
+  if (/tokens|budget/.test(input.id)) return `${compact.format(value)} tokens`;
+  if (/cost/.test(input.id)) return `$${value}`;
+  return '';
+}
+function showReadable() {
+  for (const input of limitInputs()) {
+    let out = input.parentElement!.querySelector<HTMLOutputElement>('output.readable');
+    if (!out) { out = document.createElement('output'); out.className = 'readable'; out.htmlFor.add(input.id); input.after(out); }
+    out.textContent = readable(input);
+  }
+}
+function currentPreset() {
+  return Object.entries(LIMIT_PRESETS).find(([, values]) => Object.entries(values).every(([id, v]) => Number(field(id).value) === v))?.[0] || 'custom';
+}
+function syncPreset() {
+  const preset = currentPreset();
+  el('limit-presets').querySelectorAll<HTMLInputElement>('input').forEach(r => { r.checked = r.value === preset; });
+  if (preset === 'custom') (el('limit-custom') as HTMLDetailsElement).open = true;
+  showReadable();
+}
+el('limit-presets').addEventListener('change', event => {
+  const choice = (event.target as HTMLInputElement).value;
+  if (choice === 'custom') { (el('limit-custom') as HTMLDetailsElement).open = true; return; }
+  for (const [id, value] of Object.entries(LIMIT_PRESETS[choice])) field(id).value = String(value);
+  markDirty(); showReadable();
+});
+let settingsDirty = false;
+function markDirty(dirty = true) {
+  settingsDirty = dirty; el('unsaved-badge').hidden = !dirty;
+  if (dirty) el('settings-feedback').textContent = '';
+}
+el('orchestration-form').addEventListener('input', event => {
+  markDirty();
+  const target = event.target as HTMLInputElement;
+  if (el('panel-limits').contains(target) && target.type === 'number') syncPreset();
+});
+el('orchestration-form').addEventListener('change', () => markDirty());
+function confirmDiscard() { return !settingsDirty || confirm('You have unsaved changes in Routing, Search or Limits. Close without saving?'); }
+dialog('settings-dialog').addEventListener('cancel', event => { if (!confirmDiscard()) event.preventDefault(); else markDirty(false); });
 el('orchestration-form').addEventListener('submit', async event => {
   event.preventDefault();
   const { default_search_url: _builtin, ...stored } = preferences;  // read-only: the server ignores it and rejects other unknown fields
@@ -1449,7 +1650,7 @@ el('orchestration-form').addEventListener('submit', async event => {
     web_search: select('web-search').value, search_url: field('search-url').value.trim(), search_pages: Number(field('search-pages').value), page_photos: field('page-photos').checked, system_prompt: el<HTMLTextAreaElement>('system-prompt').value };
   for (const key of numericFields) body[key] = Number(field(key.replaceAll('_', '-')).value);
   for (const role of ['generator', 'planner', 'reviewer'] as const) body[`${role}_id`] = select(`${role}-id`).value || null;
-  try { preferences = await send<Preferences>('/settings', 'PUT', body); select('composer-mode').value = preferences.mode; el('settings-feedback').textContent = 'Saved. These settings apply to new runs.'; }
+  try { preferences = await send<Preferences>('/settings', 'PUT', body); select('composer-mode').value = preferences.mode; markDirty(false); el('settings-feedback').textContent = 'Saved. These settings apply to new runs.'; }
   catch (e) { el('settings-feedback').textContent = errorText(e); }
 });
 el('test-search').addEventListener('click', async () => {
@@ -1526,29 +1727,105 @@ el('open-settings').addEventListener('click', () => openSettings());
 }
 el('connect-models').addEventListener('click', () => { openSettings('tab-models'); editProvider(); });
 
-function setTheme(theme: string) {
-  document.documentElement.dataset.theme = theme; select('theme-select').value = theme;
-  try { localStorage.setItem('leo-theme', theme); } catch {}
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#ffffff' : '#151515');
+// Theme: System (the default) follows prefers-color-scheme; Light and Dark are fixed choices on this device.
+const lightQuery = matchMedia('(prefers-color-scheme: light)');
+function setTheme(choice: string) {
+  const pref = choice === 'light' || choice === 'dark' ? choice : 'system';
+  const root = document.documentElement;
+  root.dataset.themePref = pref; root.dataset.theme = pref === 'system' ? (lightQuery.matches ? 'light' : 'dark') : pref;
+  select('theme-select').value = pref;
+  document.querySelectorAll<HTMLElement>('[data-theme-choice]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.themeChoice === pref)));
+  try { if (pref === 'system') localStorage.removeItem('leo-theme'); else localStorage.setItem('leo-theme', pref); } catch {}
+  // Two theme-color metas follow the system; a fixed choice overrides both.
+  document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach(meta => {
+    const own = meta.media.includes('light') ? '#ffffff' : '#151515';
+    meta.content = pref === 'system' ? own : pref === 'light' ? '#ffffff' : '#151515';
+  });
 }
 select('theme-select').addEventListener('change', () => setTheme(select('theme-select').value));
-setTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+lightQuery.addEventListener('change', () => { if (document.documentElement.dataset.themePref === 'system') setTheme('system'); });
+setTheme(document.documentElement.dataset.themePref || 'system');
+// W7/W8: one account menu holds Usage, Settings, the theme and Sign out.
+const accountButton = el('user-badge'), accountMenu = el('account-menu');
+const menuItems = () => [...accountMenu.querySelectorAll<HTMLElement>('[role^=menuitem]')].filter(item => !item.hidden);
+function setAccountMenu(open: boolean, focusFirst = false) {
+  accountMenu.hidden = !open; accountButton.setAttribute('aria-expanded', String(open));
+  if (open && focusFirst) menuItems()[0]?.focus();
+}
+accountButton.addEventListener('click', () => setAccountMenu(accountMenu.hidden, false));
+accountButton.addEventListener('keydown', event => { if (event.key === 'ArrowDown') { event.preventDefault(); setAccountMenu(true, true); } });
+accountMenu.addEventListener('keydown', event => {
+  const items = menuItems(), at = items.indexOf(document.activeElement as HTMLElement);
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (step) { event.preventDefault(); items[(at + step + items.length) % items.length]?.focus(); }
+  else if (event.key === 'Home' || event.key === 'End') { event.preventDefault(); items[event.key === 'Home' ? 0 : items.length - 1]?.focus(); }
+  else if (event.key === 'Escape' || event.key === 'Tab') { setAccountMenu(false); if (event.key === 'Escape') accountButton.focus(); }
+});
+document.addEventListener('click', event => { if (!accountMenu.hidden && !(event.target as Element).closest('.account-picker')) setAccountMenu(false); });
+accountMenu.querySelectorAll<HTMLElement>('[data-theme-choice]').forEach(b => b.addEventListener('click', () => setTheme(b.dataset.themeChoice!)));
+el('open-settings').addEventListener('click', () => setAccountMenu(false));
 function syncSidebar() { const mobile = matchMedia('(max-width: 800px)').matches; const expanded = mobile ? document.body.classList.contains('sidebar-open') : !document.body.classList.contains('sidebar-collapsed'); el('sidebar').inert = !expanded; document.querySelector<HTMLElement>('.app-shell')!.inert = mobile && expanded; el('open-sidebar').setAttribute('aria-expanded', String(expanded)); }
 function closeSidebar() { document.body.classList.remove('sidebar-open'); document.body.classList.add('sidebar-collapsed'); syncSidebar(); }
 el('open-sidebar').addEventListener('click', () => { document.body.classList.toggle(matchMedia('(max-width: 800px)').matches ? 'sidebar-open' : 'sidebar-collapsed'); syncSidebar(); });
 el('collapse-sidebar').addEventListener('click', closeSidebar); el('sidebar-scrim').addEventListener('click', closeSidebar); window.addEventListener('resize', syncSidebar);
-el('new-chat').addEventListener('click', newChat); el('sidebar-settings').addEventListener('click', () => { if (matchMedia('(max-width: 800px)').matches) closeSidebar(); openSettings(); });
-document.querySelectorAll<HTMLElement>('kbd.shortcut').forEach(k => { k.textContent = `${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl '}${k.dataset.key}`; }); el('header-new-chat').addEventListener('click', newChat);
-function renderSearch() {
-  const query = field('search-input').value.toLowerCase(); el('search-results').replaceChildren();
-  for (const chat of conversations.filter(c => c.title.toLowerCase().includes(query))) {
-    const button = document.createElement('button'); button.className = 'search-result'; button.textContent = chat.title; button.addEventListener('click', () => void openChat(chat.id).catch(e => toast(errorText(e)))); el('search-results').append(button);
-  }
-  if (!el('search-results').children.length) el('search-results').textContent = 'No matching conversations.';
+el('new-chat').addEventListener('click', newChat);
+// The chips are hidden on touch screens (CSS); on a keyboard they read ⌘K / ⌘⇧O, or Ctrl K / Ctrl Shift O.
+const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+document.querySelectorAll<HTMLElement>('kbd.shortcut').forEach(k => { const key = k.dataset.key || ''; k.textContent = mac ? `⌘${key}` : `Ctrl ${key.replace('⇧', 'Shift ')}`; });
+el('header-new-chat').addEventListener('click', newChat);
+// ⌘K command palette: actions, Settings sections and chats in one filtered list (an ARIA combobox).
+type Command = { label: string; group: string; hint?: string; run: () => void };
+function commands(): Command[] {
+  const tabs = settingsTabs.map(tab => ({ label: `Settings: ${tab.textContent!.trim()}`, group: 'Settings', run: () => openSettings(tab.id) }));
+  return [
+    { label: 'New chat', group: 'Actions', hint: mac ? '⌘⇧O' : 'Ctrl Shift O', run: newChat },
+    { label: 'Usage across chats', group: 'Actions', run: () => { location.href = '/usage/'; } },
+    { label: 'Usage for this chat', group: 'Actions', run: () => setUsagePanel(true) },
+    { label: 'Show or hide chats', group: 'Actions', run: () => el('open-sidebar').click() },
+    { label: 'Theme: System', group: 'Actions', run: () => setTheme('system') },
+    { label: 'Theme: Light', group: 'Actions', run: () => setTheme('light') },
+    { label: 'Theme: Dark', group: 'Actions', run: () => setTheme('dark') },
+    { label: 'Connect a model', group: 'Actions', run: () => { openSettings('tab-models'); editProvider(); } },
+    ...tabs,
+    ...conversations.map(chat => ({ label: chat.title, group: 'Chats', run: () => void openChat(chat.id).catch(e => toast(errorText(e))) })),
+  ];
 }
-function openSearch() { field('search-input').value = ''; renderSearch(); dialog('search-dialog').showModal(); field('search-input').focus(); }
-el('search-chats').addEventListener('click', openSearch); field('search-input').addEventListener('input', renderSearch);
-document.querySelectorAll<HTMLButtonElement>('[data-close-dialog]').forEach(button => button.addEventListener('click', () => button.closest('dialog')?.close()));
+let paletteItems: Command[] = [], paletteIndex = 0;
+function renderSearch() {
+  const query = field('search-input').value.trim().toLowerCase(), list = el('search-results');
+  paletteItems = commands().filter(c => !query || c.label.toLowerCase().includes(query) || c.group.toLowerCase().startsWith(query));
+  paletteIndex = Math.min(paletteIndex, Math.max(paletteItems.length - 1, 0));
+  list.replaceChildren();
+  let group = '';
+  paletteItems.forEach((command, index) => {
+    if (command.group !== group) { group = command.group; list.append(node('p', group, 'palette-group')); }
+    const option = document.createElement('div'); option.className = 'search-result'; option.id = `palette-${index}`;
+    option.setAttribute('role', 'option'); option.setAttribute('aria-selected', String(index === paletteIndex));
+    option.append(node('span', command.label)); if (command.hint) option.append(node('kbd', command.hint, 'shortcut'));
+    option.addEventListener('click', () => runCommand(index)); option.addEventListener('mousemove', () => { if (paletteIndex !== index) { paletteIndex = index; markPalette(); } });
+    list.append(option);
+  });
+  if (!paletteItems.length) list.append(node('p', 'Nothing matches. Try a chat title, “settings” or “theme”.', 'search-empty'));
+  markPalette();
+}
+function markPalette() {
+  el('search-results').querySelectorAll<HTMLElement>('[role=option]').forEach(o => o.setAttribute('aria-selected', String(o.id === `palette-${paletteIndex}`)));
+  const active = document.getElementById(`palette-${paletteIndex}`);
+  if (active) { field('search-input').setAttribute('aria-activedescendant', active.id); active.scrollIntoView({ block: 'nearest' }); } else field('search-input').removeAttribute('aria-activedescendant');
+}
+function runCommand(index: number) { const command = paletteItems[index]; if (!command) return; dialog('search-dialog').close(); command.run(); }
+function openSearch() { field('search-input').value = ''; paletteIndex = 0; renderSearch(); dialog('search-dialog').showModal(); field('search-input').focus(); }
+el('search-chats').addEventListener('click', openSearch); field('search-input').addEventListener('input', () => { paletteIndex = 0; renderSearch(); });
+field('search-input').addEventListener('keydown', event => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (step && paletteItems.length) { event.preventDefault(); paletteIndex = (paletteIndex + step + paletteItems.length) % paletteItems.length; markPalette(); }
+  else if (event.key === 'Enter') { event.preventDefault(); runCommand(paletteIndex); }
+});
+document.querySelectorAll<HTMLButtonElement>('[data-close-dialog]').forEach(button => button.addEventListener('click', () => {
+  const box = button.closest('dialog');
+  if (box?.id === 'settings-dialog') { if (!confirmDiscard()) return; markDirty(false); }
+  box?.close();
+}));
 dialog('settings-dialog').addEventListener('close', () => { field('provider-key').value = ''; el('clear-confirmation').hidden = true; });
 el('clear-history').addEventListener('click', () => el('clear-confirmation').hidden = false);
 el('cancel-clear').addEventListener('click', () => el('clear-confirmation').hidden = true);
@@ -1557,10 +1834,11 @@ el('confirm-clear').addEventListener('click', async () => {
   catch (e) { toast(errorText(e)); }
 });
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') closeSidebar();
-  if ((event.metaKey || event.ctrlKey) && ['k', '/'].includes(event.key.toLowerCase())) {
-    event.preventDefault(); document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach(d => d.close()); event.key === '/' ? openSearch() : newChat();
-  }
+  if (event.key === 'Escape') { closeSidebar(); setAccountMenu(false); }
+  const mod = event.metaKey || event.ctrlKey, key = event.key.toLowerCase();
+  // W10: ⌘K is search and commands, as in most apps; ⌘⇧O is a new chat. ⌘/ still opens search for old habits.
+  if (mod && !event.shiftKey && (key === 'k' || key === '/')) { event.preventDefault(); document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach(d => d.close()); openSearch(); }
+  else if (mod && event.shiftKey && key === 'o') { event.preventDefault(); document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach(d => d.close()); newChat(); }
 });
 el('login-form').addEventListener('submit', async event => {
   event.preventDefault();
@@ -1576,7 +1854,7 @@ async function initialize() {
     await loadSettings(); await refreshHistory(); ready = true; refreshConnectionStatus();
     let saved: string | null = null; try { saved = localStorage.getItem('leo-active-chat'); } catch {}
     if (saved && conversations.some(c => c.id === saved)) await openChat(saved);
-  } catch (e) { ready = false; el('connection-status').textContent = 'Server unavailable'; el('sidebar-status').textContent = 'Server unavailable'; el('composer-note').textContent = 'Start the L.E.O. backend, then reload this page.'; toast(errorText(e)); }
+  } catch (e) { ready = false; el('connection-status').textContent = 'Server unavailable'; el('composer-note').textContent = 'Start the L.E.O. backend, then reload this page.'; toast(errorText(e)); }
   updateSend();
 }
 
@@ -1589,6 +1867,5 @@ window.addEventListener('pointermove', event => {
 }, { passive: true });
 document.documentElement.addEventListener('pointerleave', () => ambient.style.setProperty('--pointer-active', '0'));
 try { if (localStorage.getItem('leo-usage-panel') === 'open') setUsagePanel(true); } catch {}
-el('sidebar-logout')?.addEventListener('click', doLogout);
 el('header-logout')?.addEventListener('click', doLogout);
 syncSidebar(); resizePrompt(); void initialize();

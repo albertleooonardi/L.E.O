@@ -2,7 +2,8 @@
 // Supports headings, paragraphs, lists (one nested level), quotes, rules, tables, fenced code, and inline
 // code, bold, italic, strikethrough, and http(s)/mailto links.
 
-export type CodeBlock = (language: string, code: string) => HTMLElement;
+/** `closed` is false while the closing fence has not streamed in yet. */
+export type CodeBlock = (language: string, code: string, closed: boolean) => HTMLElement;
 
 const SAFE_LINK = /^(https?:\/\/|mailto:)/i;
 const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*([^*]+?)\*\*|__([^_]+?)__|~~([^~]+?)~~|\*([^*\s][^*]*?)\*|(?<![\w])_([^_\s][^_]*?)_(?![\w])|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|\[(\d{1,3}(?:\s*[,\u2013-]\s*\d{1,3})*)\](?!\()|<br\s*\/?>/gi;
@@ -172,7 +173,7 @@ export function renderMarkdown(target: HTMLElement, text: string, codeBlock: Cod
   let last = 0;
   for (const match of text.matchAll(fence)) {
     blocks(target, text.slice(last, match.index));
-    target.append(codeBlock(match[1].trim().split(/\s+/)[0] || 'code', match[2].replace(/\n$/, '')));
+    target.append(codeBlock(match[1].trim().split(/\s+/)[0] || 'code', match[2].replace(/\n$/, ''), match[0].endsWith('```')));
     last = match.index! + match[0].length;
   }
   blocks(target, text.slice(last));

@@ -11,15 +11,22 @@ import '../styles/global.css';
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content="Token, context, and model routing usage for L.E.O." />
-    <meta name="theme-color" content="#151515" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#151515" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <title>Usage — L.E.O</title>
+    <title>Usage — L.E.O.</title>
     <script is:inline>
-      try { document.documentElement.dataset.theme = localStorage.getItem('leo-theme') === 'light' ? 'light' : 'dark'; } catch {}
+      try {
+        // Theme: the saved choice (light or dark), otherwise follow the system.
+        const root = document.documentElement, saved = localStorage.getItem('leo-theme'), query = matchMedia('(prefers-color-scheme: light)');
+        root.dataset.themePref = saved === 'light' || saved === 'dark' ? saved : 'system';
+        const apply = () => { root.dataset.theme = root.dataset.themePref === 'system' ? (query.matches ? 'light' : 'dark') : root.dataset.themePref; };
+        apply(); query.addEventListener('change', apply);
+      } catch {}
       async function ensureSignedIn() {
         try {
-          const res = await fetch('/api/auth/me', { credentials: 'include' });
-          if (res.status === 401) { window.location.href = '/login'; }
+          const res = await fetch('/api/auth/status', { credentials: 'include' });
+          if (res.ok && !(await res.json()).signed_in) { window.location.href = '/login'; }
         } catch { window.location.href = '/login'; }
       }
       ensureSignedIn();
@@ -29,7 +36,7 @@ import '../styles/global.css';
     <header class="topbar">
       <div class="header-left">
         <a class="icon-button" href="/" title="Back to chat" aria-label="Back to chat"><Icon name="back" size={18} /></a>
-        <a class="brand" href="/" aria-label="L.E.O home"><span class="brand-mark" aria-hidden="true"><Icon name="spark" size={12} /></span>L.E.O</a>
+        <a class="brand" href="/" aria-label="L.E.O. home"><span class="brand-mark" aria-hidden="true"><Icon name="spark" size={12} /></span>L.E.O.</a>
         <span class="conversation-title">Usage</span>
       </div>
       <div class="header-actions">
@@ -38,20 +45,31 @@ import '../styles/global.css';
       </div>
     </header>
     <main class="usage-main">
+      <section class="usage-section" aria-labelledby="allowances-heading">
+        <h2 id="allowances-heading">Allowances</h2>
+        <div id="allowances-list" class="allowance-list"></div>
+      </section>
+      <label class="allowance-range">Date range <select id="usage-range"><option value="today">Today</option><option value="7d">7 days</option><option value="30d" selected>30 days</option></select></label>
       <section class="usage-tiles" id="usage-tiles" aria-label="Totals"></section>
       <section class="usage-overview" id="usage-overview" aria-label="Breakdowns"></section>
       <p class="field-hint">Tokens are provider-reported where available (<span class="estimate-mark">~</span> marks estimates). Failed and interrupted calls are listed as uncertain: their reserved allowance counts because the provider may have billed them. Costs use your configured prices.</p>
 
+      <section class="usage-section" aria-labelledby="history-heading">
+        <h2 id="history-heading">Daily usage</h2>
+        <label class="allowance-range">Measure <select id="usage-metric"><option value="tokens">Tokens</option><option value="calls">Calls</option><option value="cost">Cost</option></select></label>
+        <p id="usage-chart-summary" class="sr-only"></p>
+        <div id="usage-chart"></div>
+      </section>
       <section class="usage-section" aria-labelledby="models-heading">
         <h2 id="models-heading">Models</h2>
         <div class="table-wrap"><table class="usage-table">
-          <thead><tr><th>Model</th><th>Roles</th><th>Share of tokens</th><th class="num">Success</th><th class="num">Input</th><th class="num">Output</th><th class="num">Avg latency</th><th class="num">Cost</th></tr></thead>
+          <thead><tr><th>Model</th><th>Roles</th><th>Share of tokens</th><th class="num">Success</th><th class="num">Input</th><th class="num">Output</th><th class="num">Avg latency</th><th class="num">Cost</th><th>Left</th><th>Origin</th></tr></thead>
           <tbody id="models-body"></tbody>
         </table></div>
       </section>
 
       <section class="usage-section" aria-labelledby="cli-heading" id="cli-section" hidden>
-        <h2 id="cli-heading">L.E.O.C.O.D.E <small>totals your devices reported; prompts and code stay on them</small></h2>
+        <h2 id="cli-heading">Origins <small>totals reported by leocode devices</small></h2>
         <div class="table-wrap"><table class="usage-table">
           <thead><tr><th>Model</th><th class="num">Calls</th><th class="num">Input</th><th class="num">Output</th><th class="num">Cost</th></tr></thead>
           <tbody id="cli-body"></tbody>

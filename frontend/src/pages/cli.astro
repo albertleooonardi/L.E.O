@@ -2,6 +2,7 @@
 import '@fontsource/ibm-plex-sans/latin-400.css';
 import '@fontsource/ibm-plex-sans/latin-500.css';
 import '@fontsource/ibm-plex-sans/latin-600.css';
+import '@fontsource/ibm-plex-mono/latin-400.css';
 import Icon from '../components/Icon.astro';
 import '../styles/global.css';
 ---
@@ -10,18 +11,25 @@ import '../styles/global.css';
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#151515" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#151515" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <title>Sign in L.E.O.C.O.D.E — L.E.O</title>
+    <title>Sign in L.E.O.C.O.D.E — L.E.O.</title>
     <script is:inline>
-      try { document.documentElement.dataset.theme = localStorage.getItem('leo-theme') === 'light' ? 'light' : 'dark'; } catch {}
+      try {
+        // Theme: the saved choice (light or dark), otherwise follow the system.
+        const root = document.documentElement, saved = localStorage.getItem('leo-theme'), query = matchMedia('(prefers-color-scheme: light)');
+        root.dataset.themePref = saved === 'light' || saved === 'dark' ? saved : 'system';
+        const apply = () => { root.dataset.theme = root.dataset.themePref === 'system' ? (query.matches ? 'light' : 'dark') : root.dataset.themePref; };
+        apply(); query.addEventListener('change', apply);
+      } catch {}
     </script>
   </head>
   <body>
     <main class="auth-split cli-approve">
       <section class="auth-panel">
         <div class="auth-form-wrap">
-          <div class="auth-brand"><Icon name="spark" size={24} /><span>L.E.O</span></div>
+          <div class="auth-brand"><Icon name="spark" size={24} /><span>L.E.O.</span></div>
           <h1 id="cli-title">Sign in L.E.O.C.O.D.E</h1>
           <p class="auth-caption" id="cli-caption">Checking the code…</p>
           <div id="cli-code" class="cli-code" hidden></div>
@@ -73,7 +81,7 @@ import '../styles/global.css';
       }
       el('cli-allow').addEventListener('click', () => void answer(true));
       el('cli-deny').addEventListener('click', () => void answer(false));
-      void load().catch(() => done('Cannot reach L.E.O', 'Check that the server is running, then reload.'));
+      void load().catch(() => done('Cannot reach L.E.O.', 'Check that the server is running, then reload.'));
     </script>
   </body>
 </html>

@@ -2,6 +2,7 @@
 import '@fontsource/ibm-plex-sans/latin-400.css';
 import '@fontsource/ibm-plex-sans/latin-500.css';
 import '@fontsource/ibm-plex-sans/latin-600.css';
+import '@fontsource/ibm-plex-mono/latin-400.css';
 import Icon from '../components/Icon.astro';
 import '../styles/global.css';
 ---
@@ -10,17 +11,24 @@ import '../styles/global.css';
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="L.E.O — LLM Efficiency Orchestrator. A simple space for your next conversation." />
-    <meta name="theme-color" content="#151515" />
+    <meta name="description" content="L.E.O. — LLM Efficiency Orchestrator. A simple space for your next conversation." />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#151515" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <title>L.E.O</title>
+    <title>L.E.O.</title>
     <script is:inline>
-      try { document.documentElement.dataset.theme = localStorage.getItem('leo-theme') === 'light' ? 'light' : 'dark'; } catch {}
+      try {
+        // Theme: the saved choice (light or dark), otherwise follow the system.
+        const root = document.documentElement, saved = localStorage.getItem('leo-theme'), query = matchMedia('(prefers-color-scheme: light)');
+        root.dataset.themePref = saved === 'light' || saved === 'dark' ? saved : 'system';
+        const apply = () => { root.dataset.theme = root.dataset.themePref === 'system' ? (query.matches ? 'light' : 'dark') : root.dataset.themePref; };
+        apply(); query.addEventListener('change', apply);
+      } catch {}
       // Login gate: signed in, proceed; signed out, show the landing page, which leads to sign-in.
       async function ensureSignedIn() {
         try {
-          const res = await fetch('/api/auth/me', { credentials: 'include' });
-          if (res.status === 401) { window.location.replace('/welcome/'); }
+          const res = await fetch('/api/auth/status', { credentials: 'include' });
+          if (res.ok && !(await res.json()).signed_in) { window.location.replace('/welcome/'); }
         } catch { window.location.replace('/welcome/'); }  // Also when another redirect cancels this check.
       }
       ensureSignedIn();
@@ -35,37 +43,42 @@ import '../styles/global.css';
         <h2>Chats</h2>
         <button class="icon-button" id="collapse-sidebar" title="Hide chats" aria-label="Hide chats"><Icon name="panel" size={17} /></button>
       </div>
-      <button class="new-chat-button" id="new-chat"><Icon name="plus" size={15} /><span>New chat</span><kbd class="shortcut" data-key="K"></kbd></button>
+      <button class="new-chat-button" id="new-chat"><Icon name="plus" size={15} /><span>New chat</span><kbd class="shortcut" data-key="⇧O"></kbd></button>
       <button class="sidebar-search" id="new-workspace" hidden><Icon name="layers" size={15} /><span>New agent workspace</span></button>
-      <button class="sidebar-search" id="search-chats"><Icon name="search" size={15} /><span>Search chats</span><kbd class="shortcut" data-key="/"></kbd></button>
+      <button class="sidebar-search" id="search-chats"><Icon name="search" size={15} /><span>Search and commands</span><kbd class="shortcut" data-key="K"></kbd></button>
       <section class="history-section" aria-label="Recent chats">
         <div id="history-list" class="history-list"></div>
         <p class="history-empty" id="history-empty">No chats yet. Your conversations will appear here.</p>
       </section>
-      <div class="sidebar-footer">
-        <a class="nav-button" href="/usage"><Icon name="chart" size={15} /><span>Usage</span></a>
-        <button class="nav-button" id="sidebar-settings"><Icon name="settings" size={15} /><span>Settings</span></button>
-        <button class="nav-button" id="sidebar-logout"><Icon name="logout" size={15} /><span>Sign out</span></button>
-        <p class="sidebar-status"><span class="status-dot" id="sidebar-dot"></span><span id="sidebar-status">Connecting…</span></p>
-      </div>
       <template id="icon-trash"><Icon name="trash" size={14} /></template>
     </aside>
     <div class="app-shell">
       <header class="topbar">
         <div class="header-left">
           <button id="open-sidebar" class="icon-button" title="Conversations" aria-label="Open conversations" aria-expanded="false" aria-controls="sidebar"><Icon name="panel" size={18} /></button>
-          <a class="brand" href="/" aria-label="L.E.O home"><span class="brand-mark" aria-hidden="true"><Icon name="spark" size={12} /></span>L.E.O</a>
+          <a class="brand" href="/" aria-label="L.E.O. home"><span class="brand-mark" aria-hidden="true"><Icon name="spark" size={12} /></span>L.E.O.</a>
           <span id="conversation-title" class="conversation-title"></span>
         </div>
         <div class="header-actions">
           <button class="icon-button" id="header-new-chat" title="New chat" aria-label="New chat"><Icon name="plus" size={18} /></button>
           <button class="settings-button" id="toggle-workspace" title="Files in this chat's agent workspace" aria-controls="workspace-panel" aria-expanded="false" hidden><Icon name="layers" size={16} /><span>Files</span></button>
           <button class="settings-button" id="toggle-usage" title="Token and context usage for this chat" aria-controls="usage-panel" aria-expanded="false"><Icon name="chart" size={16} /><span>Usage</span></button>
-          <button class="settings-button" id="open-settings" aria-haspopup="dialog"><Icon name="settings" size={16} /><span>Settings</span></button>
-          <div id="user-badge" class="user-badge" hidden>
-            <span class="avatar" id="user-badge-initial" aria-hidden="true"></span>
-            <span id="user-badge-name" class="user-name"></span>
-            <button class="icon-button" id="header-logout" title="Sign out" aria-label="Sign out"><Icon name="logout" size={16} /></button>
+          <div class="account-picker">
+            <button type="button" id="user-badge" class="user-badge" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu">
+              <span class="avatar" id="user-badge-initial" aria-hidden="true"><Icon name="user" size={14} /></span>
+              <span class="sr-only">Account menu</span><span id="user-badge-name" class="user-name"></span>
+              <Icon name="down" size={14} />
+            </button>
+            <div id="account-menu" class="account-menu" role="menu" aria-label="Account" hidden>
+              <a role="menuitem" href="/usage/"><Icon name="chart" size={15} />Usage across chats</a>
+              <button type="button" role="menuitem" id="open-settings"><Icon name="settings" size={15} />Settings</button>
+              <div class="theme-choice" role="group" aria-label="Theme">
+                <button type="button" role="menuitemradio" data-theme-choice="system" aria-checked="false">System</button>
+                <button type="button" role="menuitemradio" data-theme-choice="light" aria-checked="false"><Icon name="sun" size={14} />Light</button>
+                <button type="button" role="menuitemradio" data-theme-choice="dark" aria-checked="false"><Icon name="moon" size={14} />Dark</button>
+              </div>
+              <button type="button" role="menuitem" id="header-logout" class="danger"><Icon name="logout" size={15} />Sign out</button>
+            </div>
           </div>
         </div>
       </header>
@@ -75,19 +88,25 @@ import '../styles/global.css';
           <p class="welcome-caption">Your models. One thoughtful answer.</p>
           <button class="setup-link" id="connect-models">Connect your first model <span aria-hidden="true">↗</span></button>
         </section>
-        <section class="messages" id="messages" aria-label="Conversation" aria-live="polite" aria-relevant="additions" hidden></section>
+        <section class="messages" id="messages" aria-labelledby="chat-heading" hidden><h1 class="sr-only" id="chat-heading">Conversation</h1></section>
+        <p class="sr-only" id="answer-status" role="status" aria-live="polite"></p>
         <section class="run-panel" id="run-panel" aria-label="Run progress" hidden>
           <div class="run-heading"><span class="status-dot" id="status-dot"></span><span id="run-status" role="status">Ready</span><button class="secondary-button" id="stop-run" hidden>Stop</button></div>
           <div class="usage-line" id="run-usage"></div>
           <details><summary>Run activity</summary><ol id="run-events"></ol></details>
         </section>
         <div class="composer-area" id="composer-area">
+          <div id="allowance-alert" class="allowance-alert" hidden><span role="status" id="allowance-alert-text"></span><a href="/usage">View allowances</a><button type="button" class="text-button" id="dismiss-allowance">Dismiss</button></div>
           <form class="composer" id="chat-form">
-            <label class="sr-only" for="prompt">Your message to L.E.O</label>
-            <textarea id="prompt" name="prompt" placeholder="Message L.E.O…" rows="1" maxlength="12000"></textarea>
+            <label class="sr-only" for="prompt">Your message to L.E.O.</label>
+            <textarea id="prompt" name="prompt" placeholder="Message L.E.O." rows="1" maxlength="12000"></textarea>
             <div class="composer-row">
               <label for="composer-mode" class="sr-only">Orchestration mode</label>
               <select id="composer-mode" title="Orchestration mode"><option value="auto">Auto · L.E.O. decides</option><option value="quick">Quick · one answer</option><option value="reviewed">Reviewed · generate + review</option><option value="deep">Deep · plan + review</option></select>
+              <div class="composer-allowance" id="composer-allowance" hidden>
+                <button type="button" class="search-toggle" id="allowance-toggle" aria-expanded="false" aria-controls="allowance-popover"><span id="allowance-ring" aria-hidden="true"></span><span id="allowance-chip-label"></span></button>
+                <div class="connector-menu allowance-popover" id="allowance-popover" hidden></div>
+              </div>
               <button type="button" id="search-toggle" class="search-toggle" aria-pressed="false" title="Search the web for this message (otherwise L.E.O. decides)"><Icon name="globe" size={15} /><span>Search</span></button>
               <div class="connector-picker">
                 <button type="button" id="connector-toggle" class="search-toggle" aria-haspopup="true" aria-expanded="false" aria-controls="connector-menu" title="Connectors for this chat"><Icon name="plug" size={15} /><span>Connectors</span><b id="connector-count" class="connector-count" hidden></b></button>
@@ -151,9 +170,10 @@ import '../styles/global.css';
       <pre id="canvas-code" class="canvas-code" hidden><code></code></pre>
     </aside>
     <dialog id="search-dialog" class="dialog search-dialog" aria-labelledby="search-heading">
-      <div class="dialog-heading"><h2 id="search-heading">Search conversations</h2><button class="icon-button" data-close-dialog aria-label="Close search"><Icon name="close" size={18} /></button></div>
-      <label class="search-field"><Icon name="search" size={17} /><input id="search-input" type="search" aria-label="Search conversations" placeholder="Search…" autocomplete="off" /></label>
-      <div id="search-results" class="search-results"></div>
+      <div class="dialog-heading"><h2 id="search-heading">Search and commands</h2><button class="icon-button" data-close-dialog aria-label="Close search"><Icon name="close" size={18} /></button></div>
+      <label class="search-field"><Icon name="search" size={17} /><input id="search-input" type="search" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="search-results" aria-label="Search chats, actions and settings" placeholder="Search chats, actions, settings…" autocomplete="off" /></label>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Results"></div>
+      <p class="palette-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> move · <kbd>Enter</kbd> open · <kbd>Esc</kbd> close</p>
     </dialog>
     <dialog id="workspace-dialog" class="dialog" aria-labelledby="workspace-dialog-heading">
       <div class="dialog-heading"><h2 id="workspace-dialog-heading">New agent workspace</h2><button class="icon-button" data-close-dialog aria-label="Close"><Icon name="close" size={18} /></button></div>
@@ -194,7 +214,11 @@ import '../styles/global.css';
         <div class="settings-panels">
           <section class="settings-panel" role="tabpanel" id="panel-models" aria-labelledby="tab-models">
             <div class="panel-intro"><div><h3>Your models</h3><p>Connect a provider. Choose the models you want to use.</p></div><button class="primary-button" id="add-connection"><Icon name="plus" size={14} />Connect provider</button></div>
-            <div class="model-router-bar"><span id="model-router-status" class="router-status" role="status">Checking connection…</span><button type="button" id="refresh-model-router" class="text-button">Refresh</button></div>
+            <div class="model-router-bar"><span id="model-router-status" class="router-status" role="status">Checking connection…</span><button type="button" id="refresh-model-router" class="text-button">Refresh</button><button type="button" id="refresh-allowances" class="text-button">Refresh allowances</button></div>
+            <div id="router-help" class="router-help" role="note" hidden>
+              <p><strong>The model router is not running.</strong> <span id="router-help-reason"></span> Sign-in to model accounts needs it; API keys and local models work without it.</p>
+              <div><button type="button" class="secondary-button" id="router-retry">Try again</button><button type="button" class="secondary-button" id="router-use-key">Use an API key instead</button></div>
+            </div>
             <div id="model-migration" class="model-migration" hidden><span>Bring your saved providers into one connection.</span><button type="button" id="migrate-models" class="text-button">Move to 9Router <span aria-hidden="true">↗</span></button></div>
             <section id="account-chooser" class="provider-form account-chooser" aria-labelledby="account-heading" hidden>
               <div class="section-heading"><div><h3 id="account-heading">Connect a provider</h3><p class="field-hint">Your accounts and keys, connected in one place.</p></div><button type="button" class="text-button" id="account-close" aria-label="Close provider chooser">✕</button></div>
@@ -353,6 +377,14 @@ import '../styles/global.css';
             </section>
             <section class="settings-panel" role="tabpanel" id="panel-limits" aria-labelledby="tab-limits" hidden>
               <div class="panel-intro"><div><h3>Limits</h3><p>Caps for each run. Failed calls still count, since the provider may have charged for them.</p></div></div>
+              <fieldset class="limit-presets" id="limit-presets">
+                <legend class="sr-only">Limits preset</legend>
+                <label class="choice"><input type="radio" name="limit-preset" value="frugal" /><span><strong>Frugal</strong><small>4 calls · 64K tokens · 5 min</small></span></label>
+                <label class="choice"><input type="radio" name="limit-preset" value="balanced" /><span><strong>Balanced</strong><small>8 calls · 200K tokens · 10 min</small></span></label>
+                <label class="choice"><input type="radio" name="limit-preset" value="generous" /><span><strong>Generous</strong><small>16 calls · 800K tokens · 30 min</small></span></label>
+                <label class="choice"><input type="radio" name="limit-preset" value="custom" /><span><strong>Custom</strong><small>Your own values below</small></span></label>
+              </fieldset>
+              <details class="limit-custom" id="limit-custom"><summary>Custom values</summary>
               <div class="field-grid settings-card">
                 <label>Model calls per run<input id="max-calls" type="number" min="1" max="20" required /></label>
                 <label>Repair rounds<input id="max-repairs" type="number" min="0" max="3" required /></label>
@@ -363,6 +395,7 @@ import '../styles/global.css';
                 <label>Provider timeout (s)<input id="timeout-seconds" type="number" min="10" max="600" required /></label>
                 <label>Run time limit (s)<input id="max-run-seconds" type="number" min="30" max="3600" required /></label>
               </div>
+              </details>
               <div class="panel-intro"><div><h3>Agent mode</h3><p>Agents take many steps, so they get a larger allowance. When one runs out, the agent asks before continuing.</p></div></div>
               <div class="field-grid settings-card">
                 <label>Steps before asking<input id="agent-max-steps" type="number" min="5" max="1000" required /></label>
@@ -376,6 +409,7 @@ import '../styles/global.css';
             </section>
             <div class="settings-save" id="settings-save" hidden>
               <p class="form-feedback" id="settings-feedback" role="status"></p>
+              <span class="unsaved-badge" id="unsaved-badge" hidden>Unsaved changes</span>
               <button type="submit" class="primary-button">Save changes</button>
             </div>
           </form>
@@ -413,6 +447,7 @@ import '../styles/global.css';
             <form id="password-form" class="provider-form" hidden>
               <label id="current-password-field">Current password<input id="current-password" type="password" autocomplete="current-password" maxlength="128" /></label>
               <label>New password<input id="new-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required /><small class="field-hint">At least 8 characters.</small></label>
+              <label><input id="sign-out-cli-devices" type="checkbox" checked /> Sign out CLI devices</label>
               <div class="form-actions start"><button type="submit" class="primary-button">Save password</button><button type="button" class="secondary-button" id="cancel-password">Cancel</button></div>
             </form>
             <p class="form-feedback" id="identity-feedback" role="status"></p>
@@ -427,8 +462,8 @@ import '../styles/global.css';
             <div class="panel-intro"><div><h3>General</h3><p>Appearance, history, and shortcuts.</p></div></div>
             <div class="settings-card">
               <div class="settings-row">
-                <span>Appearance <small>Dark or light theme on this device</small></span>
-                <select id="theme-select" aria-label="Appearance"><option value="dark">Dark</option><option value="light">Light</option></select>
+                <span>Appearance <small>Follow the system, or always light or dark, on this device</small></span>
+                <select id="theme-select" aria-label="Appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
               </div>
               <div class="settings-row"><span>Conversation history <small>Saved on your L.E.O. server</small></span><button class="secondary-button" id="clear-history">Clear</button></div>
               <div id="clear-confirmation" class="clear-confirmation" hidden>
@@ -438,12 +473,12 @@ import '../styles/global.css';
             </div>
             <details class="shortcuts">
               <summary>Keyboard shortcuts<Icon name="down" size={15} /></summary>
-              <div class="shortcut-row"><span>New chat</span><kbd>⌘ / Ctrl + K</kbd></div>
-              <div class="shortcut-row"><span>Search conversations</span><kbd>⌘ / Ctrl + /</kbd></div>
+              <div class="shortcut-row"><span>Search chats and commands</span><kbd>⌘ / Ctrl + K</kbd></div>
+              <div class="shortcut-row"><span>New chat</span><kbd>⌘ / Ctrl + Shift + O</kbd></div>
               <div class="shortcut-row"><span>Send message</span><kbd>Enter</kbd></div>
               <div class="shortcut-row"><span>New line</span><kbd>Shift + Enter</kbd></div>
             </details>
-            <div class="settings-about"><strong>L.E.O</strong><span>LLM Efficiency Orchestrator</span><p>Provider keys are encrypted on your server. Messages are sent to the models you turn on. Chat subscriptions and API access are separate.</p></div>
+            <div class="settings-about"><strong>L.E.O.</strong><span>LLM Efficiency Orchestrator</span><p>Provider keys are encrypted on your server. Messages are sent to the models you turn on. Chat subscriptions and API access are separate.</p></div>
           </section>
         </div>
       </div>

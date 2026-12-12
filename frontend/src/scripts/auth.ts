@@ -86,7 +86,7 @@ function setMode(value: Mode, remember = true) {
   el('auth-caption').textContent = signin ? 'Your models, chats and keys, on any device.'
     : !formClosed() ? 'Use your work account, or pick a username and password.'
     : available.providers.length ? 'Join with your work account if your email is invited.' : 'Accounts on this server are invite-only.';
-  document.title = `${signin ? 'Sign in' : 'Create account'} — L.E.O`;
+  document.title = `${signin ? 'Sign in' : 'Create account'} — L.E.O.`;
   submit.textContent = signin ? 'Sign in' : 'Create account';
   password.autocomplete = signin ? 'current-password' : 'new-password';
   el('auth-rules').hidden = signin;

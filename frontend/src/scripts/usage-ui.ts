@@ -27,6 +27,9 @@ export const percent = (value: number | null) => value === null ? '—' : `${val
 export const seconds = (ms: number) => ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
 const ROLE_NAMES: Record<string, string> = { generator: 'Generator', planner: 'Planner', reviewer: 'Reviewer' };
 
+const pluralRules = new Intl.PluralRules('en');
+/** "1 call", "2 calls", "1,204 tokens": one place for counted nouns (W6/T5). */
+export function plural(n: number, one: string, many = `${one}s`) { return `${n.toLocaleString('en')} ${pluralRules.select(n) === 'one' ? one : many}`; }
 export function node(tag: string, text = '', className = '') {
   const item = document.createElement(tag); item.textContent = text; if (className) item.className = className; return item;
 }
@@ -82,7 +85,7 @@ export function breakdowns(report: Report) {
   const models = report.models.map(m => ({ label: m.model, value: m.input_tokens + m.output_tokens,
     detail: `${compact.format(m.input_tokens + m.output_tokens)} tokens, ${percent(successRate(m))} of calls ok, ${m.completed ? seconds(Math.round(m.elapsed_ms / m.completed)) : '—'} avg` }));
   const roles = Object.entries(t.role_tokens ?? {}).map(([role, value]) => ({ label: ROLE_NAMES[role] ?? role, value,
-    detail: `${compact.format(value)} tokens, ${report.models.reduce((n, m) => n + (m.roles[role] ?? 0), 0)} calls` }));
+    detail: `${compact.format(value)} tokens, ${plural(report.models.reduce((n, m) => n + (m.roles[role] ?? 0), 0), 'call')}` }));
   return [
     shareBar('Input and output', [
       { label: 'Input (prompt and context)', value: t.input_tokens, detail: `${tokens(t.input_tokens, t.estimated)} tokens` },
@@ -91,9 +94,9 @@ export function breakdowns(report: Report) {
     shareBar('Tokens by model', models),
     ...(roles.length ? [shareBar('Tokens by role', roles)] : []),
     shareBar('Call outcomes', [
-      { label: 'Completed', value: t.completed, detail: `${t.completed} calls`, series: 'ok' },
+      { label: 'Completed', value: t.completed, detail: plural(t.completed, 'call'), series: 'ok' },
       { label: 'In progress', value: t.in_progress ?? 0, detail: `${t.in_progress ?? 0} running now`, series: '0' },
-      { label: 'Uncertain (failed or interrupted)', value: t.uncertain, detail: `${t.uncertain} calls, may have been billed`, series: 'warn' },
+      { label: 'Uncertain (failed or interrupted)', value: t.uncertain, detail: `${plural(t.uncertain, 'call')}, may have been billed`, series: 'warn' },
     ], 'calls'),
   ];
 }

@@ -14,23 +14,30 @@ const title = mode === 'signin' ? 'Sign in' : 'Create account';
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Sign in to L.E.O — LLM Efficiency Orchestrator" />
-    <meta name="theme-color" content="#151515" />
+    <meta name="description" content="Sign in to L.E.O. — LLM Efficiency Orchestrator" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#151515" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <title>{title} — L.E.O</title>
+    <title>{title} — L.E.O.</title>
     <script is:inline>
-      try { document.documentElement.dataset.theme = localStorage.getItem('leo-theme') === 'light' ? 'light' : 'dark'; } catch {}
+      try {
+        // Theme: the saved choice (light or dark), otherwise follow the system.
+        const root = document.documentElement, saved = localStorage.getItem('leo-theme'), query = matchMedia('(prefers-color-scheme: light)');
+        root.dataset.themePref = saved === 'light' || saved === 'dark' ? saved : 'system';
+        const apply = () => { root.dataset.theme = root.dataset.themePref === 'system' ? (query.matches ? 'light' : 'dark') : root.dataset.themePref; };
+        apply(); query.addEventListener('change', apply);
+      } catch {}
     </script>
   </head>
   <body>
     <main class="auth-split" data-mode={mode}>
-      <section class="auth-pitch" aria-label="About L.E.O">
+      <section class="auth-pitch" aria-label="About L.E.O.">
         <div>
-          <a class="auth-brand" href="/welcome/" aria-label="L.E.O home"><Icon name="spark" size={26} /><span>L.E.O</span></a>
+          <a class="auth-brand" href="/welcome/" aria-label="L.E.O. home"><Icon name="spark" size={26} /><span>L.E.O.</span></a>
           <h2>Your models.<br />One thoughtful answer.</h2>
           <p>Bring your own keys and subscriptions. L.E.O. routes every request to the best model you have, and keeps them with your account.</p>
           <ul class="auth-products">
-            <li><Icon name="message" size={18} /><div><strong>L.E.O Chat</strong><span>Ask, compare and review answers in the browser.</span></div></li>
+            <li><Icon name="message" size={18} /><div><strong>L.E.O. Chat</strong><span>Ask, compare and review answers in the browser.</span></div></li>
             <li><Icon name="code" size={18} /><div><strong>L.E.O.C.O.D.E</strong><span>An agent in your terminal, signed in with this account.</span></div></li>
           </ul>
         </div>
@@ -39,7 +46,7 @@ const title = mode === 'signin' ? 'Sign in' : 'Create account';
 
       <section class="auth-panel">
         <div class="auth-form-wrap">
-          <div class="auth-brand auth-brand-compact"><Icon name="spark" size={24} /><span>L.E.O</span></div>
+          <div class="auth-brand auth-brand-compact"><Icon name="spark" size={24} /><span>L.E.O.</span></div>
           <div class="auth-tabs" role="tablist" aria-label="Sign in or create an account">
             <button type="button" role="tab" id="tab-signin" aria-selected={mode === 'signin' ? 'true' : 'false'} aria-controls="auth-body" data-tab="signin">Sign in</button>
             <button type="button" role="tab" id="tab-register" aria-selected={mode === 'register' ? 'true' : 'false'} aria-controls="auth-body" data-tab="register">Create account</button>
