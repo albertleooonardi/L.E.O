@@ -12,6 +12,9 @@ dependencies = [
   "keyring>=25,<26",
 ]
 
+[project.optional-dependencies]
+voice = ["sounddevice>=0.4", "nemo_toolkit[asr]>=2.0"]
+
 [project.scripts]
 leocode = "leo_cli.app:main"
 leo = "leo_cli.app:main"
