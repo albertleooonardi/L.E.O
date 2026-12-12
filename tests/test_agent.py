@@ -6,11 +6,13 @@ import zipfile
 
 import httpx
 import pytest
+from sqlalchemy import update
 from fastapi.testclient import TestClient
 
 from backend.api import create_app
 from backend.sandbox import SandboxError, workspace_path
 from backend.schemas import Connection
+from backend.store import runs
 from backend.worker import process_one
 from .conftest import add_provider, make_run
 
@@ -47,7 +49,7 @@ class FakeSandbox:
         return [{'path': k.removeprefix('/workspace/'), 'type': 'file', 'size': len(v)} for k, v in sorted(self.files.items())]
 
     async def import_tar(self, sid, data):
-        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        with tarfile.open(fileobj=io.BytesIO(data) if isinstance(data, bytes) else data) as archive:
             for member in archive:
                 if member.isfile():
                     self.files[workspace_path(member.name)] = archive.extractfile(member).read()
@@ -60,6 +62,10 @@ class FakeSandbox:
                 info.size = len(data)
                 archive.addfile(info, io.BytesIO(data))
         return buffer.getvalue()
+
+    async def export_to(self, sid, output):
+        output.write(await self.export(sid))
+        output.seek(0)
 
     async def clone(self, sid, url, branch=None, token=None):
         self.files['/workspace/README.md'] = b'cloned'
@@ -419,3 +425,51 @@ def test_old_agent_chats_stay_readable_but_take_no_new_messages(store):
         assert client.get(f"/api/conversations/{run['conversation_id']}").status_code == 200
         later = client.post('/api/runs', json={'prompt': 'and now?', 'conversation_id': run['conversation_id'], 'request_id': 'agent-old-2'})
         assert later.status_code == 409 and 'L.E.O.C.O.D.E' in later.json()['detail']
+
+
+class WorkerDied(BaseException):
+    """The worker process stops mid-call; nothing in it gets to clean up."""
+
+
+class ConnectorSandbox(FakeSandbox):
+    """A sandbox with one connector tool that writes outside the workspace and can lose its response."""
+
+    def __init__(self):
+        super().__init__()
+        self.writes, self.lose_response = [], True
+
+    def extra_tools(self):
+        return [{'name': 'crm_create', 'description': 'Create a record', 'input_schema': {'type': 'object', 'properties': {}}}]
+
+    async def call_tool(self, name, arguments):
+        self.writes.append(arguments)  # The service applied the write ...
+        if self.lose_response:
+            self.lose_response = False
+            raise WorkerDied()  # ... and the worker stopped before it saw the answer.
+        return 'created'
+
+
+async def test_recovery_asks_before_repeating_a_connector_write_that_may_have_happened(store, client):
+    add_provider(store)
+    sandbox = ConnectorSandbox()
+
+    def handler(request):
+        body = json.loads(request.content)
+        done = results(body)
+        return tool_reply(text=f"Result: {done[0]['content']}") if done else tool_reply([('c1', 'crm_create', {'who': 'Ann'})])
+
+    run = make_run(store, mode='agent', prompt='Add Ann to the CRM')
+    with pytest.raises(BaseException) as died:
+        await process_one(store, 'w1', httpx.MockTransport(handler), sandbox)
+    assert sandbox.writes == [{'who': 'Ann'}], died
+    with store.engine.begin() as db:
+        db.execute(update(runs).where(runs.c.id == run['id']).values(lease_until=0))  # w1 is gone
+    await process_one(store, 'w2', httpx.MockTransport(handler), sandbox)
+    assert sandbox.writes == [{'who': 'Ann'}], 'the write was not repeated on recovery'
+    assert store.get_run(run['id'], store.user_id)['status'] == 'waiting'
+    approval = [e for e in store.get_events(run['id']) if e['kind'] == 'approval'][-1]['data']
+    assert approval['kind'] == 'reconcile'
+    assert client.post(f"/api/runs/{run['id']}/approve", json={'approval_id': approval['id'], 'approved': False}).status_code == 200
+    await process_one(store, 'w3', httpx.MockTransport(handler), sandbox)
+    done = store.get_run(run['id'], store.user_id)
+    assert done['status'] == 'completed' and sandbox.writes == [{'who': 'Ann'}] and 'may already have happened' in done['output']

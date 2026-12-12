@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+import time
 
 from . import tools as web
 from .context import token_bound
@@ -255,7 +256,37 @@ class AgentRun:
             # An approval or a stop in one sub-agent pauses them all; their transcripts resume later.
             raise failure.exceptions[0]
 
+    def begin_effect(self, call, label):
+        """Write down that a tool with an outside effect is about to run, before it does. None to go ahead, or the message
+        to give the model instead. A record left from an earlier attempt means the effect may already have happened (a
+        worker stopped, or the connection dropped, before the result was saved), so the owner decides whether to run it again."""
+        executions = self.state.setdefault("executions", {})
+        earlier = executions.get(call["id"])
+        if earlier:
+            attempt = earlier.get("attempt", 1)
+            if not self.approval(f"reconcile:{call['id']}:{attempt}", "reconcile",
+                                 f"{label} may already have run: the agent stopped before saving its result. Run it again? Check the target first if a repeat would cause harm.",
+                                 {"tool": call["name"], "arguments": clip(json.dumps(call["arguments"], ensure_ascii=False), 1000)}):
+                executions.pop(call["id"], None)
+                self.o.save()
+                return "Error: this call may already have happened before an interruption, and the owner chose not to repeat it. Do not repeat it; check the result another way or continue."
+            earlier["attempt"] = attempt + 1
+        else:
+            executions[call["id"]] = {"tool": call["name"], "key": hashlib.sha256(f"{self.o.id}:{call['id']}".encode()).hexdigest(),
+                                      "started_at": time.time(), "attempt": 1}
+        self.o.save()
+        return None
+
+    def has_outside_effect(self, name):
+        if name == "git_push":
+            return True
+        if name in SCHEMAS or name == "delegate":
+            return False
+        read_only = getattr(self.sandbox, "extra_read_tools", None)
+        return name not in {spec["name"] for spec in (read_only() if read_only else [])}
+
     def record(self, name, t, call, output):
+        self.state.get("executions", {}).pop(call["id"], None)
         t.append({"role": "tool", "tool_call_id": call["id"], "name": call["name"], "content": clip(output)})
         self.o.save()
         self.store.event(self.o.id, "agent_tool", {"agent": name, "id": call["id"], "name": call["name"], "summary": summary(call),
@@ -278,6 +309,9 @@ class AgentRun:
         question = self.policy.check(name, call) if self.policy else None
         if question and not self.approval(f"{question['kind']}:{name}:{call['id']}", question["kind"], question["message"], question["detail"]):
             return "Error: the user declined this. Do not try it another way; continue without it, or explain what you need."
+        if call["name"] != "git_push" and self.has_outside_effect(call["name"]):  # git_push records after its own approval.
+            if refused := self.begin_effect(call, f"The tool {call['name']}"):
+                return refused
         try:
             return await handler(name, call, **args)
         except (SandboxError, web.ToolError, ValueError, UnicodeDecodeError) as exc:
@@ -446,6 +480,8 @@ When finished, reply without calling a tool, with a short report: what you did, 
         if not self.approval(f"push:{call['id']}", "git_push", f"Push the workspace to branch {branch} of {url}?",
                              {"repo": url, "branch": branch, "message": message[:500]}):
             return "The owner declined this push. Do not push again unless the user asks."
+        if refused := self.begin_effect(call, f"The push to {branch}"):
+            return refused
         result = await self.sandbox.push(self.ws, url, branch, self.workspace.get("token") or None, message[:2000])
         status = f"Pushed commit {result['commit']} to {branch}." if result["ok"] else f"Error: the push to {branch} failed."
         return f"{status}\n{clip(result['output'], 3000)}"
