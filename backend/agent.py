@@ -280,8 +280,8 @@ class AgentRun:
     def has_outside_effect(self, name):
         if name == "git_push":
             return True
-        if name in SCHEMAS or name == "delegate":
-            return False
+        if name in SCHEMAS or getattr(self, f"tool_{name}", None):
+            return False  # The agent's own tools; what remains goes to the workspace's connectors (MCP servers).
         read_only = getattr(self.sandbox, "extra_read_tools", None)
         return name not in {spec["name"] for spec in (read_only() if read_only else [])}
 
