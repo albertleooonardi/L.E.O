@@ -14,7 +14,7 @@ from itertools import groupby
 
 from cryptography.fernet import Fernet
 from sqlalchemy import (JSON, Boolean, Column, Float, Integer, MetaData, String, Table, Text, UniqueConstraint,
-                        and_, create_engine, delete, event, func, insert, inspect, or_, select, text, update)
+                        and_, create_engine, delete, event, func, insert, inspect, or_, select, text, tuple_, update)
 
 from .allowances import STATES, display_row, observation, state
 from .providers import allowance_scope, gemini_day
@@ -118,6 +118,9 @@ quota_days = Table("quota_days", metadata,
     Column("user_id", String(36), primary_key=True), Column("day", String(10), primary_key=True),
     Column("model", String(160), primary_key=True), Column("connection", String(120), primary_key=True),
     Column("calls", Integer, nullable=False))
+
+
+CLI_RECEIPT_DAYS = 90  # How long a device may retry an upload of one call.
 
 
 def utc_day(at):
@@ -325,6 +328,7 @@ class Store:
             "CREATE INDEX IF NOT EXISTS ix_events_retention ON events (created_at)",
             "CREATE INDEX IF NOT EXISTS ix_calls_retention ON calls (created_at)",
             "CREATE INDEX IF NOT EXISTS ix_cli_usage_retention ON cli_usage (at)",
+            "CREATE INDEX IF NOT EXISTS ix_cli_receipts_retention ON cli_usage_receipts (at)",
         ):
             db.execute(text(statement))
 
@@ -353,6 +357,11 @@ class Store:
                     db.execute(delete(events).where(events.c.run_id.in_(ids)))
                     db.execute(delete(calls).where(calls.c.run_id.in_(ids)))
                     db.execute(delete(runs).where(runs.c.id.in_(ids)))
+            # A receipt only has to outlive the time a device may still retry its upload; entries older than that are
+            # refused on arrival (add_cli_usage), so a late replay cannot count again once its receipt is gone.
+            keys = (cli_usage_receipts.c.user_id, cli_usage_receipts.c.device_id, cli_usage_receipts.c.entry_id)
+            old_receipts = select(*keys).where(cli_usage_receipts.c.at < self.receipt_cutoff(now)).limit(batch_size)
+            db.execute(delete(cli_usage_receipts).where(tuple_(*keys).in_(old_receipts)))
             db.execute(delete(cli_logins).where(cli_logins.c.expires_at < now))
 
     # -- preferences ------------------------------------------------------
@@ -631,9 +640,17 @@ class Store:
                 tally(total, row)
         return {"models": sorted(models.values(), key=lambda m: -m["calls"]), "daily": list(daily.values()), "totals": totals}
 
+    def receipt_cutoff(self, now=None):
+        """Entries with an ID older than this are not accepted, and their receipts are pruned."""
+        days = min(CLI_RECEIPT_DAYS, self.config.usage_retention_days or CLI_RECEIPT_DAYS)
+        return (time.time() if now is None else now) - days * 86400
+
     def add_cli_usage(self, user_id: str, device_id: str, entries: list[dict]) -> None:
+        cutoff = self.receipt_cutoff()
         with self.writing.begin() as db:
             for entry in entries:
+                if entry.get("entry_id") and entry["at"] < cutoff:
+                    continue  # Past the retry horizon: its receipt may be gone, so it could not be told from a replay.
                 fields = {k: v for k, v in entry.items() if k not in ("entry_id", "failed")}
                 if entry.get("entry_id"):
                     receipt = upsert(db, cli_usage_receipts, dict(user_id=user_id, device_id=device_id,

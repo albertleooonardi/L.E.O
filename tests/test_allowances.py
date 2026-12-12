@@ -305,3 +305,30 @@ def test_gemini_quota_day_count_survives_deleting_the_conversation(store, monkey
     # Midnight in Los Angeles starts a new window.
     monkeypatch.setattr(store_module.time, "time", lambda: datetime(2026, 12, 13, 0, 5, tzinfo=pacific).timestamp())
     assert left() == 20
+
+
+def test_upload_receipts_expire_and_old_replays_are_refused(store, monkeypatch):
+    from sqlalchemy import func, select
+    from backend.store import CLI_RECEIPT_DAYS, cli_usage_receipts
+
+    now = time.time()
+
+    def entry(entry_id, at):
+        return dict(entry_id=entry_id, session="s", model="m", connection="Test", calls=1, input_tokens=0, output_tokens=0,
+                    cost=0, estimated=False, at=at)
+
+    def receipts():
+        with store.engine.connect() as db:
+            return db.scalar(select(func.count()).select_from(cli_usage_receipts))
+
+    recent, old = entry("recent", now - 86400), entry("old", now - (CLI_RECEIPT_DAYS - 1) * 86400)
+    store.add_cli_usage(store.user_id, "device", [recent, old])
+    assert receipts() == 2
+    # Time passes beyond the horizon for the old call only; its receipt is pruned and a replay is refused, not counted again.
+    later = now + 2 * 86400
+    store.prune_history(now=later)
+    assert receipts() == 1
+    monkeypatch.setattr(time, "time", lambda: later)
+    store.add_cli_usage(store.user_id, "device", [old, recent])
+    assert receipts() == 1
+    assert store.cli_usage_report(store.user_id)["totals"]["calls"] == 2
