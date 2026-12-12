@@ -191,6 +191,12 @@ class Conflict(ValueError):
     pass
 
 
+# A worker renews its lease every half second or so. SQLite waits for a write lock for less than the lease, so a worker
+# that is stuck on the lock learns it before its run can be taken over.
+LEASE_SECONDS = 30
+SQLITE_BUSY_SECONDS = 10
+
+
 class LostLease(Exception):
     pass
 
@@ -199,7 +205,7 @@ class Store:
     def __init__(self, config: Config, encryption_key: str | None = None, *, legacy_local_quotas=False):
         self.config = config
         self.legacy_local_quotas = legacy_local_quotas
-        args = {"check_same_thread": False, "timeout": 30} if config.database_url.startswith("sqlite") else {}
+        args = {"check_same_thread": False, "timeout": SQLITE_BUSY_SECONDS} if config.database_url.startswith("sqlite") else {}
         self.engine = create_engine(config.database_url, connect_args=args, pool_pre_ping=True)
         # Every write goes through `self.writing`. On SQLite its transactions start with BEGIN IMMEDIATE, which takes the
         # write lock up front and waits for it (busy_timeout). A deferred BEGIN that reads first and writes later has to
@@ -211,7 +217,7 @@ class Store:
             def configure_sqlite(conn, _):
                 conn.isolation_level = None  # The driver must not issue its own BEGIN; the "begin" listener does.
                 conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA busy_timeout=30000")
+                conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_SECONDS * 1000}")
 
             @event.listens_for(self.engine, "begin")
             def begin_sqlite(conn):
@@ -1122,7 +1128,7 @@ class Store:
             candidate = db.execute(select(runs.c.id, runs.c.status).where(ready).order_by(runs.c.created_at).limit(1)).first()
             if not candidate:
                 return None
-            row = db.execute(update(runs).where(runs.c.id == candidate.id, ready).values(status="running", lease_owner=owner, lease_until=now + 30, updated_at=now).returning(runs.c.id)).scalar()
+            row = db.execute(update(runs).where(runs.c.id == candidate.id, ready).values(status="running", lease_owner=owner, lease_until=now + LEASE_SECONDS, updated_at=now).returning(runs.c.id)).scalar()
             if row and candidate.status == "running":
                 interrupted = self._interrupt_calls(db, row)
                 db.execute(insert(events).values(run_id=row, kind="warning", created_at=now, data={
@@ -1135,7 +1141,7 @@ class Store:
             query = update(runs).where(runs.c.id == run_id, runs.c.lease_owner == owner, runs.c.status == "running")
             if user_id:
                 query = query.where(runs.c.user_id == user_id)
-            result = db.execute(query.values(lease_until=time.time() + 30))
+            result = db.execute(query.values(lease_until=time.time() + LEASE_SECONDS))
             return bool(result.rowcount)
 
     def checkpoint(self, run_id, owner, user_id: str | None = None, **values):
