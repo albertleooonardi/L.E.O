@@ -48,7 +48,7 @@ test('account usage shows an accessible allowance meter, origins, and history', 
   await mockApi(page, () => 'low');
   await page.goto('/usage/');
   const section = page.getByRole('region', { name: 'Allowances' });
-  const meter = section.getByRole('meter', { name: 'requests left' });
+  const meter = section.getByRole('meter', { name: 'requests used' });
   await expect(meter).toHaveAttribute('aria-valuetext', '9 of 50 requests left today');
   await expect(page.getByRole('cell', { name: 'Both' })).toBeVisible();
   await expect(page.locator('#usage-chart canvas')).toBeVisible();
