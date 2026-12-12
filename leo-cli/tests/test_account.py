@@ -79,6 +79,53 @@ async def test_login_syncs_models_keys_and_preferences(account, server):
     assert 'sk-or-1' not in database and 'sk-9r' not in database, 'keys are encrypted at rest; the router key never comes down'
 
 
+async def test_open_session_picks_up_server_changes_before_queuing_a_task(account, server, tmp_path, monkeypatch):
+    from leo_cli.sessions import Sessions
+
+    await account.login('http://testserver', show=approver(server), sleep=no_wait)
+    sessions = Sessions(account, tmp_path)
+    session = await sessions.open()
+    await sessions.mcp.start()
+    monkeypatch.setattr(sessions, 'start', lambda session: None)
+
+    server['store'].save_connection(Connection(name='New model', base_url='https://models.example/v1', model='new',
+                                               free=True).model_dump(), user_id=server['user']['id'])
+    connector = server['store'].create_connector(server['user']['id'], {
+        'name': 'Example', 'url': 'https://mcp.example/mcp', 'enabled': True, 'auth': 'none', 'status': 'connected',
+        'tools': [{'name': 'list_items', 'description': 'List items', 'input_schema': {'type': 'object'}}],
+    })
+    account.save(synced_at=0)
+    run = await sessions.send(session, 'Use the latest settings')
+    saved_run = sessions.store.get_run(run['id'], sessions.uid, True)
+    assert 'new' in {provider['model'] for provider in saved_run['state']['providers']}
+    await sessions.mcp.start()
+    assert sessions.mcp.describe('example__list_items') is not None
+
+    server['store'].delete_connector(connector['id'], server['user']['id'])
+    await account.sync()
+    await sessions.mcp.start()
+    assert sessions.mcp.describe('example__list_items') is None
+    await sessions.close()
+
+
+async def test_auto_sync_keeps_cached_models_and_backs_off_on_server_error(account, server):
+    await account.login('http://testserver', show=approver(server), sleep=no_wait)
+    account.save(synced_at=1)
+    requests = []
+
+    def unavailable(request):
+        requests.append(request.url.path)
+        return httpx.Response(503, text='Service unavailable')
+
+    account.transport = httpx.MockTransport(unavailable)
+    with pytest.raises(AccountError, match='HTTP 503'):
+        await account.sync_if_due()
+    assert await account.sync_if_due() is None
+    assert requests == ['/api/cli/sync']
+    assert account.config()['synced_at'] == 1
+    assert len(account.store().list_connections(account.user_id)) == 3
+
+
 async def test_chat_connectors_come_down_and_run_through_the_server(tmp_path, monkeypatch, server):
     """Chat's connectors: their tools come down for the CLI's agent and /mcp; each call is made by the server, which keeps
     the sign-in. Tokens never reach the laptop, and a tool Chat denies cannot be called."""
@@ -280,7 +327,7 @@ async def test_usage_is_reported_once_with_totals_only(account, server):
             db.execute(calls.insert().values(id=str(uuid.uuid4()), run_id=run['id'], stage='generating', provider='OpenRouter · free', model='m-free',
                                              status='completed', input_tokens=tokens, output_tokens=10, reserved_tokens=0, reserved_cost=0,
                                              cost=0.001, estimated=False, created_at=time.time(), elapsed_ms=5))
-    assert await account.report_usage() == 1
+    assert await account.report_usage() == 2
     assert await account.report_usage() == 0, 'nothing is sent twice'
     report = server['browser'].get('/api/usage').json()['cli']
     assert report['totals'] == {'calls': 2, 'input_tokens': 400, 'output_tokens': 20, 'cost': 0.002}
@@ -291,3 +338,103 @@ async def test_logout_revokes_the_device_and_removes_local_keys(account, server)
     await account.logout()
     assert account.store().list_connections(account.user_id) == [] and account.secrets.get('device-token') is None
     assert server['browser'].get('/api/cli/devices').json() == []
+
+
+async def test_new_device_accepts_old_sync_and_falls_back_for_usage(account, server):
+    await account.login('http://testserver', show=approver(server), sleep=no_wait)
+    live = server['transport']
+    uploads = []
+
+    async def old_server(request):
+        response = await live.handle_async_request(request)
+        if request.url.path == '/api/cli/sync':
+            await response.aread()
+            data = response.json()
+            data.pop('allowances', None)
+            data['codex_quota'] = [{'window': 'Session', 'percent_left': 68, 'reset_at': None}]
+            return httpx.Response(response.status_code, json=data)
+        if request.url.path == '/api/allowances':
+            return httpx.Response(404)
+        if request.url.path == '/api/usage':
+            return httpx.Response(401)
+        if request.url.path == '/api/cli/usage':
+            uploads.append(json.loads(request.content))
+        return response
+
+    from leo_cli.ui import models_table
+    account.transport = httpx.MockTransport(old_server)
+    await account.sync()
+    assert account.config()['allowances'] is None
+    assert await account.read_allowances() is None and await account.account_usage('today') is None
+    assert models_table(account.store(), account.user_id, synced=account.config()).synced['codex_quota'][0]['percent_left'] == 68
+    store = account.store()
+    run = store.create_run(RunInput(prompt='hello', mode='quick', request_id=str(uuid.uuid4())), account.user_id)
+    store.add_call(dict(id=str(uuid.uuid4()), run_id=run['id'], stage='generating', provider='Test', model='one',
+                        status='completed', input_tokens=3, output_tokens=2, reserved_tokens=0, reserved_cost=0,
+                        cost=0, estimated=False, created_at=time.time(), elapsed_ms=1))
+    assert await account.report_usage() == 1
+    [upload] = uploads
+    assert list(upload) == ['entries'] and 'entry_id' not in upload['entries'][0]
+
+
+def add_call(account, status='completed', at=None, run=None):
+    store = account.store()
+    run = run or store.create_run(RunInput(prompt='hello', mode='quick', request_id=str(uuid.uuid4())), account.user_id)
+    call_id = str(uuid.uuid4())
+    store.add_call(dict(id=call_id, run_id=run['id'], stage='generating', provider='Test', model='one', status=status, input_tokens=3,
+                        output_tokens=2, reserved_tokens=0, reserved_cost=0, cost=0, estimated=False, created_at=at or time.time(), elapsed_ms=1))
+    return call_id, run
+
+
+async def test_queued_usage_is_never_uploaded_to_the_next_account(account, server, tmp_path):
+    # Ann signs in, makes calls while the server is unreachable, and signs out.
+    await account.login('http://testserver', show=approver(server), sleep=no_wait)
+    live = server['transport']
+    uploads = []
+
+    def offline(request):
+        raise httpx.ConnectError('down')
+    account.transport = httpx.MockTransport(offline)
+    ann_call, run = add_call(account)
+    assert await account.report_usage() == 0
+    await account.logout()  # Still offline: the queue stays.
+    account.transport = live
+    unbound, _ = add_call(account, run=run)  # Made signed out: it belongs to nobody.
+    bob = server['store'].create_user('bob', Auth.hash_password('bob-password'))
+    server['store'].save_connection(Connection(name='B', base_url='https://openrouter.example/v1', model='m-b', free=True, api_key='k').model_dump(), user_id=bob['id'])
+    # Bob signs in on the same device.
+    browser = TestClient(server['app'])
+    browser.cookies.set('leo_session', Auth(server['store'], server['store'].config).create_session(bob['id']))
+
+    async def spy(request):
+        if request.url.path == '/api/cli/usage':
+            uploads.append(json.loads(request.content))
+        return await live.handle_async_request(request)
+    account.transport = httpx.MockTransport(spy)
+    await account.login('http://testserver', show=lambda code, url: browser.post(f'/api/cli/device/{code}', json={'approve': True}), sleep=no_wait)
+    bob_call, _ = add_call(account, run=run)
+    assert await account.report_usage() == 1
+    sent = [e['entry_id'] for u in uploads for e in u['entries']]
+    assert sent == [bob_call] and ann_call not in sent and unbound not in sent
+    assert server['browser'].get('/api/usage').json()['cli']['totals']['calls'] == 0, "Ann's account received nothing from Bob's session"
+    # Ann signs back in later and her queued call finally reaches her.
+    await account.logout()
+    await account.login('http://testserver', show=approver(server), sleep=no_wait)
+    assert await account.report_usage() == 1
+    assert [e['entry_id'] for e in uploads[-1]['entries']] == [ann_call]
+    browser.close()
+
+
+async def test_a_call_left_running_does_not_hold_back_later_usage(account, server):
+    await account.login('http://testserver', show=approver(server), sleep=no_wait)
+    stuck, _ = add_call(account, status='started', at=time.time())
+    done, _ = add_call(account, at=time.time() + 1)
+    assert await account.report_usage() == 1
+    assert await account.report_usage() == 0, 'acknowledged calls are not sent again'
+    settled = server['browser'].get('/api/usage').json()['cli']['totals']['calls']
+    assert settled == 1
+    with account.store().engine.begin() as db:
+        db.execute(calls.update().where(calls.c.id == stuck).values(status='interrupted'))
+    assert await account.report_usage() == 1
+    assert await account.report_usage() == 0
+    assert server['browser'].get('/api/usage').json()['cli']['totals']['calls'] == 2

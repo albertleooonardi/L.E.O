@@ -1,4 +1,6 @@
+from typing import Literal
 import asyncio
+import tempfile
 import hashlib
 import html
 import json
@@ -20,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .auth import SYSTEM_USER, Auth, CurrentUser
+from .auth import ACCOUNT_MAX_FAILURES, SYSTEM_USER, Auth, CurrentUser, token_digest
 from .catalog import PRESETS
 from .config import Config
 from . import connector_sessions, mcp_auth
@@ -30,10 +32,13 @@ from .mcp_client import MCPClient, MCPError, NeedsAuth, check_url, quiet_http_lo
 from .oauth import OAuth, OAuthError, email_allowed, pkce_pair
 from .ninerouter import ACCOUNTS, KEY_PROVIDERS, MODEL_PROVIDERS, RISK_NOTICE, NineRouter, RouterError, RouterUnavailable, SignIns, serve_callback
 from .model_connections import ModelConnections
+from .public_http import PublicTransport
+from .model_urls import LEGACY_ROUTER, BlockedURL, check_model_url, model_needs_public_transport
 from .local_router import LocalRouters
-from .providers import ProviderError, list_models
+from .providers import ProviderError, allowance_scope, list_models, read_limits
+from .allowance_balances import BalanceReader
 from .router import choose_mode, classify, rank
-from .sandbox import MAX_IMPORT_BYTES, Sandbox, SandboxError, tar_to_zip, workspace_path, zip_to_tar
+from .sandbox import MAX_IMPORT_BYTES, Sandbox, SandboxError, archive_chunks, collect_archive, tar_to_zip, workspace_path, zip_to_tar
 from .schemas import (AccountSignIn, AdoptModels, ApprovalInput, CliAnswer, CliDeviceStart, CliTokenInput, CliUsageInput, Connection, ConnectorInput, ConnectorUpdate, Me, ModelProviderKey, ModelSelection, PasswordChange, Preferences, RouteInput, RunInput,
                       Skill, SteerInput, UserLogin, UserRegister, User, WorkspaceInput)
 from .store import Conflict, Store, TERMINAL
@@ -49,6 +54,7 @@ PUBLIC_API_PATHS = {
     "/api/auth/register",
     "/api/auth/login",
     "/api/auth/providers",
+    "/api/auth/status",
     "/api/session",
     # Arrives from the connector's sign-in page, so the SameSite=Strict session cookie is not sent; the encrypted
     # leo_mcp_oauth cookie says whose sign-in it is.
@@ -71,7 +77,6 @@ MAX_RELAY_BYTES = 32 * 1024 * 1024
 # A stopped 9Router is started again by the relay; this long it may take to answer once started.
 ROUTER_BOOT_SECONDS = 60
 ROUTER_UNREACHABLE = "Your 9Router is not reachable from the L.E.O. server"
-LEGACY_ROUTER = "http://9router:20128"  # The shared 9router service of earlier versions (one per server, not per user).
 # OAuth start and callback check the session themselves when linking.
 PUBLIC_API_PREFIXES = ("/api/auth/oauth/",)
 
@@ -220,6 +225,17 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
                     return JSONResponse({"detail": "This device was signed out; run leocode login"}, status_code=401)
                 request.state.device = device
                 request.state.user = CurrentUser(id=owner["id"], username=owner["username"], is_admin=owner["id"] == store.admin_user_id())
+            elif (request.method == "GET" and request.url.path in ("/api/usage", "/api/allowances")
+                  and request.headers.get("authorization", "").startswith("Bearer ")):
+                bearer = request.headers["authorization"].removeprefix("Bearer ")
+                device = await run_in_threadpool(store.cli_device, bearer)
+                owner = device and await run_in_threadpool(store.get_user, device["user_id"])
+                user = CurrentUser(id=owner["id"], username=owner["username"]) if owner else await run_in_threadpool(resolve_user, request)
+                if not user:
+                    return JSONResponse({"detail": "Sign in"}, status_code=401)
+                request.state.user = user
+                if owner:
+                    request.state.device = device
             elif request.method != "OPTIONS" and not public:
                 user = await run_in_threadpool(resolve_user, request)
                 if not user:
@@ -231,15 +247,17 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
             response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+        response.headers["X-Frame-Options"] = "DENY"
+        if request.url.scheme == "https":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
         return response
 
     def resolve_user(request: Request) -> CurrentUser | None:
         session_token = request.cookies.get("leo_session", "")
         bearer = request.headers.get("authorization", "").removeprefix("Bearer ")
-        # Legacy single-token access: the cookie or bearer value is LEO_API_TOKEN itself, treated as admin.
-        for supplied in (session_token, bearer):
-            if supplied and config.api_token and secrets.compare_digest(supplied, config.api_token):
-                return SYSTEM_USER
+        if bearer and config.api_token and secrets.compare_digest(bearer, config.api_token):
+            return SYSTEM_USER
         return auth.current_user(session_token)
 
     def current_user(request: Request) -> CurrentUser:
@@ -284,8 +302,11 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
     def public_user(user):
         return {key: user.get(key) for key in ("id", "username", "created_at", "email", "display_name", "avatar_url")}
 
-    def start_session(response, request, user_id):
-        response.set_cookie("leo_session", auth.create_session(user_id), httponly=True, samesite="strict",
+    def start_session(response, request, user_id, *, expected_password_hash=None):
+        token = auth.create_session(user_id, expected_password_hash=expected_password_hash)
+        if token is None:
+            raise HTTPException(401, "Password changed. Sign in again.")
+        response.set_cookie("leo_session", token, httponly=True, samesite="strict",
                             secure=request.url.scheme == "https", max_age=30 * 24 * 60 * 60)
         return response
 
@@ -310,14 +331,18 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
     @app.post("/api/auth/login", response_model=LoginResponse)
     def login(body: UserLogin, request: Request):
         throttle = f"{request.client.host if request.client else ''}|{body.username.lower()}"
-        if auth.login_blocked(throttle):
+        account = f"account|{body.username.lower()}"
+        if auth.login_blocked(throttle) or auth.login_blocked(account, ACCOUNT_MAX_FAILURES):
             raise HTTPException(429, "Too many failed sign-in attempts; try again in a few minutes")
         user = auth.authenticate_user(body.username, body.password)
         if not user:
             auth.record_failure(throttle)
+            auth.record_failure(account)
             raise HTTPException(401, "Invalid username or password")
         auth.clear_failures(throttle)
-        return start_session(JSONResponse({"user": public_user(user)}), request, user["id"])
+        auth.clear_failures(account)
+        return start_session(JSONResponse({"user": public_user(user)}), request, user["id"],
+                             expected_password_hash=user["password_hash"])
 
     @app.post("/api/auth/logout")
     def logout(request: Request, user: CurrentUser = Depends(current_user)):
@@ -335,6 +360,12 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
             raise HTTPException(401, "User not found")
         return db_user
 
+    @app.get("/api/auth/status")
+    def auth_status(request: Request):
+        """Signed in or not, always 200: the landing page checks this, so a signed-out visit logs no 401."""
+        user = resolve_user(request)
+        return {"signed_in": bool(user), "username": user.username if user else None}
+
     @app.get("/api/auth/me", response_model=Me)
     def me(user: CurrentUser = Depends(current_user)):
         db_user = account(user)
@@ -342,14 +373,16 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
                 "has_password": bool(db_user["password_hash"])}
 
     @app.put("/api/auth/password")
-    def change_password(body: PasswordChange, user: CurrentUser = Depends(current_user)):
+    def change_password(body: PasswordChange, request: Request, user: CurrentUser = Depends(current_user)):
         db_user = account(user)
         if db_user["password_hash"]:
             if not body.current_password:
                 raise HTTPException(400, "Enter your current password")
             if not Auth.verify_password(body.current_password, db_user["password_hash"]):
                 raise HTTPException(403, "Your current password is not correct")
-        store.update_user(user.id, password_hash=Auth.hash_password(body.new_password))
+        if not store.change_password(user.id, db_user["password_hash"], Auth.hash_password(body.new_password),
+                                     token_digest(request.cookies.get("leo_session", "")), body.sign_out_devices):
+            raise HTTPException(409, "Password changed concurrently. Sign in again and retry.")
         return {"ok": True}
 
     @app.delete("/api/auth/identities/{provider}")
@@ -499,11 +532,12 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         if not config.api_token or not secrets.compare_digest(body.token, config.api_token):
             raise HTTPException(401, "Invalid access token")
         response = JSONResponse({"ok": True})
-        response.set_cookie("leo_session", config.api_token, httponly=True, samesite="strict", secure=request.url.scheme == "https", max_age=86400)
+        response.set_cookie("leo_session", auth.create_session(SYSTEM_USER.id, ttl=86400), httponly=True, samesite="strict", secure=request.url.scheme == "https", max_age=86400)
         return response
 
     @app.delete("/api/session")
-    def legacy_logout():
+    def legacy_logout(request: Request):
+        auth.delete_session(request.cookies.get("leo_session", ""))
         response = JSONResponse({"ok": True})
         response.delete_cookie("leo_session")
         return response
@@ -654,15 +688,28 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
     def read_connections(user: CurrentUser = Depends(current_user)):
         return store.with_usage(store.list_connections(user.owner_id))
 
+    async def allowed_model_url(base_url, uid):
+        """400 unless the server may send requests to this model address (production review 3.4)."""
+        router = await run_in_threadpool(store.get_router, uid)
+        try:
+            trusted = (router and router["url"], LEGACY_ROUTER)
+            await check_model_url(base_url, config.allow_private_models, trusted)
+            if model_needs_public_transport(base_url, config.allow_private_models, trusted):
+                return PublicTransport
+        except BlockedURL as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.post("/api/connections", status_code=201)
-    def create_connection(body: Connection, user: CurrentUser = Depends(current_user)):
+    async def create_connection(body: Connection, user: CurrentUser = Depends(current_user)):
         uid = user.owner_id
-        return store.save_connection(body.model_dump(), user_id=uid)
+        await allowed_model_url(body.base_url, uid)
+        return await run_in_threadpool(store.save_connection, body.model_dump(), user_id=uid)
 
     @app.put("/api/connections/{connection_id}")
-    def edit_connection(connection_id: str, body: Connection, user: CurrentUser = Depends(current_user)):
+    async def edit_connection(connection_id: str, body: Connection, user: CurrentUser = Depends(current_user)):
         uid = user.owner_id
-        return store.save_connection(body.model_dump(), connection_id, user_id=uid)
+        await allowed_model_url(body.base_url, uid)
+        return await run_in_threadpool(store.save_connection, body.model_dump(), connection_id, user_id=uid)
 
     @app.delete("/api/connections/{connection_id}")
     def delete_connection(connection_id: str, user: CurrentUser = Depends(current_user)):
@@ -676,8 +723,10 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         provider = store.get_connection(connection_id, uid, True)
         if not provider:
             raise HTTPException(404, "Connection not found")
+        transport = await allowed_model_url(provider["base_url"], uid)
         try:
-            models = await list_models(provider, store.decrypt(provider))
+            kwargs = {"transport": transport()} if transport else {}
+            models = await list_models(provider, store.decrypt(provider), **kwargs)
             return {"ok": True, "models": models, "model_found": provider["model"] in models,
                     "message": "Model catalog reached. Inference access is checked when you send a message."}
         except ProviderError as exc:
@@ -733,8 +782,10 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         source = store.get_connection(connection_id, uid, True)
         if not source:
             raise HTTPException(404, "Connection not found")
+        transport = await allowed_model_url(source["base_url"], uid)
         try:
-            found = await discover(source, store.decrypt(source))
+            kwargs = {"transport": transport()} if transport else {}
+            found = await discover(source, store.decrypt(source), **kwargs)
         except ProviderError as exc:
             raise HTTPException(400, str(exc)) from exc
         added = {c["model"] for c in store.list_connections(uid) if c["base_url"] == source["base_url"]}
@@ -749,9 +800,11 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         source = store.get_connection(connection_id, uid, True)
         if not source:
             raise HTTPException(404, "Connection not found")
+        transport = await allowed_model_url(source["base_url"], uid) if body.check else None
         existing = {c["model"] for c in store.list_connections(uid) if c["base_url"] == source["base_url"]}
         wanted = [m for m in body.models if m.model not in existing]
-        problems = await check_access(source, store.decrypt(source), [m.model_dump() for m in wanted]) if body.check else {}
+        kwargs = {"transport_factory": transport} if transport else {}
+        problems = await check_access(source, store.decrypt(source), [m.model_dump() for m in wanted], **kwargs) if body.check else {}
         known_skills = {s["id"] for s in store.list_skills()}
         created, skipped = [], [{"model": m.model, "reason": "already added"} for m in body.models if m.model in existing]
         for m in wanted:
@@ -856,26 +909,67 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
         conversation = store.conversation(workspace_id, user.owner_id)
         if conversation and conversation["active_run"]:
             raise HTTPException(409, "Wait for the agent to finish (or stop it) before uploading")
-        data = await request.body()
-        if len(data) > MAX_IMPORT_BYTES:
-            raise HTTPException(413, "Upload is too large")
-        archive = await run_in_threadpool(zip_to_tar, data)
-        await require_sandbox().import_tar(workspace_id, archive)
+        with tempfile.TemporaryFile() as data, tempfile.TemporaryFile() as archive:
+            if not await collect_archive(request.stream(), data, MAX_IMPORT_BYTES):
+                raise HTTPException(413, "Upload is too large")
+            await run_in_threadpool(zip_to_tar, data, archive)
+            await require_sandbox().import_tar(workspace_id, archive)
         return {"ok": True}
 
     @app.get("/api/workspaces/{workspace_id}/download")
     async def download_workspace(workspace_id: str, user: CurrentUser = Depends(current_user)):
         workspace = own_workspace(workspace_id, user)
-        archive = await run_in_threadpool(tar_to_zip, await require_sandbox().export(workspace_id))
         name = "".join(c if c.isalnum() or c in "-_" else "-" for c in workspace.get("name") or "workspace")[:60].strip("-") or "workspace"
-        return Response(archive, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}.zip"'})
+        output = tempfile.TemporaryFile()
+        try:
+            with tempfile.TemporaryFile() as archive:
+                await require_sandbox().export_to(workspace_id, archive)
+                await run_in_threadpool(tar_to_zip, archive, output)
+        except BaseException:
+            output.close()
+            raise
+
+        async def download():
+            with output:
+                async for chunk in archive_chunks(output):
+                    yield chunk
+
+        return StreamingResponse(download(), media_type="application/zip",
+                                 headers={"Content-Disposition": f'attachment; filename="{name}.zip"'})
+
+    balances = BalanceReader(store)
+
+    @app.get("/api/allowances")
+    async def read_allowances(force: bool = False, user: CurrentUser = Depends(current_user)):
+        await balances.refresh(user.id, force=force)
+        return await run_in_threadpool(store.allowance_report, user.id)
 
     @app.get("/api/usage")
-    def read_usage(conversation_id: str | None = None, user: CurrentUser = Depends(current_user)):
+    def read_usage(request: Request, conversation_id: str | None = None,
+                   range: Literal["today", "7d", "30d", "all"] = "30d", user: CurrentUser = Depends(current_user)):
         uid = user.owner_id
-        report = store.usage_report(conversation_id, user_id=uid)
+        if getattr(request.state, "device", None):
+            if conversation_id:
+                raise HTTPException(403, "Device tokens can read account usage totals")
+            return store.account_usage(user.id, range)
+        now = time.time()
+        days = {"today": 1, "7d": 7, "30d": 30}
+        since = now - now % 86400 - (days[range] - 1) * 86400 if range in days and not conversation_id else None
+        report = store.usage_report(conversation_id, user_id=uid, since=since)
         if uid and not conversation_id:
-            report["cli"] = store.cli_usage_report(uid)  # What L.E.O.C.O.D.E devices reported: totals only, no prompts or code.
+            merged = store.account_usage(uid, range)
+            report["cli"] = store.cli_usage_report(uid, since)
+            report["totals"].update(merged["totals"])
+            report["totals"]["completed"] = merged["totals"]["calls"] - merged["totals"]["failed"]
+            report["totals"]["uncertain"] = merged["totals"]["failed"]
+            report["totals"]["in_progress"] = 0
+            previous = {}
+            for model in report["models"]:
+                previous.setdefault(model["model"], model)
+            report["models"] = [{**previous.get(m["model"], {"roles": {}, "role_tokens": {}, "elapsed_ms": 0}),
+                                 **m, "completed": m["calls"] - m["failed"], "uncertain": m["failed"], "in_progress": 0}
+                                for m in merged["models"]]
+            report["daily"] = merged["daily"]
         return report
 
     # ---------------- L.E.O.C.O.D.E: device login, sync, usage ----------------
@@ -956,16 +1050,11 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
             shown = public_connector(c)
             listed.append({key: shown[key] for key in ("id", "name", "url", "enabled", "auth", "status", "error", "signed_in", "tools",
                                                        "permissions")})
-        codex_quota = []
-        if router and any(c["model"].startswith("cx/") for c in relayed):
-            try:
-                async with asyncio.timeout(5):
-                    codex_quota = await NineRouter(router["url"], router["password"]).codex_quota()
-            except (RouterError, TimeoutError):
-                pass  # An unavailable quota must not prevent a device from syncing its models.
-        return {"device": {"id": device["id"], "name": device["name"]}, "user": {"username": user.username},
+        codex_quota = await balances.refresh(user.id)
+        return {"device": {"id": device["id"], "name": device["name"]}, "user": {"id": user.id, "username": user.username},
                 "connections": models, "relayed": relayed, "chat_only": [], "preferences": store.preferences(), "skills": store.list_skills(),
-                "connectors": listed, "codex_quota": codex_quota}
+                "connectors": listed, "codex_quota": codex_quota,
+                "allowances": store.allowance_report(user.id)}
 
     @app.api_route(CLI_RELAY_PREFIX + "{connection_id}/{path:path}", methods=["GET", "POST"])
     async def cli_relay(connection_id: str, path: str, request: Request):
@@ -1012,6 +1101,18 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
             await client.aclose()
             raise HTTPException(502, ROUTER_UNREACHABLE) from exc
 
+        try:
+            if request.method == "POST" and not upstream.is_success:
+                await upstream.aread()  # Error bodies are small; a router quotes the provider's 429 in a 503.
+            if request.method == "POST":
+                store.save_allowances(uid, allowance_scope(c), read_limits(upstream, c), request.state.device["id"])
+                if upstream.status_code == 429:
+                    await balances.refresh_after_limit(uid, c)
+        except BaseException:
+            await upstream.aclose()
+            await client.aclose()
+            raise
+
         async def answer():
             try:
                 async for chunk in upstream.aiter_bytes():  # Decoded: Content-Encoding is not passed on.
@@ -1045,7 +1146,10 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
 
     @app.post("/api/cli/connections", status_code=201)
     def cli_add_connection(body: Connection, request: Request):
-        """A model added from the CLI is saved on the account, like one added in Settings → Models."""
+        """A model added from the CLI is saved on the account, like one added in Settings → Models.
+
+        Its address is not checked here: the CLI calls it from the user's own computer, where a private address such as
+        a local Ollama is normal. The server checks it before it calls it itself (runs, test, discover)."""
         saved = store.save_connection(body.model_dump(), user_id=request.state.user.id)
         return {k: v for k, v in saved.items() if k != "secret"}
 
@@ -1068,7 +1172,20 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
 
     @app.post("/api/cli/usage")
     def cli_usage(body: CliUsageInput, request: Request):
-        store.add_cli_usage(request.state.user.id, request.state.device["id"], [e.model_dump() for e in body.entries])
+        uid, device_id = request.state.user.id, request.state.device["id"]
+        connections = store.list_connections(uid)
+        allowed_ids = {c["id"]: c["model"] for c in connections}
+        entries = [e.model_dump() for e in body.entries]
+        for entry in entries:
+            if allowed_ids.get(entry["connection_id"]) != entry["model"]:
+                entry["connection_id"] = None
+        store.add_cli_usage(uid, device_id, entries)
+        scopes = {allowance_scope(model) for model in connections}
+        now = time.time()
+        for entry in body.allowances:
+            if entry.scope in scopes and entry.as_of <= now:
+                row = entry.model_dump(exclude={"scope"})
+                store.save_allowances(uid, entry.scope, [row], device_id)
         return {"ok": True, "received": len(body.entries)}
 
     @app.post("/api/cli/logout")
@@ -1185,14 +1302,14 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
             await check_url(found["url"], config.mcp_allow_private)
             challenge = ""
             try:  # The connector's 401 names where its sign-in metadata lives.
-                async with MCPClient(found["url"], transport=mcp_transport).session():
+                async with MCPClient(found["url"], transport=mcp_transport, allow_private=config.mcp_allow_private).session():
                     pass
             except NeedsAuth as exc:
                 challenge = exc.challenge
             except MCPError:
                 pass
             meta = await mcp_auth.discover(found["url"], challenge, mcp_transport, config.mcp_allow_private)
-            client = oauth_state.get("client") or await mcp_auth.register(meta, connector_callback(request), mcp_transport)
+            client = oauth_state.get("client") or await mcp_auth.register(meta, connector_callback(request), mcp_transport, allow_private=config.mcp_allow_private)
         except MCPError as exc:
             needs_client = "paste a client ID" in str(exc)
             store.update_connector(found["id"], found["user_id"], config={"status": "sign_in", "error": str(exc), "needs_client": needs_client})
@@ -1219,7 +1336,7 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
             return navigate("/?settings=connectors&error=cancelled", MCP_COOKIE)
         oauth_state = found["secret"].get("oauth") or {}
         try:
-            tokens = await mcp_auth.exchange(oauth_state["meta"], oauth_state["client"], code, pending["verifier"], connector_callback(request), mcp_transport)
+            tokens = await mcp_auth.exchange(oauth_state["meta"], oauth_state["client"], code, pending["verifier"], connector_callback(request), mcp_transport, allow_private=config.mcp_allow_private)
             found = store.update_connector(found["id"], found["user_id"], secret={**found["secret"], "oauth": {**oauth_state, "tokens": tokens}},
                                            config={"status": "connected", "error": None})
             await connectors.refresh_tools(found)
@@ -1279,7 +1396,7 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
     @app.get("/api/runs/{run_id}/events")
     async def stream_events(run_id: str, request: Request, after: int = 0, user: CurrentUser = Depends(current_user)):
         uid = user.owner_id
-        if not store.get_run(run_id, uid):
+        if not await run_in_threadpool(store.get_run, run_id, uid):
             raise HTTPException(404, "Run not found")
         try:
             after = max(after, int(request.headers.get("last-event-id", "0")), 0)
@@ -1288,19 +1405,31 @@ def create_app(config=None, store=None, sandbox=None, oauth=None, mcp_transport=
 
         async def generate():
             cursor = after
-            heartbeat = 0
+            clock = asyncio.get_running_loop().time
+            heartbeat_at = clock() + 9
+            status_at = 0
+            delay = 0.15
+            terminal = False
             while not await request.is_disconnected():
-                batch = store.get_events(run_id, cursor)
+                if clock() >= status_at and not terminal:
+                    current = await run_in_threadpool(store.get_run, run_id, uid)
+                    if not current:
+                        break
+                    terminal = current["status"] in TERMINAL
+                    status_at = clock() + 1
+                batch = await run_in_threadpool(store.get_events, run_id, cursor)
                 for item in batch:
                     cursor = item["id"]
                     yield f"id: {cursor}\nevent: {item['kind']}\ndata: {json.dumps(item['data'])}\n\n"
-                current = store.get_run(run_id, uid)
-                if not current or (current["status"] in TERMINAL and len(batch) < 200):
+                if len(batch) == 200:
+                    continue
+                if terminal or any(item["kind"] == "done" for item in batch):
                     break
-                heartbeat += 1
-                if heartbeat % 60 == 0:
+                if clock() >= heartbeat_at:
                     yield ": heartbeat\n\n"
-                await asyncio.sleep(0.15)
+                    heartbeat_at = clock() + 9
+                delay = 0.15 if batch else min(delay * 2, 1)
+                await asyncio.sleep(delay)
 
         return StreamingResponse(generate(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"})
 
