@@ -1,3 +1,5 @@
+![L.E.O.](docs/assets/banner.svg)
+
 # L.E.O.
 
 **LLM Efficiency Orchestrator** is an Agent Skill for Codex, Gemini CLI, and Claude Code. It guides coding agents toward a verified result with effort matched to the task.
