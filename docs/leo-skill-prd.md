@@ -1,5 +1,7 @@
 # L.E.O. Skill PRD
 
+L.E.O. stands for **LLM Execution Orchestrator**.
+
 ## Goal
 
 Reduce the tokens needed to reach a verified coding outcome. Support both small changes that fit in one exchange and work that spans sessions. Distribute one Agent Skills package for Codex, Gemini CLI, and Claude Code. The package requires no L.E.O. service or dependencies of its own.

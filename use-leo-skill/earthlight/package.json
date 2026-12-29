@@ -1,0 +1,21 @@
+{
+  "name": "earthlight",
+  "type": "module",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@fontsource-variable/hanken-grotesk": "^6.0.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "astro": "^7.5.4",
+    "tailwindcss": "^4.3.5",
+    "three": "^0.188.0"
+  }
+}

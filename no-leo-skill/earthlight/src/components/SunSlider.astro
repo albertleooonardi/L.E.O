@@ -1,0 +1,11 @@
+---
+import { SETTINGS } from '../scripts/settings.js';
+const start = SETTINGS.sunAngle;
+---
+<div class="w-full">
+  <div class="flex items-baseline justify-between text-lg">
+    <label for="sun" class="text-moonlit">Sunlight angle</label>
+    <output id="sun-value" for="sun" class="text-sun tabular-nums">{start}°</output>
+  </div>
+  <input id="sun" type="range" min="0" max="360" step="1" value={start} aria-valuetext={`${start} degrees`} class="sun-slider focus-ring rounded-sm" />
+</div>

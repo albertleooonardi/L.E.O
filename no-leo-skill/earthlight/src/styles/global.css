@@ -1,0 +1,32 @@
+@import "tailwindcss";
+@import "@fontsource-variable/familjen-grotesk";
+
+@theme {
+  --color-space: #04070f;
+  --color-deep: #101c33;
+  --color-haze: #9db4cf;
+  --color-moonlit: #e6eef6;
+  --color-sun: #ffcf87;
+  --color-rim: #6fb2f5;
+  --font-sans: "Familjen Grotesk Variable", "Helvetica Neue", Arial, sans-serif;
+}
+
+@layer components {
+  .focus-ring { @apply focus-visible:outline-3 focus-visible:outline-offset-4 focus-visible:outline-rim; }
+
+  /* The slider thumb is the sun; its track runs from night through day to night. */
+  .sun-slider {
+    @apply h-11 w-full cursor-pointer appearance-none bg-transparent;
+    --track: linear-gradient(90deg, #ffcf87, #6fb2f5 22%, #1d2f52 40%, #1d2f52 60%, #6fb2f5 78%, #ffcf87);
+  }
+  .sun-slider::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--track); }
+  .sun-slider::-moz-range-track { height: 4px; border-radius: 2px; background: var(--track); }
+  .sun-slider::-webkit-slider-thumb {
+    appearance: none; width: 24px; height: 24px; margin-top: -10px; border-radius: 50%;
+    background: var(--color-sun); border: 3px solid var(--color-space); box-shadow: 0 0 0 1.5px var(--color-sun), 0 0 18px #ffcf8799;
+  }
+  .sun-slider::-moz-range-thumb {
+    width: 18px; height: 18px; border-radius: 50%;
+    background: var(--color-sun); border: 3px solid var(--color-space); box-shadow: 0 0 0 1.5px var(--color-sun), 0 0 18px #ffcf8799;
+  }
+}

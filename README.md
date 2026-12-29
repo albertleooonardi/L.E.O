@@ -2,7 +2,7 @@
 
 # L.E.O.
 
-**LLM Efficiency Orchestrator** is an Agent Skill for Codex, Gemini CLI, and Claude Code. It guides coding agents toward a verified result with effort matched to the task.
+**LLM Execution Orchestrator** is a portable skill for planning, verifying, and resuming coding work across Codex, Claude Code, and Gemini CLI. The benchmarks measure whether that workflow improves output quality or reduces the cost of getting to a verified result.
 
 Quick mode handles small changes directly with a focused check. Long run tracks acceptance criteria, delegates independent work when useful, and saves Markdown checkpoints so a fresh session can resume with the evidence it needs.
 
@@ -150,3 +150,18 @@ The L.E.O. log reports **48.16% fewer tokens** and **5m 33s less elapsed time**.
 [![Animated side-by-side preview of Last Train to Aonami](evals/results/claude-aonami-comparison/aonami-preview.gif)](https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/evals/results/claude-aonami-comparison/aonami-side-by-side.webm)
 
 [Play or download the video](https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/evals/results/claude-aonami-comparison/aonami-side-by-side.webm) · [All scene and mobile screenshots, calculations, and browser checks](evals/results/claude-aonami-comparison/README.md)
+
+## Claude Code comparison — Earthlight
+
+Both Three.js and Astro builds passed. Chrome rendered both globes, verified the sunlight controls and 390px layout, and confirmed reduced-motion startup with working Rotation and Clouds switches.
+
+| Configuration | Reported total tokens | Reported time |
+| --- | ---: | ---: |
+| Plain Claude Code | 3,522,213 | 10m 16s |
+| Claude Code with L.E.O. | 3,054,038 | 8m 09s |
+
+The L.E.O. run reported **13.29% fewer tokens** and **2m 07s less wall time**. Both sessions carried earlier work and the logs cover different reporting turns, so the difference cannot be attributed to the skill on this run alone.
+
+[![Animated Earthlight comparison, plain Claude Code on the left and Claude Code with L.E.O. on the right](evals/results/claude-earthlight-comparison/earthlight-preview.gif)](evals/results/claude-earthlight-comparison/earthlight-side-by-side.webm)
+
+[Play or download the video](evals/results/claude-earthlight-comparison/earthlight-side-by-side.webm) · [Full comparison, screenshots, and usage logs](evals/results/claude-earthlight-comparison/README.md)

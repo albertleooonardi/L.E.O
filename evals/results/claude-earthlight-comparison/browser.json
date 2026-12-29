@@ -1,0 +1,240 @@
+{
+  "canvas": [
+    {
+      "width": 1280,
+      "height": 900,
+      "hasWebGL": true
+    },
+    {
+      "width": 1280,
+      "height": 900,
+      "hasWebGL": true
+    }
+  ],
+  "desktopErrors": [],
+  "failedResponses": [],
+  "sliderEvidence": [
+    [
+      {
+        "position": 16,
+        "label": "16 degrees"
+      },
+      {
+        "position": -164,
+        "label": "164° left"
+      }
+    ],
+    [
+      {
+        "position": 33,
+        "label": "33 degrees"
+      },
+      {
+        "position": -147,
+        "label": "147° left"
+      }
+    ],
+    [
+      {
+        "position": 49,
+        "label": "49 degrees"
+      },
+      {
+        "position": -131,
+        "label": "131° left"
+      }
+    ],
+    [
+      {
+        "position": 65,
+        "label": "65 degrees"
+      },
+      {
+        "position": -115,
+        "label": "115° left"
+      }
+    ],
+    [
+      {
+        "position": 82,
+        "label": "82 degrees"
+      },
+      {
+        "position": -98,
+        "label": "98° left"
+      }
+    ],
+    [
+      {
+        "position": 98,
+        "label": "98 degrees"
+      },
+      {
+        "position": -82,
+        "label": "82° left"
+      }
+    ],
+    [
+      {
+        "position": 115,
+        "label": "115 degrees"
+      },
+      {
+        "position": -65,
+        "label": "65° left"
+      }
+    ],
+    [
+      {
+        "position": 131,
+        "label": "131 degrees"
+      },
+      {
+        "position": -49,
+        "label": "49° left"
+      }
+    ],
+    [
+      {
+        "position": 147,
+        "label": "147 degrees"
+      },
+      {
+        "position": -33,
+        "label": "33° left"
+      }
+    ],
+    [
+      {
+        "position": 164,
+        "label": "164 degrees"
+      },
+      {
+        "position": -16,
+        "label": "16° left"
+      }
+    ],
+    [
+      {
+        "position": 180,
+        "label": "180 degrees"
+      },
+      {
+        "position": 0,
+        "label": "Behind you"
+      }
+    ],
+    [
+      {
+        "position": 196,
+        "label": "196 degrees"
+      },
+      {
+        "position": 16,
+        "label": "16° right"
+      }
+    ],
+    [
+      {
+        "position": 213,
+        "label": "213 degrees"
+      },
+      {
+        "position": 33,
+        "label": "33° right"
+      }
+    ],
+    [
+      {
+        "position": 229,
+        "label": "229 degrees"
+      },
+      {
+        "position": 49,
+        "label": "49° right"
+      }
+    ],
+    [
+      {
+        "position": 245,
+        "label": "245 degrees"
+      },
+      {
+        "position": 65,
+        "label": "65° right"
+      }
+    ],
+    [
+      {
+        "position": 262,
+        "label": "262 degrees"
+      },
+      {
+        "position": 82,
+        "label": "82° right"
+      }
+    ],
+    [
+      {
+        "position": 278,
+        "label": "278 degrees"
+      },
+      {
+        "position": 98,
+        "label": "98° right"
+      }
+    ],
+    [
+      {
+        "position": 295,
+        "label": "295 degrees"
+      },
+      {
+        "position": 115,
+        "label": "115° right"
+      }
+    ],
+    [
+      {
+        "position": 311,
+        "label": "311 degrees"
+      },
+      {
+        "position": 131,
+        "label": "131° right"
+      }
+    ],
+    [
+      {
+        "position": 327,
+        "label": "327 degrees"
+      },
+      {
+        "position": 147,
+        "label": "147° right"
+      }
+    ]
+  ],
+  "mobileResults": [
+    {
+      "arm": "no-leo-skill",
+      "fits390px": true,
+      "initialRotation": "false",
+      "toggledRotation": "true",
+      "initialClouds": "true",
+      "toggledClouds": "false",
+      "errors": [],
+      "remoteAssets": []
+    },
+    {
+      "arm": "use-leo-skill",
+      "fits390px": true,
+      "initialRotation": "false",
+      "toggledRotation": "true",
+      "initialClouds": "true",
+      "toggledClouds": "false",
+      "errors": [],
+      "remoteAssets": []
+    }
+  ]
+}

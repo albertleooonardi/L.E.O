@@ -1,0 +1,11 @@
+---
+/* Shown when the 3D view cannot start. src/scripts/main.js picks the message. */
+---
+<div id="fallback" role="alert" hidden class="absolute inset-0 grid place-items-center bg-space p-6 [&[hidden]]:hidden">
+  <div class="max-w-md">
+    <h2 class="text-3xl font-semibold text-moonlit">The 3D Earth can't be shown</h2>
+    <p id="fallback-text" class="mt-3 text-xl leading-relaxed text-haze">This browser couldn't start WebGL, which draws the planet. Turn on hardware acceleration in the browser settings, or open this page in another browser.</p>
+    <button id="reload" type="button" class="focus-ring mt-6 min-h-11 cursor-pointer rounded-full bg-moonlit px-6 text-lg font-semibold text-space hover:bg-white">Try again</button>
+  </div>
+</div>
+<noscript><p class="absolute inset-x-6 top-1/2 text-center text-xl text-moonlit">Turn on JavaScript to see the 3D Earth.</p></noscript>
