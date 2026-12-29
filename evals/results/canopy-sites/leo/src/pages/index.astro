@@ -1,0 +1,121 @@
+---
+import '../style.css';
+
+const projects = [
+  { name: 'Studio North', type: 'Brand identity', progress: '72%', color: 'lime', status: 'In progress', icon: '✳' },
+  { name: 'Field Notes', type: 'Editorial design', progress: '48%', color: 'peach', status: 'In review', icon: '◒' },
+  { name: 'Good Form', type: 'Web design', progress: '90%', color: 'lavender', status: 'In progress', icon: '✿' },
+];
+
+const features = [
+  { icon: '▤', title: 'See the whole project', copy: 'Keep briefs, tasks, and deadlines in one view so everyone knows what’s moving and what needs attention.' },
+  { icon: '✳', title: 'Keep feedback in context', copy: 'Review work where it lives. Decisions and next steps stay with the project, ready for whoever picks it up.' },
+  { icon: '◷', title: 'Give good work room', copy: 'See who has capacity before you commit to a deadline. Make space for the work that needs more time.' },
+];
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Canopy brings projects, feedback, and deadlines together for small creative teams." />
+  <meta name="theme-color" content="#f7f5eb" />
+  <title>Canopy — A workspace for creative teams</title>
+</head>
+<body id="top">
+  <header class="shell masthead flex items-center justify-between">
+    <a class="wordmark" href="#top"><span class="brand-icon" aria-hidden="true">✳</span>Canopy</a>
+    <nav aria-label="Main navigation" class="flex items-center">
+      <a href="#features">Features</a>
+      <a href="#pricing">Pricing</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="shell hero grid items-center" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow"><span aria-hidden="true"></span> For small creative teams</p>
+        <h1 id="hero-title">Make room<br />for <em>good work.</em></h1>
+        <p class="lede">Bring your projects, feedback, and deadlines together so your team can spend more time making things.</p>
+        <a class="button" href="#pricing">Explore plans <span aria-hidden="true">↗</span></a>
+      </div>
+
+      <figure class="product">
+        <figcaption class="product-caption flex items-center justify-between"><span><b aria-hidden="true">✳</b> CANOPY WORKSPACE</span><span>PROJECT OVERVIEW</span></figcaption>
+        <div class="dashboard">
+          <div class="windowbar flex items-center justify-between">
+            <div class="windowdots" aria-hidden="true"><i></i><i></i><i></i></div>
+            <span>Fern Studio / Projects</span>
+            <span class="profile" aria-label="Studio member Sam">S</span>
+          </div>
+          <div class="app-layout">
+            <div class="sidebar">
+              <p class="studio"><span aria-hidden="true">✳</span> Fern Studio</p>
+              <p><span aria-hidden="true">◫</span> Overview</p>
+              <p class="selected"><span aria-hidden="true">▤</span> Projects</p>
+              <p><span aria-hidden="true">◷</span> Timeline</p>
+            </div>
+            <div class="app-content">
+              <div class="app-heading flex items-center justify-between">
+                <div><p>WORKSPACE</p><h2>Active projects</h2></div>
+                <span class="project-count">3 active</span>
+              </div>
+              <ul class="project-list">
+                {projects.map((project) => (
+                  <li class="project-row">
+                    <span class:list={['project-icon', project.color]} aria-hidden="true">{project.icon}</span>
+                    <div class="project-name"><strong>{project.name}</strong><small>{project.type}</small></div>
+                    <div class="project-progress"><span>{project.status}</span><div class="track"><i style={`--progress: ${project.progress}`}></i></div></div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="product-foot"><span aria-hidden="true"></span> A view of your studio’s work in progress</div>
+      </figure>
+    </section>
+
+    <section class="feature-band" id="features" aria-labelledby="features-title">
+      <div class="shell section-inner">
+        <p class="eyebrow"><span aria-hidden="true"></span> The essentials</p>
+        <h2 id="features-title">From first brief to final handoff.</h2>
+        <div class="feature-grid grid md:grid-cols-3">
+          {features.map((feature) => (
+            <article class="feature">
+              <span class="feature-icon" aria-hidden="true">{feature.icon}</span>
+              <h3>{feature.title}</h3>
+              <p>{feature.copy}</p>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+
+    <section class="shell section-inner pricing grid" id="pricing" aria-labelledby="pricing-title">
+      <div>
+        <p class="eyebrow"><span aria-hidden="true"></span> Pricing</p>
+        <h2 id="pricing-title">One plan for the whole studio.</h2>
+        <p class="lede">A single monthly price for studios of up to ten people.</p>
+      </div>
+      <article class="price-card">
+        <h3>Studio plan</h3>
+        <p class="price">$24 <span>/ month per studio</span></p>
+        <ul>
+          <li>Up to 10 team members</li>
+          <li>Unlimited projects and briefs</li>
+          <li>Project feedback and team timelines</li>
+        </ul>
+      </article>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="shell flex flex-wrap items-center justify-between gap-5">
+      <a class="wordmark" href="#top"><span class="brand-icon" aria-hidden="true">✳</span>Canopy</a>
+      <p>A fictional workspace for small creative teams.</p>
+      <a href="#top">Back to top ↑</a>
+    </div>
+  </footer>
+</body>
+</html>

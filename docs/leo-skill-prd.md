@@ -19,11 +19,11 @@ Reduce the tokens needed to reach a verified coding outcome. Support both small 
 
 ## Requirements
 
-1. Start with a target and checks that can establish success. On a small task, keep this in the session and match verification to the change.
+1. Start with a target and checks that can establish success. On a small task, keep this in the session. For larger tasks, choose verification by risk and reuse existing checks across iterations.
 2. Follow plan → execute or delegate → review or test. Repeat only when a criterion is unresolved and an authorized action can advance it. A satisfied target ends the run. A block or budget limit pauses it with the unmet criteria recorded.
 3. Delegate only when a bounded handoff has a concrete benefit. Give each worker a narrow scope and request concise evidence. Use sequential execution if delegation is unavailable or unauthorized.
 4. Use a configurable lead-context ceiling with 200,000 tokens as a planning default, bounded by the host's limits. Track total lead and worker spend separately when the host exposes it. If telemetry or native compaction is unavailable, checkpoint at useful boundaries and support a fresh-session resume.
-5. Store a Markdown checkpoint for extended work. Record the target, evidence, evidence dependencies, decisions, current state, and next action. Update at verified milestones and before controlled pauses or compaction. Detect changed dependencies on resume and rerun affected checks.
+5. Store a Markdown checkpoint for extended work. Record the target, evidence, evidence dependencies, decisions, current state, and next action. Update at verified milestones when the work is likely to span sessions, on request, and before controlled pauses or compaction. Keep evidence in-session for uninterrupted runs. Detect changed dependencies on resume and rerun affected checks.
 6. Expose mode names in natural language across hosts. Use native command discovery where supported. A host may expose the skill as one command with mode arguments.
 
 ## Acceptance

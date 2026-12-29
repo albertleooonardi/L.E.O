@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Koi Pond</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #071114; color: #c7d8cd; font: 12px monospace }
+  canvas { display: block; width: 100vw; height: 100dvh; touch-action: manipulation }
+  #controls { position: fixed; bottom: max(18px, env(safe-area-inset-bottom)); left: 50%;
+    transform: translateX(-50%); white-space: nowrap; padding: 7px 10px; border-radius: 5px;
+    background: #0a1616eb; transition: opacity .8s; display: flex; align-items: center; gap: 8px }
+  #controls.hidden { opacity: 0; pointer-events: none }
+  #controls:focus-within { opacity: 1; pointer-events: auto }
+  button { font: inherit; color: inherit; border: 1px solid #587266; border-radius: 4px;
+    background: #1a302a; padding: 3px 7px; cursor: pointer }
+  @media (max-width: 480px) { #controls { font-size: 10px; gap: 5px; padding: 5px } }
+  @media (prefers-reduced-motion: reduce) { #controls { transition: none } }
+</style>
+<canvas aria-label="Top-down ASCII koi pond. Tap to feed the koi."></canvas>
+<div id="controls" aria-label="Pond controls"><button id="play" type="button">Pause</button><span>Space · Feed tap/F · Koi +/−</span></div>
+<script>
+'use strict';
+
+// Main settings. Sizes and speeds are in CSS pixels and CSS pixels per second.
+const SETTINGS = {
+  fishCount: 6, phoneFishCount: 4, speed: 46, characterSize: 11, phoneCharacterSize: 12,
+  water: '#0a1b20', bank: '#071114',
+  current: ['#153038', '#1c3d44', '#23464b'],
+  ripples: ['#17343a', '#22474d', '#325d60', '#487675', '#66908a'],
+  stone: ['#26383a', '#394748', '#485654', '#61706a'],
+  leaves: ['#285343', '#397055', '#50906a', '#74a67a'],
+  palettes: [
+    ['#fff1cf','#e27741','#a94b34'], ['#fff5de','#ea6555','#97383d'],
+    ['#e9954a','#605b65','#413d49'], ['#ffd576','#ffbd58','#bb7736'],
+    ['#fff2dc','#fd9a54','#ba573d'], ['#ffd9b4','#ca5140','#794037']
+  ]
+};
+
+const canvas = document.querySelector('canvas');
+const ctx = canvas.getContext('2d', { alpha: false });
+const controls = document.querySelector('#controls');
+const play = document.querySelector('#play');
+let paused = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let clock = 0, last = 0, width, height, cw, ch, cols, rows, radius, inset, scale;
+let chars, inks, shoreline, backdrop, pads = [], fish = [], food = [], rings = [];
+let hideTimer, pointer;
+const TAU = Math.PI * 2;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const rand = (a, b) => a + Math.random() * (b - a);
+const angle = a => Math.atan2(Math.sin(a), Math.cos(a));
+const wrap = (v, end) => ((v % end) + end) % end;
+function hash(x, y) {
+  let n = Math.imul(x + 173, 374761393) + Math.imul(y + 47, 668265263);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+function shore(x, y) {
+  const dx = Math.abs(x - width / 2) - (width / 2 - inset - radius);
+  const dy = Math.abs(y - height / 2) - (height / 2 - inset - radius);
+  return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - radius;
+}
+function put(c, r, glyph, ink) {
+  if (c < 0 || c >= cols || r < 0 || r >= rows) return;
+  const i = r * cols + c;
+  chars[i] = glyph;
+  inks[i] = ink;
+}
+function cells(x0, y0, x1, y1, visit) {
+  const right = Math.min(cols - 1, Math.floor(x1 / cw));
+  const bottom = Math.min(rows - 1, Math.floor(y1 / ch));
+  for (let r = Math.max(0, Math.floor(y0 / ch)); r <= bottom; r++) {
+    for (let c = Math.max(0, Math.floor(x0 / cw)); c <= right; c++) {
+      visit(c, r, (c + .5) * cw, (r + .5) * ch);
+    }
+  }
+}
+function stroke(dx, dy) {
+  const bin = Math.round(Math.atan2(dy, dx) / (Math.PI / 4));
+  return ['-', '\\', '|', '/'][wrap(bin, 4)];
+}
+function newFish(index) {
+  const size = [1.19, 1.08, 1.04, .80, .90, .96][index % 6];
+  const heading = index * 2.399 + .34;
+  const orbit = index * TAU / Math.max(6, fish.length + 1) + .33;
+  const f = {
+    x: width * (.5 + .26 * Math.cos(orbit)), y: height * (.5 + .24 * Math.sin(orbit)),
+    heading, length: size * scale, phase: index * 2.17, seed: index * 2.77,
+    palette: index % 6, speed: SETTINGS.speed * .72, mood: rand(2, 7),
+    burst: 0, fright: 0, turn: rand(-.55, .55), spine: []
+  };
+  seedSpine(f);
+  return f;
+}
+function fitJoint(previous, direction, gap, margin) {
+  const x = previous.x + Math.cos(direction) * gap;
+  const y = previous.y + Math.sin(direction) * gap;
+  if (shore(x,y) <= -margin) return {x,y};
+
+  const nx = shore(previous.x + 1,previous.y) - shore(previous.x - 1,previous.y);
+  const ny = shore(previous.x,previous.y + 1) - shore(previous.x,previous.y - 1);
+  const inward = Math.atan2(-ny,-nx);
+  const turn = angle(inward - direction);
+  let outside = 0, inside = 1;
+  for (let i = 0; i < 11; i++) {
+    const t = (outside + inside) / 2, a = direction + t * turn;
+    if (shore(previous.x + Math.cos(a) * gap,previous.y + Math.sin(a) * gap) > -margin) outside = t;
+    else inside = t;
+  }
+  const a = direction + inside * turn;
+  return {x:previous.x + Math.cos(a) * gap, y:previous.y + Math.sin(a) * gap};
+}
+function seedSpine(f) {
+  const gap = f.length / 11;
+  f.spine[0] = {x:f.x,y:f.y};
+  for (let i = 1; i < 12; i++) {
+    const u = i / 11;
+    const bend = Math.sin(u * 5.2 - f.phase) * u * u * .43;
+    f.spine[i] = fitJoint(f.spine[i-1],f.heading + Math.PI + bend,gap,f.length * .23);
+  }
+}
+function resize() {
+  const oldWidth = width, oldHeight = height;
+  const box = canvas.getBoundingClientRect();
+  width = box.width; height = box.height;
+  const dpr = devicePixelRatio || 1;
+  canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
+  ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+  const phone = width < 620;
+  const font = phone ? SETTINGS.phoneCharacterSize : SETTINGS.characterSize;
+  ctx.font = font + 'px ui-monospace, Menlo, Consolas, monospace';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+  const metric = ctx.measureText('M');
+  cw = metric.width;
+  const ascent = metric.fontBoundingBoxAscent ?? metric.actualBoundingBoxAscent;
+  const descent = metric.fontBoundingBoxDescent ?? metric.actualBoundingBoxDescent;
+  ch = ascent + descent;
+  backdrop = (ascent - descent) / 2;
+  cols = Math.ceil(width / cw); rows = Math.ceil(height / ch);
+  radius = Math.min(width, height) * .20;
+  inset = Math.min(25, Math.min(width, height) * .065);
+  const oldScale = scale;
+  scale = clamp(Math.min(width, height) * .225, 62, 164);
+  chars = Array(cols * rows); inks = Array(cols * rows);
+  shoreline = new Float32Array(cols * rows);
+  cells(0, 0, width, height, (c, r, x, y) => {
+    shoreline[r * cols + c] = shore(x, y) + 2 * Math.sin(x * .045 + y * .031);
+  });
+  pads = [[.19,.21,1.04,.3],[.24,.25,.63,2],[.15,.28,.56,4],
+    [.82,.24,.85,2.8],[.86,.31,.57,.4],[.76,.76,1.13,-2.8],
+    [.83,.80,.70,1.3],[.70,.82,.55,4.5],[.22,.75,.68,3.6]]
+    .map(([x,y,s,a], i) => ({x:x * width, y:y * height, size:s * clamp(scale * .21, 19, 36), a, i}));
+  if (!fish.length) fish = Array.from({length: phone ? SETTINGS.phoneFishCount : SETTINGS.fishCount}, (_, i) => newFish(i));
+  else {
+    const sx = width / oldWidth, sy = height / oldHeight, ratio = scale / oldScale;
+    for (const f of fish) {
+      f.x *= sx; f.y *= sy; f.length *= ratio;
+      while (shore(f.x,f.y) > -f.length * .24) {
+        f.x += (width / 2 - f.x) * .10;
+        f.y += (height / 2 - f.y) * .10;
+        if (Math.hypot(f.x - width / 2, f.y - height / 2) < 1) break;
+      }
+      seedSpine(f);
+    }
+    for (const p of [...food, ...rings]) { p.x *= sx; p.y *= sy; }
+  }
+  draw();
+}
+function pigment(f, u, v, edge) {
+  const [base, mark, shade] = SETTINGS.palettes[f.palette];
+  if (f.palette === 3) return edge > .84 ? shade : u > .66 || v > .28 ? mark : base;
+  const field = Math.sin(u * (17 + f.palette * .7) + f.seed + v * 1.7)
+    + .58 * Math.sin(u * 34 - v * 4 + f.seed) + .24 * Math.cos(v * 8 + u * 12);
+  return field > .29 ? (edge > .82 ? shade : mark) : base;
+}
+function paintFish(f, shadow = false) {
+  const p = f.spine;
+  const length = f.length, offset = shadow ? 7 : 0;
+  const reach = length * .19;
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+  for (const q of p) {
+    left = Math.min(left, q.x); right = Math.max(right, q.x);
+    top = Math.min(top, q.y); bottom = Math.max(bottom, q.y);
+  }
+  const segments = p.slice(1).map((b, i) => {
+    const a = p[i], dx = b.x - a.x, dy = b.y - a.y;
+    return {a, dx, dy, sq: dx * dx + dy * dy};
+  });
+  cells(left - reach + offset, top - reach + offset, right + reach + offset, bottom + reach + offset, (c,r,x,y) => {
+    x -= offset; y -= offset;
+    let best = Infinity, u = 0, side = 0;
+    for (let i = 0; i < segments.length; i++) {
+      const {a, dx, dy, sq} = segments[i];
+      const ax = x - a.x, ay = y - a.y;
+      const t = clamp((ax * dx + ay * dy) / sq, 0, 1);
+      const ex = ax - dx * t, ey = ay - dy * t;
+      const d = ex * ex + ey * ey;
+      if (d < best) { best = d; u = (i + t) / 11; side = dx * ay - dy * ax; }
+    }
+    const half = length * (.021 + .167 * Math.pow(Math.sin(Math.PI * (u * .89 + .11)), 1.15) * (1 - u * .86));
+    const edge = Math.sqrt(best) / half;
+    if (edge > 1) return;
+    if (shadow) { put(c, r, edge < .64 ? ':' : '.', '#10292c'); return; }
+    const glyphs = edge < .52 ? '@#%' : edge < .78 ? '#%*' : '*+=';
+    put(c, r, glyphs[Math.floor(hash(Math.floor(u * 28), Math.floor(Math.sign(side) * edge * 7)) * 3)],
+      pigment(f, u, Math.sign(side) * edge, edge));
+  });
+}
+function paintFins(f) {
+  const p = f.spine, length = f.length, ink = SETTINGS.palettes[f.palette][1];
+  function fan(origin, direction, reach, spread, tail) {
+    const dx = Math.cos(direction), dy = Math.sin(direction);
+    cells(origin.x - reach, origin.y - reach, origin.x + reach, origin.y + reach, (c,r,x,y) => {
+      const vx = x - origin.x, vy = y - origin.y;
+      const a = (vx * dx + vy * dy) / reach, b = (vy * dx - vx * dy) / reach;
+      const edge = tail ? .98 - .34 * (1 - Math.abs(b) / spread) : .97;
+      const span = tail ? .14 + .84 * a : .13 + .58 * Math.sin(Math.PI * a);
+      if (a < -.08 || a > edge || Math.abs(b) > spread * span) return;
+      put(c,r,stroke(vx || dx, vy || dy), a > .62 ? ink : SETTINGS.palettes[f.palette][0]);
+    });
+  }
+  const shoulder = p[2], axis = Math.atan2(p[4].y - p[0].y, p[4].x - p[0].x);
+  for (const side of [-1, 1]) {
+    fan(shoulder, axis + side * (.92 + .18 * Math.sin(f.phase + side * .55)), length * .23, .40, false);
+  }
+  const root = p[10];
+  fan(root, Math.atan2(p[11].y - root.y, p[11].x - root.x), length * .28, .52, true);
+}
+function paintEyes(f) {
+  if (f.length < 105) return;
+  const p = f.spine[1], a = f.spine[0], b = f.spine[2];
+  const heading = Math.atan2(a.y - b.y, a.x - b.x);
+  for (const side of [-1, 1]) {
+    const x = p.x - Math.sin(heading) * f.length * .057 * side;
+    const y = p.y + Math.cos(heading) * f.length * .057 * side;
+    put(Math.floor(x / cw), Math.floor(y / ch), 'o', '#3e352f');
+  }
+}
+function paintCircle(x, y, radius, age, strength) {
+  const extent = radius + 8;
+  cells(x - extent, y - extent, x + extent, y + extent, (c,r,px,py) => {
+    const dx = px - x, dy = py - y;
+    const delta = Math.abs(Math.hypot(dx,dy) - radius);
+    const opacity = (1 - age) * strength * (1 - delta / 7);
+    if (opacity < .13 || hash(c,r) > .83) return;
+    put(c,r,stroke(-dy,dx), SETTINGS.ripples[clamp(Math.floor(opacity * 5),0,4)]);
+  });
+}
+const waterGlyph = ['.', '.', '~', '-', ':'];
+function draw() {
+  chars.fill('');
+  ctx.fillStyle = SETTINGS.bank; ctx.fillRect(0,0,width,height);
+  ctx.fillStyle = SETTINGS.water;
+  ctx.beginPath(); ctx.roundRect(inset,inset,width - inset * 2,height - inset * 2,radius); ctx.fill();
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (shoreline[r * cols + c] > -6) continue;
+      const drift = clock * .28;
+      const c0 = c - Math.floor(drift + .6 * Math.sin(r * .24));
+      const n = hash(c0,r);
+      const wave = .5 + .5 * Math.sin(c * .18 - r * .29 - clock * .39);
+      if (n < .099 + wave * .1) put(c,r,waterGlyph[Math.floor(n * 119) % waterGlyph.length],
+        SETTINGS.current[n < .025 && wave > .46 ? 2 : wave > .53 ? 1 : 0]);
+    }
+  }
+  for (const ring of rings) {
+    const age = (clock - ring.time) / ring.life;
+    paintCircle(ring.x,ring.y,5 + age * ring.reach, age, ring.strength);
+  }
+  for (const p of food) {
+    put(Math.floor(p.x / cw),Math.floor(p.y / ch),'*','#e8c98b');
+  }
+  for (const f of fish) paintFish(f,true);
+  for (const f of fish) { paintFins(f); paintFish(f); paintEyes(f); }
+  for (const p of pads) {
+    const x = p.x + 2 * Math.sin(clock * .27 + p.i), y = p.y;
+    cells(x-p.size-3,y-p.size-3,x+p.size+5,y+p.size+5,(c,r,px,py) => {
+      const dx = px-x, dy = py-y;
+      const d = Math.hypot(dx,dy) / p.size;
+      const a = angle(Math.atan2(dy,dx) - p.a);
+      if (d > 1.06 || (Math.abs(a) < .36 && d > .24)) return;
+      const n = hash(c,r);
+      if (d > .90) put(c,r,stroke(-dy,dx),SETTINGS.leaves[1]);
+      else if (d < .30 || Math.abs(Math.sin(a * 2.5)) < .22) put(c,r,'+',SETTINGS.leaves[3]);
+      else put(c,r,n < .34 ? '%' : n < .70 ? '=' : '#',SETTINGS.leaves[n < .65 ? 1 : 2]);
+    });
+  }
+  for (let i = 0; i < shoreline.length; i++) {
+    const d = shoreline[i], c = i % cols, r = Math.floor(i / cols);
+    if (d < -6) continue;
+    if (d > 15) { chars[i] = ''; continue; }
+    const n = hash(c,r);
+    if (d > 8 && n < .43) { chars[i] = ''; continue; }
+    const glyph = d < -1 ? ['.',':','~'] : ['o','O','0','%',':','.'];
+    put(c,r,glyph[Math.floor(n * glyph.length)],SETTINGS.stone[d < -1 ? 0 : Math.floor(n * 3) + 1]);
+  }
+  let color;
+  for (let i = 0; i < chars.length; i++) {
+    if (!chars[i]) continue;
+    if (color !== inks[i]) { color = inks[i]; ctx.fillStyle = color; }
+    ctx.fillText(chars[i], (i % cols + .5) * cw, (Math.floor(i / cols) + .5) * ch + backdrop);
+  }
+}
+function ripple(x,y,reach, strength = 1, life = 1.7) {
+  rings.push({x,y,reach,strength,life,time:clock});
+  if (rings.length > 42) rings.shift();
+}
+function feed(x,y) {
+  if (shore(x,y) > -20) return;
+  if (food.length >= 12) food.shift();
+  food.push({x,y,time:clock});
+  ripple(x,y,67);
+  draw();
+}
+function step(dt) {
+  clock += dt;
+  rings = rings.filter(r => clock - r.time < r.life);
+  food = food.filter(p => clock - p.time < 25);
+  const cruise = SETTINGS.speed * clamp(scale / 120, .72, 1.2);
+  for (const f of fish) {
+    f.mood -= dt;
+    f.fright = Math.max(0, f.fright - dt);
+    f.burst = Math.max(0, f.burst - dt);
+    if (f.mood <= 0) {
+      f.mood = rand(4, 9); f.burst = rand(.65, 1.45); f.turn = rand(-.65,.65);
+    }
+    let target, distance = Math.min(310, Math.max(width,height) * .55);
+    for (const p of food) {
+      const d = Math.hypot(p.x - f.x, p.y - f.y);
+      if (d < distance) { target = p; distance = d; }
+    }
+    if (target && distance < Math.max(12, f.length * .1)) {
+      ripple(target.x,target.y,34,.85,1);
+      food.splice(food.indexOf(target), 1); target = undefined;
+    }
+    const wander = f.heading + (f.turn + .38 * Math.sin(clock * .62 + f.seed)) * .73;
+    const desired = f.fright ? f.escape : target ? Math.atan2(target.y-f.y,target.x-f.x) : wander;
+    let vx = Math.cos(desired), vy = Math.sin(desired);
+    for (const other of fish) {
+      if (f === other) continue;
+      const dx = f.x - other.x, dy = f.y - other.y;
+      const d = Math.hypot(dx,dy);
+      const reach = (f.length + other.length) * .28;
+      if (d > 1 && d < reach) {
+        const strength = (1 - d / reach) * (target ? 1.15 : 1.8);
+        vx += dx / d * strength; vy += dy / d * strength;
+      }
+    }
+    const clearance = Math.max(36, f.length * .69);
+    const probe = f.speed * .56 + 20;
+    const px = f.x + Math.cos(f.heading) * probe, py = f.y + Math.sin(f.heading) * probe;
+    const ahead = shore(px,py);
+    let turnRate = f.fright ? 2.65 : target ? 2.1 : 1.55;
+    if (ahead > -clearance) {
+      const nx = shore(px + 1,py) - shore(px - 1,py);
+      const ny = shore(px,py + 1) - shore(px,py - 1);
+      const norm = Math.hypot(nx,ny) || 1;
+      const strength = clamp(1 + ahead / clearance,0,2.7);
+      vx -= nx / norm * strength * 2.2; vy -= ny / norm * strength * 2.2;
+      // Give a head-on approach a consistent side to turn toward.
+      vx -= ny / norm * strength * .72; vy += nx / norm * strength * .72;
+      turnRate = Math.max(turnRate,2.45);
+    }
+    const turn = clamp(angle(Math.atan2(vy,vx)-f.heading), -turnRate*dt,turnRate*dt);
+    f.heading = angle(f.heading + turn);
+    const pace = f.fright ? 2.35 : f.burst ? 1.56 : target ? 1.22 : .75 + .17 * Math.sin(clock * .7 + f.seed);
+    const available = -shore(f.x,f.y) - f.length * .16;
+    const boundarySpeed = clamp(available / 33,.20,1);
+    f.speed += (cruise * pace * boundarySpeed - f.speed) * (1-Math.exp(-dt * 3.6));
+    const distanceStep = Math.min(f.speed * dt, Math.max(.02, available * .25));
+    f.x += Math.cos(f.heading) * distanceStep;
+    f.y += Math.sin(f.heading) * distanceStep;
+    f.phase = wrap(f.phase + dt * (2.7 + 4.7 * f.speed / cruise), TAU);
+    const stepLength = f.length / 11;
+    const [head] = f.spine;
+    const headWave = Math.sin(f.phase) * f.length * .012;
+    head.x = f.x - Math.sin(f.heading) * headWave;
+    head.y = f.y + Math.cos(f.heading) * headWave;
+    for (let i = 1; i < f.spine.length; i++) {
+      const previous = f.spine[i-1], point = f.spine[i];
+      const trailing = i === 1 ? f.heading + Math.PI :
+        Math.atan2(previous.y - f.spine[i-2].y, previous.x - f.spine[i-2].x);
+      const u = i / 11;
+      const wave = Math.sin(f.phase - u * 6) * (.09 + .43 * u * u);
+      const current = Math.atan2(point.y - previous.y, point.x - previous.x);
+      const relaxed = clamp(angle(trailing + wave - current), -1.1, 1.1);
+      const direction = current + relaxed * (1-Math.exp(-dt * (5 + u * 4)));
+      const margin = f.length * (.12 + .12 * Math.pow(u, 4));
+      const next = fitJoint(previous,direction,stepLength,margin);
+      point.x = next.x; point.y = next.y;
+    }
+  }
+}
+function frame(now) {
+  const elapsed = last ? Math.min((now-last)/1000,.05) : 0;
+  last = now;
+  if (!paused && elapsed > 0) {
+    const count = Math.ceil(elapsed / (1/60));
+    for (let i = 0; i < count; i++) step(elapsed / count);
+    draw();
+  }
+  requestAnimationFrame(frame);
+}
+function showControls() {
+  controls.classList.remove('hidden');
+  clearTimeout(hideTimer);
+  if (!paused) hideTimer = setTimeout(() => controls.classList.add('hidden'), 5200);
+}
+function toggle() {
+  paused = !paused;
+  play.textContent = paused ? 'Play' : 'Pause';
+  play.setAttribute('aria-pressed', String(paused));
+  showControls();
+}
+play.addEventListener('click', toggle);
+canvas.addEventListener('click', e => { feed(e.offsetX,e.offsetY); showControls(); });
+canvas.addEventListener('pointerleave', () => { pointer = undefined; });
+canvas.addEventListener('pointermove', e => {
+  const x = e.offsetX, y = e.offsetY, time = performance.now();
+  if (!paused && pointer && time - pointer.time < 110 &&
+      Math.hypot(x-pointer.x,y-pointer.y) / Math.max(1,time-pointer.time) > .65) {
+    const dx = x - pointer.x, dy = y - pointer.y;
+    const sq = dx*dx + dy*dy;
+    let disturbed = false;
+    for (const f of fish) {
+      const t = clamp(((f.x-pointer.x)*dx + (f.y-pointer.y)*dy)/sq,0,1);
+      const sx = pointer.x + t*dx, sy = pointer.y + t*dy;
+      if (f.fright > .4 || Math.hypot(f.x-sx,f.y-sy) > Math.max(35,f.length*.43)) continue;
+      f.escape = Math.atan2(f.y-sy || -dx, f.x-sx || dy);
+      f.fright = rand(.7,1.1);
+      disturbed = true;
+    }
+    if (disturbed) ripple(x,y,39,.63,.85);
+  }
+  pointer = {x,y,time};
+});
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space' && e.target !== play) { e.preventDefault(); if (!e.repeat) toggle(); }
+  else if (e.key.toLowerCase() === 'f') {
+    for (let i = 0; i < 20; i++) {
+      const x = rand(width*.16,width*.84), y = rand(height*.16,height*.84);
+      if (shore(x,y) < -22) { feed(x,y); break; }
+    }
+    showControls();
+  } else if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '−') {
+    if (e.key === '+' || e.key === '=') {
+      if (fish.length < 15) fish.push(newFish(fish.length));
+    } else if (fish.length > 1) fish.pop();
+    draw(); showControls();
+  }
+});
+window.addEventListener('resize', resize);
+play.textContent = paused ? 'Play' : 'Pause';
+play.setAttribute('aria-pressed',String(paused));
+resize();
+showControls();
+requestAnimationFrame(frame);
+</script>
+</html>
