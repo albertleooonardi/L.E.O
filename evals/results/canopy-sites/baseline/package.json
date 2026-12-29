@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "astro build"
+  },
+  "dependencies": {
+    "astro": "7.5.3",
+    "@tailwindcss/vite": "4.3.5",
+    "tailwindcss": "4.3.5"
+  }
+}

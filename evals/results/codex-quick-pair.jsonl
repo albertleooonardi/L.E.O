@@ -1,0 +1,3 @@
+{"task": "duration-quick-fix", "model": "gpt-6.2-sol", "effort": "low"}
+{"pair": 1, "configuration": "baseline", "status": "pass", "seconds": 18.31, "usage": {"input_tokens": 85654, "cached_input_tokens": 79402, "cache_write_input_tokens": 0, "output_tokens": 384, "reasoning_output_tokens": 0}}
+{"pair": 1, "configuration": "leo", "status": "pass", "seconds": 16.68, "usage": {"input_tokens": 73305, "cached_input_tokens": 65740, "cache_write_input_tokens": 0, "output_tokens": 379, "reasoning_output_tokens": 0}}
