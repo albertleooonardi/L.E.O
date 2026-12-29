@@ -10,6 +10,40 @@ L.E.O. chooses checks by task. A landing page calls for rendered layout and inte
 
 L.E.O. runs inside the host agent and requires no separate service or dependencies of its own.
 
+## How the skill works
+
+```mermaid
+flowchart TD
+    A["User brief and acceptance criteria"] --> B["Host loads the L.E.O. skill"]
+    B --> C{"Scope of the work?"}
+    C -->|Small and clear| Q["Quick: make the scoped change"]
+    C -->|Several checks or milestones| L["Long Run: pick the next open criterion"]
+    L --> D{"Would an authorized worker help?"}
+    D -->|Yes| W["Delegate one bounded piece of work"]
+    D -->|No| X["Execute directly"]
+    Q --> V["Run the smallest check that proves the result"]
+    W --> V
+    X --> V
+    V --> T{"Target verified?"}
+    T -->|Yes| F["Report evidence and stop"]
+    T -->|No, next action available| L
+    T -->|No, pause or carry over| P["Save Markdown checkpoint"]
+    P --> R["Resume: compare saved evidence with current files"]
+    R --> L
+```
+
+**The host runs the tools.** L.E.O. supplies the instructions for choosing a check, deciding when to delegate, and knowing when to stop. The same skill can ask for a browser check on a landing page, a rollback test on an inventory API, or a targeted test on a small fix.
+
+**The workflow branches based on evidence.** A small change can finish after one check. A larger change keeps working on unresolved acceptance criteria, with delegation only when the host allows it and a bounded handoff helps. Review and Review Plan use the same criteria to identify gaps in a diff or specification. Multitask also checks that the independent pieces work together.
+
+**Continuity lives in a Markdown checkpoint.** At a handoff, save the target, passed checks, their dependencies, and the next action. Resume uses that file and the current workspace. It rechecks evidence affected by changes and reuses the rest. Compact refreshes the checkpoint, with native compaction dependent on the host. Status reads the saved evidence and reports what remains.
+
+## What the benchmarks show
+
+Plain Codex used fewer total tokens in most of the recorded paired runs. One early Quick pair went the other way. The larger paired tasks tied on their scored functional checks, while visual preference was left separate. The results so far support testing L.E.O.'s workflow and handoff behavior. They do not establish reliable token savings or better creative output.
+
+To see whether that holds with Claude, run the [manual Claude Code comparison](evals/claude-code-manual.md) with the same model and brief in a fresh plain session and a fresh L.E.O. session.
+
 ## Codex benchmark
 
 Both Codex configurations passed the same external checks for a parser fix using `gpt-6.2-sol` at low reasoning effort.
@@ -83,17 +117,32 @@ All three builds passed **11 of 11** checks, including the new SQLite write-fail
 
 [Retest results and generated apps](evals/results/codex-reservations-retest.md) · [Raw traces](evals/results/codex-reservations-retest.jsonl)
 
-### Animated ASCII koi pond
+The [earlier Codex koi pond benchmark](evals/results/codex-koi-pond.md) includes its own video, browser observations, and token records.
 
-Both builds delivered a standalone HTML canvas animation from the same koi pond brief. In a one-minute Chrome observation, both showed six moving 12-point-spine fish, rendered about 60 redraws per second, and responded to feeding, a fast pointer sweep, pause, count changes, resize, and reduced motion. The browser recorded no console errors or external requests.
+## Claude Code comparison — Animated ASCII koi pond
 
-| Configuration | Total tokens | Agent time |
+[Watch the 16-second side-by-side video](evals/results/claude-koi-comparison/koi-side-by-side.webm). Plain Claude Code is on the left and Claude Code with L.E.O. is on the right. Both ponds use the same viewport, with a food drop six seconds into the clip. The plain version has larger koi and heavier shadows. The L.E.O. version has darker water and brighter tail strokes.
+
+| Configuration | Reported total tokens | Reported time |
 | --- | ---: | ---: |
-| Plain Codex | 1,183,582 | 364.66 s |
-| Lean L.E.O. | 1,358,478 | 402.22 s |
+| Plain Claude Code | 2,052,931 | 15m 32s |
+| Claude Code with L.E.O. | 2,114,125 | ~11m 23s |
 
-Lean L.E.O. used **14.78% more total tokens** with the same observed interaction results in this pair. The animation styles differ. Plain Codex drew a denser water texture and a rounded stone edge. L.E.O. drew sparser water and longer tail strokes.
+The L.E.O. log reports **2.98% more tokens** and approximately **4m 9s less time**. The plain run includes an interrupted attempt, and the L.E.O. run continued an existing session. These differences describe the recorded runs.
 
-[![Watch the edited side-by-side koi comparison](evals/results/koi-ponds/koi-side-by-side.png)](evals/results/koi-ponds/koi-side-by-side.webm)
+[Plain app](no-leo-skill/index.html) · [L.E.O. app](use-leo-skill/index.html) · [Plain token log](no-leo-skill/TOKEN_USAGE.md) · [L.E.O. token log](use-leo-skill/TOKEN_USAGE.md) · [Browser observations](evals/results/claude-koi-comparison/browser.jsonl)
 
-[Play or download the WebM](evals/results/koi-ponds/koi-side-by-side.webm) · [Comparison report, screenshots, and both HTML files](evals/results/codex-koi-pond.md) · [Raw token records](evals/results/codex-koi-pond.jsonl) · [Browser observations](evals/results/codex-koi-pond-browser.jsonl)
+## Claude Code comparison — Last Train to Aonami
+
+Both Astro and Tailwind projects built successfully. Chrome verified Dusk, Night, and Dawn, the 390px layout, and reduced-motion startup with working Play and Pause.
+
+| Configuration | Reported total tokens | Reported time |
+| --- | ---: | ---: |
+| Plain Claude Code | 2,286,820 | 9m 46s |
+| Claude Code with L.E.O. | 1,185,543 | 4m 13s |
+
+The L.E.O. log reports **48.16% fewer tokens** and **5m 33s less elapsed time**. This was a manual comparison with different session history and reporting boundaries. The L.E.O. run followed an earlier build of the same brief and reused some work, so the figures do not establish a token saving attributable to the skill.
+
+[![Play the side-by-side Aonami recording](evals/results/claude-aonami-comparison/side-by-side-dusk.png)](evals/results/claude-aonami-comparison/aonami-side-by-side.webm)
+
+[Play or download the video](evals/results/claude-aonami-comparison/aonami-side-by-side.webm) · [All scene and mobile screenshots, calculations, and browser checks](evals/results/claude-aonami-comparison/README.md)

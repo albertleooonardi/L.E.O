@@ -1,0 +1,38 @@
+---
+/* A two-car local train. 880 units long; y=0 is the roof, y=140 the rail. */
+const doors = [70, 330];
+const windows = [118, 168, 218, 268];
+---
+<g>
+  {[0, 442].map((x, car) => (
+    <g transform={`translate(${x})`}>
+      <!-- underframe and wheels -->
+      <path class="train-dark" d="M16 108H422V122H16Z" />
+      {[70, 118, 322, 370].map((w) => <circle class="train-dark" cx={w} cy="126" r="14" />)}
+      {[70, 118, 322, 370].map((w) => <circle class="train-band" cx={w} cy="126" r="4" />)}
+      <path class="train-dark" d="M165 116H275V134H165Z" />
+      <!-- body: the front car has a raked nose -->
+      <path class="train" d={car ? 'M0 6H398Q418 6 424 28L438 74V112H0Z' : 'M14 6H438V112H0V20Q0 6 14 6Z'} />
+      <path class="train-band" d={car ? 'M0 25H423L434 62H0Z' : 'M0 25H438V62H0Z'} />
+      <path class="train-band" d="M0 89H438V94H0Z" />
+      <path class="train-dark" d={car ? 'M0 0H396Q410 0 414 8H0Z' : 'M14 0H438V8H4Q6 0 14 0Z'} />
+      {windows.map((w) => <rect class="window" x={w} y="30" width="42" height="27" rx="3" />)}
+      {doors.map((d) => (
+        <g>
+          <rect class="train" x={d} y="22" width="38" height="86" />
+          <rect class="window" x={d + 4} y="29" width="13" height="33" rx="2" />
+          <rect class="window" x={d + 21} y="29" width="13" height="33" rx="2" />
+          <path class="train-dark" d={`M${d + 18} 22h2V108h-2Z`} />
+        </g>
+      ))}
+      {car ? <path class="window" d="M384 30H413L423 58H384Z" /> : <rect class="window" x="14" y="30" width="42" height="27" rx="3" />}
+      <rect class="window" x={car ? 14 : 382} y="30" width="42" height="27" rx="3" />
+      <path class="train-dark" d="M180-9H262V0H180Z" />
+    </g>
+  ))}
+  <path class="train-dark" d="M438 14H442V112H438Z" />
+  <!-- pantograph, touching the contact wire -->
+  <path class="train-line" d="M92 0L128-24L98-47M80-48H118" />
+  <circle class="glint" cx="872" cy="80" r="7" />
+  <path class="only-night glint" opacity=".3" d="M880 74L1240 40V150L880 88Z" style="fill-opacity:.2" />
+</g>

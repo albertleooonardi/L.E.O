@@ -1,0 +1,10 @@
+---
+/* 青波, drawn as strokes so it looks the same on every system.
+   Renders a <g> for use inside an <svg>: 212 units wide, 100 high. */
+const ao = 'M18 14H82M24 28H76M6 43H94M50 3V43M27 98Q29 90 29 80V55H74V88Q74 96 62 95M29 68H74M29 81H74';
+const nami = 'M12 8L25 18M5 34L19 43M8 96L25 62M38 23H91L85 39M38 23V52Q38 78 25 96M63 4V49M38 49H82Q73 80 38 96M48 55Q62 85 95 95';
+---
+<g fill="none" stroke="currentColor" stroke-width="8.5">
+  <path d={ao} />
+  <path d={nami} transform="translate(112)" />
+</g>

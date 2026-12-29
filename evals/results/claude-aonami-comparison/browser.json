@@ -1,0 +1,70 @@
+{
+  "sceneStates": [
+    {
+      "scene": "dusk",
+      "states": [
+        {
+          "scene": "dusk",
+          "active": "dusk",
+          "trains": 6
+        },
+        {
+          "scene": "dusk",
+          "active": "dusk",
+          "trains": 1
+        }
+      ]
+    },
+    {
+      "scene": "night",
+      "states": [
+        {
+          "scene": "night",
+          "active": "night",
+          "trains": 6
+        },
+        {
+          "scene": "night",
+          "active": "night",
+          "trains": 1
+        }
+      ]
+    },
+    {
+      "scene": "dawn",
+      "states": [
+        {
+          "scene": "dawn",
+          "active": "dawn",
+          "trains": 6
+        },
+        {
+          "scene": "dawn",
+          "active": "dawn",
+          "trains": 1
+        }
+      ]
+    }
+  ],
+  "comparisonErrors": [],
+  "mobile": [
+    {
+      "arm": "no-leo-skill",
+      "fits390px": true,
+      "reduced_motion_initial": "paused",
+      "after_play": "playing",
+      "after_pause": "paused",
+      "pageErrors": [],
+      "remoteAssets": []
+    },
+    {
+      "arm": "use-leo-skill",
+      "fits390px": true,
+      "reduced_motion_initial": "paused",
+      "after_play": "playing",
+      "after_pause": "paused",
+      "pageErrors": [],
+      "remoteAssets": []
+    }
+  ]
+}

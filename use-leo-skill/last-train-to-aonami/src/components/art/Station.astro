@@ -1,0 +1,39 @@
+---
+import Kanji from './Kanji.astro';
+const lamps = [404, 902];
+---
+<div class="layer">
+  <svg viewBox="0 0 1200 900" aria-hidden="true">
+    <defs><radialGradient id="glow"><stop offset="0" stop-color="#fbe3a0" stop-opacity=".9" /><stop offset=".3" stop-color="#f8ca6c" stop-opacity=".32" /><stop offset="1" stop-color="#f8ca6c" stop-opacity="0" /></radialGradient></defs>
+    {/* platform on its own piles */}
+    <g stroke="var(--line)" stroke-width="10">{[390, 510, 630, 750, 870].map((x) => <path d={`M${x + 20} 590V672`} />)}</g>
+    <g fill="var(--glint)" opacity=".8">{[410, 530, 650, 770, 890].map((x) => <path d={`M${x - 26} 672h52l-9 5h-34z`} />)}</g>
+    <path fill="var(--deck)" d="M344 580L376 560H928L948 580Z" /><path fill="var(--deck-side)" d="M344 580H948V598H344Z" />
+    <path fill="var(--color-vermilion)" d="M372 563H931L934 567H366Z" />
+    <path fill="none" stroke="var(--line)" stroke-width="4" stroke-linejoin="round" d="M344 580L376 560H928L948 580V598H344ZM344 580H948" />
+
+    {/* shelter */}
+    <path fill="var(--line)" d="M704 470h7v104h-7zM856 470h7v104h-7zM730 546h108v7H730zM738 553h6v20h-6zM824 553h6v20h-6zM730 526h108v6H730z" />
+    <path fill="var(--color-vermilion)" d="M680 470L704 440H864L888 470V478H680Z" /><path fill="none" stroke="var(--line)" stroke-width="2.400" d="M682 472L706 442H866L890 472V480H682ZM682 472H890M736 442L722 472M784 442V472M832 442L846 472" />
+    <circle cx="784" cy="497" r="11" fill="var(--cream)" stroke="var(--line)" stroke-width="3.500" /><path d="M784 480v6M784 497v-7M784 497l5 3" stroke="var(--line)" stroke-width="2.200" />
+
+    {/* station sign */}
+    <path fill="var(--line)" d="M488 540h7v36h-7zM617 540h7v36h-7z" />
+    <path fill="var(--color-vermilion)" d="M480 454h156v96H480z" /><rect x="475" y="449" width="156" height="96" fill="#f8efda" stroke="#16284a" stroke-width="4" />
+    <path fill="#4f8a88" d="M477 531h152v12H477z" />
+    <g color="#16284a"><Kanji x="506" y="456" width="94" height="44" /></g>
+    <text x="553" y="524" text-anchor="middle" font-size="25" font-weight="600" fill="#16284a">Aonami</text>
+
+    {/* two people waiting */}
+    <g fill="var(--line)"><path d="M651 574v-28l-5-3q0-26 8-31h12q8 5 8 31l-5 3v28h-7v-26h-4v26zM653 504a7 7.500 0 1 0 14 0a7 7.500 0 1 0-14 0z" /></g>
+    <path fill="var(--color-vermilion)" d="M676 556h15v18h-15z" /><path fill="none" stroke="var(--line)" stroke-width="2.600" d="M676 556h15v18h-15zM680 556v-5h7v5" />
+
+    {/* lamps */}
+    <g fill="none" stroke="var(--line)" stroke-width="5.500">{lamps.map((x) => <path d={`M${x} 574V446Q${x} 436 ${x + 10} 436H${x + 20}`} />)}</g>
+    {lamps.map((x) => <path d={`M${x + 12} 437h22l-4 10h-14z`} fill="var(--cream)" stroke="var(--line)" stroke-width="2.500" />)}
+    <g class="lit">
+      {lamps.map((x) => <g><circle cx={x + 23} cy="446" r="100" fill="url(#glow)" /><ellipse cx={x + 23} cy="574" rx="80" ry="13" fill="url(#glow)" /><ellipse cx={x + 23} cy="700" rx="34" ry="60" fill="url(#glow)" opacity=".5" /></g>)}
+      <circle cx="784" cy="497" r="62" fill="url(#glow)" opacity=".8" />
+    </g>
+  </svg>
+</div>

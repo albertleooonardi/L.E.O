@@ -1,0 +1,12 @@
+---
+import Kanji from '../art/Kanji.astro';
+const { sky, class: extra } = Astro.props;
+---
+<section class:list={['flex items-center gap-4 lg:flex-col lg:items-start lg:gap-6', extra]} aria-label="Station">
+  <Kanji class="h-10 shrink-0 text-vermilion lg:hidden" />
+  <Kanji vertical class="hidden shrink-0 text-vermilion lg:block lg:h-[clamp(9rem,30vh,17rem)]" />
+  <div class="leading-snug lg:text-lg lg:leading-snug">
+    <p>Last local, three cars</p>
+    <p data-sky aria-live="polite">{sky}</p>
+  </div>
+</section>

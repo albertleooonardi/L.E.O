@@ -1,0 +1,12 @@
+---
+/* A scene switch with a thumbnail of its sky, disc and sea. */
+interface Props { id: string; label: string; colors: [string, string, string]; cy: number; caption: string; active?: boolean }
+const { id, label, colors, cy, caption, active = false } = Astro.props;
+---
+<button type="button" data-scene-button={id} data-caption={caption} aria-pressed={active ? 'true' : 'false'}
+  class="flex min-h-12 flex-1 cursor-pointer items-center justify-center gap-2.5 border-2 border-ink px-3 text-lg font-semibold -ml-0.5 first:ml-0 hover:bg-paper-deep focus-visible:z-10 focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-vermilion aria-pressed:bg-ink aria-pressed:text-paper lg:flex-none lg:px-4">
+  <svg class="size-6 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+    <path fill={colors[0]} d="M0 0H24V24H0Z" /><circle cx="12" cy={cy} r="6.5" fill={colors[1]} /><path fill={colors[2]} d="M0 16H24V24H0Z" />
+  </svg>
+  {label}
+</button>

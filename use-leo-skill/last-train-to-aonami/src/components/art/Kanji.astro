@@ -1,0 +1,8 @@
+---
+// 青波 drawn as strokes, so no Japanese font is needed. Takes the text colour.
+const { vertical = false, ...rest } = Astro.props;
+---
+<svg viewBox={vertical ? '0 0 100 212' : '0 0 212 100'} fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round" role="img" aria-label="青波" {...rest}>
+  <path d="M17 13H83M22 28H78M6 44H94M50 3V44M28 57V74C28 85 25 91 18 97M28 57H73V88C73 94 70 95 60 94M28 69H73M28 81H73" />
+  <path transform={vertical ? 'translate(0 112)' : 'translate(112 0)'} d="M9 9L23 19M4 35L18 45M6 94C14 84 19 74 23 61M37 23H92L86 38M37 23V48C37 68 34 82 24 95M63 4V48M37 48H82C76 70 60 87 38 96M48 58C57 76 72 89 95 95" />
+</svg>

@@ -1,0 +1,42 @@
+---
+import Kanji from './Kanji.astro';
+---
+<!-- Platform -->
+<path class="platform-side" d="M690 782H1600V900H742Z" />
+<path class="platform" d="M676 766H1600V830H716Z" />
+<path class="platform-edge" d="M676 766H1600V776H682Z" />
+<path class="platform-edge" d="M700 800H1600V806H703Z" stroke-dasharray="8" />
+<path class="hill-dots" fill-opacity=".9" d="M716 830H1600V836H720Z" />
+
+<!-- Shelter -->
+<g>
+  <path class="iron" d="M1276 610H1288V806H1276ZM1512 610H1524V806H1512Z" />
+  <path class="wire" stroke-width="6" d="M1282 650L1322 612M1518 650L1478 612" />
+  <path class="iron" d="M1226 604H1574V614H1226Z" />
+  <path class="roof" d="M1212 604L1244 566H1556L1588 604Z" />
+  <path fill="url(#dots-land)" d="M1212 604L1244 566H1556L1588 604Z" opacity=".5" />
+  <path class="iron" d="M1340 768H1462V777H1340ZM1350 777H1358V806H1350ZM1444 777H1452V806H1444ZM1340 738H1462V750H1340ZM1350 750H1356V768H1350ZM1446 750H1452V768H1446Z" />
+  <circle class="platform-edge" cx="1400" cy="622" r="9" />
+</g>
+<!-- Platform lamp -->
+<path class="iron" d="M776 634H784V806H776ZM748 628H812L802 640H758Z" />
+<rect class="platform-edge" x="764" y="640" width="32" height="6" />
+
+<!-- Lamp light, night only -->
+<g class="only-night">
+  <path fill="url(#lamp)" d="M760 646H800L856 812H704Z" />
+  <path fill="url(#lamp)" d="M1386 628H1414L1516 812H1284Z" />
+  <circle class="window" cx="1400" cy="622" r="10" />
+  <rect class="window" x="762" y="639" width="36" height="9" />
+</g>
+
+<!-- Station sign -->
+<g>
+  <path class="iron" d="M846 760H856V874H846ZM1034 760H1044V874H1034Z" />
+  <rect class="iron" x="830" y="738" width="230" height="100" />
+  <rect x="835" y="743" width="220" height="90" fill="#f3ead6" />
+  <rect x="835" y="811" width="220" height="13" fill="#2f6f73" />
+  <rect x="921" y="811" width="48" height="13" fill="#d8432b" />
+  <g color="#17263f" transform="translate(853 756) scale(.42)"><Kanji /></g>
+  <text x="955" y="789" fill="#17263f" font-size="29" font-weight="600" font-family="Barlow Semi Condensed, Arial Narrow, sans-serif" textLength="84">Aonami</text>
+</g>
