@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASCII koi pond</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #03121a; }
+  canvas { display: block; position: fixed; inset: 0; touch-action: none; cursor: crosshair; }
+  #hint, #play { font-family: Menlo, Consolas, "DejaVu Sans Mono", monospace; position: fixed; left: 50%; transform: translateX(-50%); }
+  #hint { bottom: 48px; width: max-content; box-sizing: border-box; max-width: calc(100vw - 80px); padding: 5px 12px; font-size: 12px; line-height: 1.4;
+    text-align: center; white-space: pre-wrap; color: #cfe3e2; background: rgba(3, 18, 26, .85); border-radius: 4px;
+    pointer-events: none; opacity: 0; transition: opacity 1.2s; }
+  #hint.on { opacity: 1; }
+  #play { top: 48px; padding: 9px 18px; font-size: 14px; color: #ffe9c4; background: #0c2a33;
+    border: 1px solid #55797c; border-radius: 4px; cursor: pointer; }
+  #play:focus-visible { outline: 2px solid #ffc861; outline-offset: 2px; }
+  #play[hidden] { display: none; }
+</style>
+</head>
+<body>
+<canvas id="pond" role="img" aria-label="Animated ASCII art koi swimming in a stone-edged pond"></canvas>
+<button id="play" type="button" hidden>Play</button>
+<div id="hint"></div>
+<script>
+'use strict';
+/* ======================== SETTINGS ========================
+   Lengths are CSS pixels, times are seconds. */
+const SETTINGS = {
+  fishCount: 6,          // koi at start on a desktop
+  fishCountPhone: 3,     // koi at start on a small screen
+  maxFish: 15,
+  charSize: 10,          // font size; larger = chunkier and faster
+  charSizePhone: 11,
+  fishSize: 0.31,        // length of the biggest koi, as a share of the pond's scale
+  speed: 1,              // 0.5 = sleepy, 2 = lively
+  hintSeconds: 6,        // how long the line of controls stays up
+  scareSpeed: 900,       // pointer speed (px/s) that startles a koi
+  scareRadius: 110,      // how close the pointer has to be
+  foodSeconds: 40,       // uneaten food dissolves after this
+  colours: {
+    background: '#03121a',
+    water:  ['#0d3440', '#12434f', '#1a5661'],
+    ripple: ['#15424d', '#24626c', '#3f8d95', '#79c4c6'],      // faint to bright
+    shadow: '#0a2731',
+    // body colours: [centre, middle, rim, fins]
+    white:  ['#fffaf0', '#e6dfd2', '#a9aaa6', '#8d9a9b'],
+    orange: ['#ff8a1f', '#ee6d10', '#ad4a0c', '#b8642a'],
+    red:    ['#ff4030', '#dd2a20', '#961c18', '#a8443c'],
+    black:  ['#59616e', '#454c59', '#333944', '#4a5160'],
+    gold:   ['#ffd84a', '#efb92a', '#ab7d18', '#b89034'],
+    eye: '#2f6f94', eyeLight: '#e8e4d0',
+    food: '#ffcf8a',
+    lily:   ['#1f6b35', '#2f8a45', '#4fae5a', '#8fd07a'],
+    flower: ['#ff9fc4', '#ffe0ec', '#ffd84a'],
+    stone:  ['#2b3234', '#465053', '#687376', '#929c9b'],
+    moss:   '#48683f',
+  },
+};
+/* ========================================================== */
+
+const TAU = Math.PI * 2;
+const clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const rand = (lo, hi) => lo + Math.random() * (hi - lo);
+const wrap = a => { a = (a + Math.PI) % TAU; return (a < 0 ? a + TAU : a) - Math.PI; };
+const hash = (x, y) => { let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+
+// Flatten the colours into one numbered palette, so a cell stores a small number.
+const palette = [], C = {};
+for (const [name, value] of Object.entries(SETTINGS.colours)) {
+  C[name] = palette.length;
+  palette.push(...[].concat(value));
+}
+
+const canvas = document.getElementById('pond');
+const ctx = canvas.getContext('2d', { alpha: false });
+const hint = document.getElementById('hint');
+const playButton = document.getElementById('play');
+
+/* ---------- grid ---------- */
+let W, H, dpr, cw, ch, baseline, cols, rows, fontPx, extraSize = 0;
+let chars, colour, staticCells, waterMask, hashes;
+let pond;                       // inner rounded rectangle { x, y, hx, hy, r }
+let pads = [];
+const isSmall = () => Math.min(innerWidth, innerHeight) < 560;
+
+function put(i, char, col) { chars[i] = char.charCodeAt(0); colour[i] = col; }
+
+// Negative inside the pond, zero at the waterline, positive on the stones.
+function pondDistance(x, y) {
+  const qx = Math.abs(x - pond.x) - pond.hx + pond.r, qy = Math.abs(y - pond.y) - pond.hy + pond.r;
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - pond.r;
+}
+function inward(x, y) {
+  const gx = pondDistance(x - 1, y) - pondDistance(x + 1, y), gy = pondDistance(x, y - 1) - pondDistance(x, y + 1);
+  const n = Math.hypot(gx, gy) || 1;
+  return [gx / n, gy / n];
+}
+
+// The stroke that best matches a direction (screen coordinates, y down).
+function stroke(angle) {
+  const a = ((angle % Math.PI) + Math.PI) % Math.PI;
+  return a < 0.32 || a > 2.82 ? '-' : a < 1.22 ? '\\' : a < 1.92 ? '|' : '/';
+}
+
+function buildGrid() {
+  W = Math.max(innerWidth, 120); H = Math.max(innerHeight, 120);
+  dpr = Math.min(devicePixelRatio || 1, 3);
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+
+  // Very large windows get larger characters, so the number of cells stays reasonable.
+  fontPx = (isSmall() ? SETTINGS.charSizePhone : SETTINGS.charSize) * Math.max(1, Math.sqrt(W * H / 1.7e6)) + extraSize;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.font = `bold ${fontPx}px Menlo, Consolas, "DejaVu Sans Mono", "Courier New", monospace`;
+  ctx.textBaseline = 'alphabetic';
+  const m = ctx.measureText('M'.repeat(40));
+  const up = m.fontBoundingBoxAscent || fontPx * 0.93, down = m.fontBoundingBoxDescent || fontPx * 0.24;
+  cw = m.width / 40; ch = up + down; baseline = up;
+  cols = Math.ceil(W / cw); rows = Math.ceil(H / ch);
+  chars = new Uint16Array(cols * rows); colour = new Uint8Array(cols * rows);
+  hashes = new Float32Array(cols * rows); waterMask = new Uint8Array(cols * rows);
+
+  const edge = clamp(Math.min(W, H) * 0.058, 24, 60);
+  const hx = W / 2 - edge, hy = H / 2 - edge;
+  pond = { x: W / 2, y: H / 2, hx, hy, r: Math.min(hx, hy) * 0.42 };
+  buildScenery(edge);
+}
+
+function buildScenery(edge) {
+  const scale = Math.min(W, H, 1000);
+  pads = [[.15, .27, .078, .5], [.235, .16, .055, 2.2], [.865, .70, .083, 3.6], [.775, .845, .057, 5.2], [.70, .15, .05, 1.2]]
+    .map(([x, y, r, notch], i) => ({ x: x * W, y: y * H, r: Math.max(r * scale, 24), notch, flower: i === 0 || i === 3 }));
+
+  // Stones are the nearest-seed regions around seeds scattered on the border.
+  const seeds = [], size = edge * 1.05;
+  for (let y = -size / 2, j = 0; y < H + size; y += size * 0.8, j++)
+    for (let x = -size / 2, i = 0; x < W + size; x += size * 1.25, i++) {
+      const sx = x + (j % 2) * size * 0.6 + (hash(i, j) - .5) * size * 0.5, sy = y + (hash(j, i + 99) - .5) * size * 0.35;
+      if (pondDistance(sx, sy) > -size) seeds.push([sx, sy, hash(i + 7, j + 3)]);
+    }
+  staticCells = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const i = r * cols + c, x = (c + .5) * cw, y = (r + .5) * ch;
+    hashes[i] = hash(c, r);
+    const d = pondDistance(x, y) + 3 * Math.sin(x * .031 + 1) * Math.sin(y * .037 + 2);
+    if (d > 0) {
+      let a = 1e9, b = 1e9, seed = null;
+      for (const s of seeds) {
+        const e = Math.hypot((x - s[0]) * .8, y - s[1]);
+        if (e < a) { b = a; a = e; seed = s; } else if (e < b) b = e;
+      }
+      const light = ((seed[0] - x) * .6 + (seed[1] - y)) / size;   // lit from the top left
+      const tone = seed[2] < .3 ? 0 : seed[2] < .75 ? 1 : 2;                             // each stone has its own grey
+      if (b - a < size * .15) staticCells.push([i, hashes[i] < .3 ? ',' : '.', hashes[i] < .45 ? C.moss : C.stone]);
+      else staticCells.push([i, light > .3 ? '@' : light > -.3 ? '#' : '%', C.stone + clamp(tone + (light > .3 ? 1 : light > -.3 ? 0 : -1), 0, 3)]);
+      continue;
+    }
+    waterMask[i] = 1;
+    for (const p of pads) {
+      const dx = x - p.x, dy = y - p.y, dist = Math.hypot(dx, dy), q = dist / p.r;
+      if (q > 1) continue;
+      const a = Math.atan2(dy, dx), off = Math.abs(wrap(a - p.notch));
+      if (off < .24 && q > .12) continue;                                  // the notch
+      if (p.flower && dist < p.r * .36) {
+        staticCells.push([i, q < .13 ? 'o' : q < .26 ? '@' : '*', q < .13 ? C.flower + 2 : q < .26 ? C.flower + 1 : C.flower]);
+      } else if (q > .86) staticCells.push([i, 'o', C.lily + 2]);
+      else {
+        const vein = Math.abs(wrap((a - p.notch) * 9)) / 9 * dist < cw * .55 && q > .2;
+        staticCells.push([i, vein ? stroke(a) : q < .5 ? '%' : '&', vein ? C.lily + 3 : q < .5 ? C.lily + 1 : C.lily]);
+      }
+      break;
+    }
+  }
+}
+
+/* ---------- koi ---------- */
+const POINTS = 12;              // spine points
+const BODY_END = 0.76;          // the body stops here; the rest of the spine is tail fin
+// Half-width along the body (0 = nose, 1 = root of the tail), relative to the widest part.
+const PROFILE = [.42, .70, .88, .98, 1, .98, .93, .85, .74, .62, .49, .37, .28, .24];
+function bodyWidth(s) {
+  const p = clamp(s, 0, 1) * (PROFILE.length - 1), i = Math.min(p | 0, PROFILE.length - 2);
+  return lerp(PROFILE[i], PROFILE[i + 1], p - i);
+}
+// Patches are ellipses in body coordinates: [along, across, length, width].
+const KINDS = [
+  { base: 'white',  patch: 'orange', size: 1.00, spots: [[.13, 0, .10, .75], [.42, .35, .15, 1.0], [.74, -.25, .12, 1.0]] },
+  { base: 'white',  patch: 'red',    size: 0.88, spots: [[.17, .1, .12, .8], [.50, -.3, .14, 1.05], [.83, .2, .09, 1.1]] },
+  { base: 'orange', patch: 'black',  size: 0.94, spots: [[.27, -.6, .10, .8], [.47, .5, .11, .8], [.68, -.3, .10, .9], [.90, .2, .06, 1.1]] },
+  { base: 'gold',   patch: 'gold',   size: 0.80, spots: [] },
+  { base: 'white',  patch: 'red',    size: 0.72, spots: [[.13, 0, .085, .62]] },
+  { base: 'orange', patch: 'white',  size: 0.66, spots: [[.36, .5, .10, .8], [.64, -.4, .13, .9]] },
+  { base: 'black',  patch: 'orange', size: 0.84, spots: [[.14, 0, .10, .7], [.40, -.4, .13, .85], [.70, .3, .12, .9]] },
+];
+let koi = [], food = [], ripples = [], time = 0, nextKind = 0;
+
+const fishLength = size => size * SETTINGS.fishSize * clamp(Math.min(W, H) * 1.02, 330, 900) * (isSmall() ? 1.6 : 1);
+
+function makeKoi(x, y, heading) {
+  const kind = KINDS[nextKind % KINDS.length], n = nextKind++;
+  const size = kind.size * (n < KINDS.length ? 1 : rand(.8, 1.05));
+  const f = { kind, size, flip: n % 2 ? -1 : 1, x, y, heading, turn: 0, v: 0, phase: rand(0, TAU), paddle: rand(0, TAU),
+    wander: 0, burst: false, timer: rand(.3, 4), pace: rand(.88, 1.12), fear: 0, fleeX: 0, fleeY: 0, side: n % 2 ? 1 : -1,
+    full: 0, look: rand(0, .1), detour: null, shown: 0, leaving: false, chain: [], pose: [], angles: [], cells: [] };
+  resizeKoi(f);
+  f.v = f.L * .2;
+  for (let i = 0; i < POINTS; i++) {
+    f.chain.push({ x: x - Math.cos(heading) * f.seg * i, y: y - Math.sin(heading) * f.seg * i });
+    f.pose.push({ x: 0, y: 0 });
+  }
+  return f;
+}
+function resizeKoi(f) { f.L = fishLength(f.size); f.seg = f.L / (POINTS - 1); f.half = f.L * .112; }
+
+// If the body doesn't fit where it is, turn the whole koi about its nose to the roomiest angle.
+function fitInside(f) {
+  const turned = (p, a) => {
+    const c = Math.cos(a), s = Math.sin(a), ux = p.x - f.x, uy = p.y - f.y;
+    return { x: f.x + ux * c - uy * s, y: f.y + ux * s + uy * c };
+  };
+  const worst = a => Math.max(...f.chain.map(p => { const q = turned(p, a); return pondDistance(q.x, q.y); }));
+  if (worst(0) < -f.half) return;
+  let best = 0;
+  for (let a = 0; a < TAU; a += TAU / 24) if (worst(a) < worst(best)) best = a;
+  f.chain = f.chain.map(p => turned(p, best));
+  f.heading = wrap(f.heading + best);
+  for (let i = 1; i < POINTS; i++) f.angles[i] += best;
+}
+
+function spawnKoi() {
+  let best = null, score = -1;
+  for (let k = 0; k < 40; k++) {
+    const x = rand(.12, .88) * W, y = rand(.15, .85) * H;
+    if (pondDistance(x, y) > -Math.min(W, H) * .16) continue;
+    let d = 1e9;
+    for (const o of koi) for (const p of [o.chain[0], o.chain[6], o.chain[11]]) d = Math.min(d, Math.hypot(p.x - x, p.y - y));
+    if (d > score) { score = d; best = [x, y]; }
+  }
+  const [x, y] = best || [W / 2, H / 2];
+  // Face along the pond's middle, so that the tail starts inside the pond too.
+  const a = Math.atan2(y - H / 2, x - W / 2) + Math.PI / 2 * (Math.random() < .5 ? 1 : -1) + rand(-.4, .4);
+  const f = makeKoi(x, y, a);
+  fitInside(f);
+  koi.push(f);
+}
+const liveKoi = () => koi.filter(f => !f.leaving);
+
+// Avoiding the other koi: try several curves ahead, from hard left to hard right, and take the
+// clearest one that is still close to where the koi wants to go. null = no detour needed.
+const DETOURS = [null, 0, -.35, .35, -.7, .7, -1, 1];
+function choosePath(f, wanted, limit) {
+  const v = Math.max(f.v, f.L * .1), wish = wanted / (limit || 1);
+  // A koi after food only needs a clear way as far as the food, and may go nearer the stones.
+  const steps = f.chasing ? clamp(Math.ceil(f.toFood / (f.L * .2)), 1, 7) : 7, berth = f.half * (f.chasing ? 1.2 : 1.6);
+  let best = 1e9, choice = null;
+  for (const option of DETOURS) {
+    const turn = option === null ? wish : option;
+    let cost = (turn - wish) ** 2 * .35 + (option === f.detour ? 0 : .06);      // stick with a choice, no dithering
+    let x = f.x, y = f.y, a = f.heading;
+    for (let k = 1; k <= steps; k++) {
+      const go = f.L * .2, t = Math.min(k * go / v, 2);
+      a += turn * limit / v * go / 2; x += Math.cos(a) * go; y += Math.sin(a) * go; a += turn * limit / v * go / 2;
+      const weight = 1.25 - k * .12, wall = (pondDistance(x, y) + berth) / f.half;
+      if (wall > 0) cost += Math.min(wall, 3) * 2.5 * weight;
+      for (const o of koi) {
+        if (o === f) continue;
+        const mx = Math.cos(o.heading) * o.v * t, my = Math.sin(o.heading) * o.v * t, room = (f.half + o.half) * 1.9;
+        if (Math.abs(o.x + mx - x) > o.L + room || Math.abs(o.y + my - y) > o.L + room) continue;
+        let d = room;
+        for (let i = 0; i < POINTS; i += 2) d = Math.min(d, Math.hypot(o.chain[i].x + mx - x, o.chain[i].y + my - y));
+        cost += (1 - d / room) * 4 * weight * (f.chasing || f.fear ? .5 : 1);
+      }
+    }
+    if (cost < best) { best = cost; choice = option; }
+  }
+  f.detour = choice;
+}
+
+function steer(f, dt) {
+  const hx = Math.cos(f.heading), hy = Math.sin(f.heading), L = f.L;
+  // Rhythm: a short burst, then a long glide.
+  if ((f.timer -= dt) <= 0) { f.burst = !f.burst; f.timer = f.burst ? rand(.5, 1.1) : rand(2.2, 5.5); }
+  let speed = L * (f.burst ? .62 : .17) * f.pace, minRadius = .30 * L;
+
+  f.wander += -f.wander * .55 * dt + (Math.random() - .5) * 1.9 * Math.sqrt(dt);
+  let dx = Math.cos(f.heading + f.wander), dy = Math.sin(f.heading + f.wander);
+
+  // Food: go for the nearest piece; the longer it floats, the further it is noticed.
+  f.full = Math.max(0, f.full - dt);
+  f.chasing = false;
+  if (f.fear < .15 && !f.full && !f.leaving) {
+    let target = null, best = Math.max(260, Math.min(W, H) * .42);
+    for (const p of food) {
+      const d = Math.hypot(p.x - f.x, p.y - f.y) - p.age * 25;
+      if (d < best) { best = d; target = p; }
+    }
+    if (target) {
+      const ex = target.x - f.x, ey = target.y - f.y, d = Math.hypot(ex, ey) || 1;
+      minRadius = .17 * L; f.chasing = true; f.toFood = d;
+      const s = hx * ey - hy * ex > 0 ? 1 : -1;       // which side the food is on
+      const tooTight = Math.hypot(target.x - (f.x - hy * s * minRadius), target.y - (f.y + hx * s * minRadius)) < minRadius * .97;
+      // Inside the turning circle it can't be reached, so swim past and come round again.
+      if (!tooTight || d < f.half * 1.5) { dx = ex / d * 2.6; dy = ey / d * 2.6; } else { dx = hx; dy = hy; }
+      speed = L * clamp(d / L * 1.1, .34, .85);
+    }
+  }
+
+  if (f.fear > 0) {
+    f.fear = Math.max(0, f.fear - dt / 1.7);
+    dx += f.fleeX * 3.5 * f.fear; dy += f.fleeY * 3.5 * f.fear;
+    speed = Math.max(speed, L * 2.1 * f.fear); minRadius = .2 * L;
+  }
+
+  // The edge: look ahead and bend round along it, always towards the pond.
+  const ahead = L * (f.chasing ? .15 : .5) + f.v * (f.chasing ? .3 : .75);
+  const px = f.x + hx * ahead, py = f.y + hy * ahead;
+  const near = clamp(pondDistance(px, py) / (L * .35) + 1, 0, 2);
+  if (near > 0) {
+    const [nx, ny] = inward(px, py), along = -ny * hx + nx * hy;
+    if (Math.abs(along) > .2) f.side = Math.sign(along);
+    dx += (nx * 1.6 - ny * f.side) * near * 1.7; dy += (ny * 1.6 + nx * f.side) * near * 1.7;
+  }
+
+  // Limited, smoothed turning. The turning circle has a minimum radius, so no spinning on the spot.
+  let diff = wrap(Math.atan2(dy, dx) - f.heading);
+  if (Math.abs(diff) > 2.5 && Math.abs(f.turn) > .05) diff = Math.abs(diff) * Math.sign(f.turn);
+  const limit = Math.min(f.v / minRadius, f.fear ? 5 : 2.4);
+  let wanted = clamp(diff * 2.4, -limit, limit);
+  if ((f.look -= dt) <= 0) { f.look = .1; choosePath(f, wanted, limit); }
+  if (f.detour !== null) wanted = f.detour * limit;
+  f.turn += (wanted - f.turn) * (1 - Math.exp(-dt * 6));
+  f.turn = clamp(f.turn, -limit, limit);
+  f.heading = wrap(f.heading + f.turn * SETTINGS.speed * dt);
+  f.v += (speed - f.v) * (1 - Math.exp(-dt * (speed > f.v ? 4.5 : 1.3)));
+
+  f.x += Math.cos(f.heading) * f.v * SETTINGS.speed * dt;
+  f.y += Math.sin(f.heading) * f.v * SETTINGS.speed * dt;
+  // Safety net: ease the nose back if it still gets very close to the stones.
+  const over = pondDistance(f.x, f.y) + f.half + 6;
+  if (over > 0) {
+    const [nx, ny] = inward(f.x, f.y), push = over > f.half * .6 ? over - f.half * .6 : over * (1 - Math.exp(-dt * 5));
+    f.x += nx * push; f.y += ny * push;
+  }
+}
+
+function moveBody(f, dt) {
+  const c = f.chain;
+  c[0].x = f.x; c[0].y = f.y;
+  let previous = f.heading;
+  for (let i = 1; i < POINTS; i++) {
+    // Each point trails the one ahead at a fixed distance; the bend at each joint is limited.
+    let a = Math.atan2(c[i - 1].y - c[i].y, c[i - 1].x - c[i].x);
+    a = previous + clamp(wrap(a - previous), -.36, .36);
+    c[i].x = c[i - 1].x - Math.cos(a) * f.seg; c[i].y = c[i - 1].y - Math.sin(a) * f.seg;
+    f.angles[i] = previous = a;
+  }
+  const effort = f.v / f.L;
+  f.phase += TAU * (.4 + 1.35 * effort) * SETTINGS.speed * dt;
+  f.paddle += TAU * (.35 + .5 * effort) * SETTINGS.speed * dt;
+  f.shown = clamp(f.shown + (f.leaving ? -dt : dt) / 1.1, 0, 1);
+  shapeBody(f);
+}
+// The swimming wave is added to the joint angles, so the segments keep their length.
+function shapeBody(f) {
+  const p = f.pose, amount = .20 + .32 * Math.min(f.v / f.L, 1);
+  p[0].x = f.x; p[0].y = f.y;
+  for (let i = 1; i < POINTS; i++) {
+    const t = i / (POINTS - 1);
+    const a = f.angles[i] + amount * (.10 + 1.25 * Math.pow(t, 1.5)) * Math.sin(f.phase - t * 4.2);
+    p[i].x = p[i - 1].x - Math.cos(a) * f.seg; p[i].y = p[i - 1].y - Math.sin(a) * f.seg;
+  }
+}
+
+// Turn the body into grid cells: every cell looks up its place along and across the spine.
+function rasterise(f) {
+  const out = f.cells, p = f.pose, w = f.half, L = f.L;
+  out.length = 0;
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const q of p) { x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
+  const pad = w * 2.7;
+  const c0 = Math.max(0, (x0 - pad) / cw | 0), c1 = Math.min(cols - 1, (x1 + pad) / cw | 0);
+  const r0 = Math.max(0, (y0 - pad) / ch | 0), r1 = Math.min(rows - 1, (y1 + pad) / ch | 0);
+
+  // Paired fins: large ones behind the gills, small ones further back.
+  const fins = [];
+  for (const [at, len, wide, angle] of [[.235, 1.55, .46, 1.0], [.50, .8, .30, .75]]) {
+    const k = at * (POINTS - 1), i = k | 0, u = k - i;
+    const x = lerp(p[i].x, p[i + 1].x, u), y = lerp(p[i].y, p[i + 1].y, u);
+    const back = Math.atan2(p[i + 1].y - p[i].y, p[i + 1].x - p[i].x);
+    for (const side of [-1, 1]) {
+      const a = back + side * (angle + .24 * Math.sin(f.paddle + (side > 0 ? 0 : .7)));
+      const root = back + side * Math.PI / 2, off = w * bodyWidth(at / BODY_END) * .75;
+      fins.push({ x: x + Math.cos(root) * off, y: y + Math.sin(root) * off, ux: Math.cos(a), uy: Math.sin(a), len: len * w, wide: wide * w, char: stroke(a) });
+    }
+  }
+  const base = C[f.kind.base], patch = C[f.kind.patch];
+
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+    const x = (c + .5) * cw, y = (r + .5) * ch, cell = r * cols + c;
+    if (!waterMask[cell]) continue;
+    let best = 1e9, bi = 0, bu = 0, raw = 0;
+    for (let i = 0; i < POINTS - 1; i++) {
+      const ax = p[i].x, ay = p[i].y, bx = p[i + 1].x - ax, by = p[i + 1].y - ay;
+      const q = ((x - ax) * bx + (y - ay) * by) / (f.seg * f.seg), u = q < 0 ? 0 : q > 1 ? 1 : q;
+      const ex = x - ax - bx * u, ey = y - ay - by * u, d = ex * ex + ey * ey;
+      if (d < best) { best = d; bi = i; bu = u; raw = q; }
+    }
+    const a = p[bi], b = p[bi + 1], t = (bi + bu) / (POINTS - 1), dist = Math.sqrt(best);
+    const side = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x) > 0 ? 1 : -1;
+    const s = t / BODY_END, half = w * bodyWidth(s), across = dist / half;
+
+    if (s <= 1 && across < 1) {
+      let col = base;
+      for (const [ps, pa, rs, ra] of f.kind.spots) {
+        const e = (s - ps) / rs, g = (across * side * f.flip - pa) / ra;
+        if (e * e + g * g < 1) { col = patch; break; }
+      }
+      const char = across < .38 ? '@' : across < .62 ? '#' : across < .78 ? '%' : across < .87 ? '*' : across < .94 ? '+' : '=';
+      out.push(cell, char, col + (across < .55 ? 0 : across < .82 ? 1 : 2));
+      continue;
+    }
+    // Tail: a forked fan that opens from the end of the body.
+    if (t > BODY_END - .02 && !(bi === POINTS - 2 && raw > 1.02)) {
+      const q = clamp((t - BODY_END) / (1 - BODY_END), 0, 1), fan = w * lerp(.24, 1.12, Math.pow(q, .8)), k = dist / fan;
+      if (k < 1 && q < 1 - .5 * (1 - k)) {
+        const back = Math.atan2(b.y - a.y, b.x - a.x) + side * k * .55;
+        const char = stroke(back);
+        out.push(cell, char === '-' && q > .7 ? '~' : char, base + (q < .35 ? 2 : 3));
+        continue;
+      }
+    }
+    for (const fin of fins) {
+      const ex = x - fin.x, ey = y - fin.y, along = (ex * fin.ux + ey * fin.uy) / fin.len;
+      if (along < 0 || along > 1) continue;
+      if (Math.abs(ey * fin.ux - ex * fin.uy) < fin.wide * Math.sqrt(Math.sin(Math.PI * Math.min(1, along * .8 + .16)))) {
+        out.push(cell, fin.char, base + 3);
+        break;
+      }
+    }
+  }
+  // Eyes, only where the head is big enough to carry them.
+  if (w > cw * 2.1) {
+    const a = Math.atan2(p[0].y - p[1].y, p[0].x - p[1].x), k = .055 * L;
+    for (const side of [-1, 1]) {
+      const x = p[0].x - Math.cos(a) * k - Math.sin(a) * side * w * .56, y = p[0].y - Math.sin(a) * k + Math.cos(a) * side * w * .56;
+      const c = x / cw | 0, r = y / ch | 0;
+      if (c >= 0 && r >= 0 && c < cols && r < rows && waterMask[r * cols + c])
+        out.push(r * cols + c, 'O', f.kind.base === 'black' ? C.eyeLight : C.eye);
+    }
+  }
+}
+
+/* ---------- food, ripples, pointer ---------- */
+function addRipple(x, y, size = 1) { ripples.push({ x, y, age: 0, size }); if (ripples.length > 24) ripples.shift(); }
+
+function dropFood(x, y) {
+  // Food rolls off lily pads and stays where every koi can reach it.
+  for (const p of pads) {
+    const d = Math.hypot(x - p.x, y - p.y), clear = p.r + 10;
+    if (d < clear) {
+      let a = d > 1 ? Math.atan2(y - p.y, x - p.x) : Math.atan2(H / 2 - p.y, W / 2 - p.x);
+      // Roll towards open water if the straight way off ends at the stones.
+      if (pondDistance(p.x + Math.cos(a) * clear, p.y + Math.sin(a) * clear) > -40) a = Math.atan2(H / 2 - p.y, W / 2 - p.x);
+      x = p.x + Math.cos(a) * clear; y = p.y + Math.sin(a) * clear;
+    }
+  }
+  const margin = fishLength(1) * .112 + 14;
+  for (let k = 0; k < 4; k++) {
+    const over = pondDistance(x, y) + margin;
+    if (over <= 0) break;
+    const [nx, ny] = inward(x, y); x += nx * over; y += ny * over;
+  }
+  food.push({ x, y, age: 0 });
+  if (food.length > 40) food.shift();
+  addRipple(x, y);
+}
+function dropFoodAnywhere() {
+  let x, y, tries = 0;
+  do { x = rand(.1, .9) * W; y = rand(.1, .9) * H; }
+  while (++tries < 50 && (pondDistance(x, y) > -60 || pads.some(p => Math.hypot(x - p.x, y - p.y) < p.r + 12)));
+  dropFood(x, y);
+}
+function scare(x, y) {
+  for (const f of koi) {
+    let d = 1e9, nearest = null;
+    for (let i = 0; i < POINTS - 2; i++) {
+      const q = Math.hypot(f.chain[i].x - x, f.chain[i].y - y);
+      if (q < d) { d = q; nearest = f.chain[i]; }
+    }
+    if (d > SETTINGS.scareRadius || f.fear > .6) continue;
+    const a = Math.atan2(nearest.y - y, nearest.x - x);
+    f.fleeX = Math.cos(a); f.fleeY = Math.sin(a); f.fear = 1;
+  }
+}
+
+/* ---------- simulation ---------- */
+function step(dt) {
+  time += dt;
+  for (const f of koi) { steer(f, dt); moveBody(f, dt); }
+  koi = koi.filter(f => !(f.leaving && f.shown <= 0));
+  for (const p of food) p.age += dt;
+  for (const f of koi) if (!f.leaving && f.fear < .15) for (const p of food)
+    if (!p.eaten && Math.hypot(p.x - f.x, p.y - f.y) < f.half * .55 + 5) { p.eaten = true; f.full = 1.2; addRipple(p.x, p.y, .45); }
+  food = food.filter(p => !p.eaten && p.age < SETTINGS.foodSeconds);
+  for (const r of ripples) r.age += dt;
+  ripples = ripples.filter(r => r.age < 2.6 * r.size + .3);
+}
+
+/* ---------- drawing ---------- */
+function fillCells() {
+  chars.fill(0);
+  // Water: fixed random specks, lit by slow waves that drift across the pond.
+  const waveX = [];
+  for (let c = 0; c < cols; c++) { const x = c * cw; waveX.push([x * .011 - time * .16, x * .023 + time * .11]); }
+  for (let r = 0; r < rows; r++) {
+    const y = r * ch, row = r * cols;
+    for (let c = 0; c < cols; c++) {
+      const i = row + c;
+      if (hashes[i] > .15 || !waterMask[i]) continue;
+      const v = Math.sin(waveX[c][0] + y * .017) + Math.sin(waveX[c][1] - y * .029 + time * .09);
+      if (v < -.25 + hashes[i] * 4) continue;
+      put(i, v > 1.25 ? '~' : v > .75 ? '-' : '.', C.water + (v > 1.25 ? 2 : v > .75 ? 1 : 0));
+    }
+  }
+  // Ripples: two rings that spread and fade.
+  for (const p of ripples) {
+    const life = p.age / (2.6 * p.size + .3);
+    for (const delay of [0, .38]) {
+      const radius = (p.age - delay) * 62;
+      if (radius <= 1) continue;
+      const level = Math.floor((1 - life) * 4 - (delay ? .8 : 0));
+      if (level < 0) continue;
+      const R = radius + ch, thick = ch * .5;
+      for (let r = Math.max(0, (p.y - R) / ch | 0); r <= Math.min(rows - 1, (p.y + R) / ch | 0); r++)
+        for (let c = Math.max(0, (p.x - R) / cw | 0); c <= Math.min(cols - 1, (p.x + R) / cw | 0); c++) {
+          const x = (c + .5) * cw - p.x, y = (r + .5) * ch - p.y;
+          if (Math.abs(Math.hypot(x, y) - radius) < thick && waterMask[r * cols + c])
+            put(r * cols + c, stroke(Math.atan2(y, x) + Math.PI / 2), C.ripple + Math.min(level, 3));
+        }
+    }
+  }
+  // Shadows of all koi first, then the koi, so a shadow never covers a fish.
+  const dropC = Math.round(12 / cw), dropR = Math.round(15 / ch);
+  for (const f of koi) {
+    rasterise(f);
+    for (let k = 0; k < f.cells.length; k += 3) {
+      const c = f.cells[k] % cols + dropC, i = f.cells[k] + dropR * cols + dropC;
+      if (c < cols && i < waterMask.length && waterMask[i] && hashes[f.cells[k]] <= f.shown) put(i, ':', C.shadow);
+    }
+  }
+  for (const f of koi) for (let k = 0; k < f.cells.length; k += 3)
+    if (hashes[f.cells[k]] <= f.shown) put(f.cells[k], f.cells[k + 1], f.cells[k + 2]);
+  for (const p of food) {
+    const c = p.x / cw | 0, r = p.y / ch | 0;
+    if (p.age < SETTINGS.foodSeconds - 3 || p.age * 3 % 1 < .6) { put(r * cols + c, 'o', C.food); put(r * cols + c + 1, 'o', C.food); }
+  }
+  for (const [i, char, col] of staticCells) put(i, char, col);
+}
+
+const buckets = palette.map(() => []);
+function paint() {
+  ctx.fillStyle = SETTINGS.colours.background;
+  ctx.fillRect(0, 0, W, H);
+  // Neighbours with the same colour become one string; strings are drawn colour by colour.
+  for (const b of buckets) b.length = 0;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols;) {
+    const i = r * cols + c;
+    if (!chars[i]) { c++; continue; }
+    const col = colour[i]; let text = '', n = 0;
+    while (c + n < cols && chars[i + n] && colour[i + n] === col) text += String.fromCharCode(chars[i + n++]);
+    buckets[col].push(text, c * cw, r * ch + baseline);
+    c += n;
+  }
+  buckets.forEach((b, col) => {
+    if (b.length) ctx.fillStyle = palette[col];
+    for (let k = 0; k < b.length; k += 3) ctx.fillText(b[k], b[k + 1], b[k + 2]);
+  });
+}
+function draw() { fillCells(); paint(); }
+
+/* ---------- main loop ---------- */
+let paused = false, last = 0, cost = 0, frames = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  // Elapsed time drives everything; after a spell in the background the step is capped.
+  const dt = Math.min((now - last) / 1000, .05);
+  last = now;
+  if (paused || dt <= 0) return;
+  const start = performance.now(), n = Math.ceil(dt * 90);
+  for (let i = 0; i < n; i++) step(dt / n);
+  draw();
+  // Too slow on this machine? Use slightly larger characters.
+  cost += performance.now() - start;
+  if (++frames === 120) {
+    if (cost / frames > 11 && extraSize < 5) { extraSize++; buildGrid(); }
+    cost = frames = 0;
+  }
+}
+
+/* ---------- controls ---------- */
+const touch = matchMedia('(pointer: coarse)').matches;
+const CONTROLS = touch ? 'tap: feed   swipe: startle' : 'click: feed   F: random feed   move fast: startle   Space: pause   + / -: koi';
+let hintTimer;
+function showHint(text) {
+  hint.textContent = text;
+  hint.classList.add('on');
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => hint.classList.remove('on'), SETTINGS.hintSeconds * 1000);
+}
+function setPaused(value) { paused = value; playButton.hidden = !value; cost = frames = 0; }
+function changeCount(by) {
+  const live = liveKoi();
+  if (by > 0 && live.length < SETTINGS.maxFish) spawnKoi();
+  if (by < 0 && live.length > 1) live[live.length - 1].leaving = true;
+  const n = liveKoi().length;
+  showHint(n + ' koi');
+  if (paused) { for (const f of koi) { if (!f.shown) { f.shown = 1; for (let i = 1; i < POINTS; i++) f.angles[i] = f.heading; shapeBody(f); } }
+    koi = koi.filter(f => !f.leaving); draw(); }
+}
+
+playButton.addEventListener('click', () => { setPaused(false); playButton.blur(); showHint(CONTROLS); });
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) setPaused(!paused); }
+  else if (e.key === 'f' || e.key === 'F') { dropFoodAnywhere(); if (paused) draw(); }
+  else if (e.key === '+' || e.key === '=') changeCount(1);
+  else if (e.key === '-' || e.key === '_') changeCount(-1);
+});
+addEventListener('keyup', e => { if (e.code === 'Space') e.preventDefault(); });   // don't also press a focused button
+
+let pointer = null, press = null;
+canvas.addEventListener('pointerdown', e => {
+  if (e.button) return;
+  press = { x: e.clientX, y: e.clientY };
+  pointer = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+});
+canvas.addEventListener('pointerup', e => {
+  if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 12) { dropFood(e.clientX, e.clientY); if (paused) draw(); }
+  press = null;
+});
+canvas.addEventListener('pointercancel', () => { press = pointer = null; });
+canvas.addEventListener('pointerleave', () => { pointer = null; });
+canvas.addEventListener('pointermove', e => {
+  if (!pointer) { pointer = { x: e.clientX, y: e.clientY, t: e.timeStamp }; return; }
+  const dt = (e.timeStamp - pointer.t) / 1000;
+  if (dt < .012) return;                          // measure over a useful interval
+  const speed = Math.hypot(e.clientX - pointer.x, e.clientY - pointer.y) / dt;
+  if (dt < .25 && speed > SETTINGS.scareSpeed && !paused) scare(e.clientX, e.clientY);
+  pointer = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+});
+
+addEventListener('resize', () => {
+  const oldW = W, oldH = H;
+  buildGrid();
+  const sx = W / oldW, sy = H / oldH;
+  for (const f of koi) {
+    const oldSeg = f.seg;
+    resizeKoi(f);
+    let x = f.x * sx, y = f.y * sy;
+    const over = pondDistance(x, y) + f.half + 6;
+    if (over > 0) { const [nx, ny] = inward(x, y); x += nx * over; y += ny * over; }
+    const k = f.seg / oldSeg;
+    for (const p of f.chain) { p.x = x + (p.x - f.x) * k; p.y = y + (p.y - f.y) * k; }
+    f.x = x; f.y = y; f.v *= k;
+    fitInside(f);
+    shapeBody(f);
+  }
+  const old = food; food = [];
+  for (const p of old) { dropFood(p.x * sx, p.y * sy); food[food.length - 1].age = p.age; }
+  ripples = [];
+  draw();
+});
+
+/* ---------- start ---------- */
+buildGrid();
+for (let i = 0, n = clamp(isSmall() ? SETTINGS.fishCountPhone : SETTINGS.fishCount, 1, SETTINGS.maxFish); i < n; i++) spawnKoi();
+for (let i = 0; i < 60 * 7; i++) step(1 / 60);     // settle into natural, curved poses before the first frame
+draw();
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+setPaused(reduced);
+showHint(reduced ? 'Paused for reduced motion. ' + (touch ? 'Press Play.' : 'Press Play or Space.') : CONTROLS);
+requestAnimationFrame(now => { last = now; requestAnimationFrame(frame); });
+</script>
+</body>
+</html>

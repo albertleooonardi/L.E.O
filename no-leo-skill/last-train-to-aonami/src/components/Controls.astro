@@ -1,0 +1,15 @@
+---
+import SceneButton from './SceneButton.astro';
+import { scenes } from '../scripts/scenes.js';
+---
+<div class="flex flex-wrap gap-3 lg:flex-nowrap">
+  <div role="group" aria-label="Scene" class="flex w-full lg:w-auto">
+    {scenes.map((s, i) => <SceneButton {...s} active={i === 0} />)}
+  </div>
+  <button type="button" id="motion"
+    class="flex min-h-12 w-full cursor-pointer items-center justify-center gap-2.5 bg-vermilion-deep px-5 text-lg font-semibold text-paper hover:bg-ink focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-ink lg:w-28">
+    <svg class="size-4" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path id="motion-icon" d="M2 1H6V15H2ZM10 1H14V15H10Z" /></svg>
+    <span id="motion-label">Pause</span>
+  </button>
+</div>
+<script>import '../scripts/poster.js';</script>

@@ -1,0 +1,25 @@
+@import "tailwindcss";
+@import "@fontsource/barlow-semi-condensed/latin-500.css";
+@import "@fontsource/barlow-semi-condensed/latin-600.css";
+@import "./scene.css";
+
+@theme {
+  --color-paper: #f3ead6;
+  --color-paper-deep: #e4d7bb;
+  --color-ink: #17263f;
+  --color-vermilion: #d8432b;
+  --color-vermilion-deep: #b8321d;
+  --color-teal: #2f6f73;
+  --font-sans: "Barlow Semi Condensed", "Arial Narrow", sans-serif;
+}
+
+@utility grain {
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: url("/grain.svg") 0 0 / 180px;
+    opacity: 0.26;
+    pointer-events: none;
+  }
+}

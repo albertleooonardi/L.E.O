@@ -1,0 +1,37 @@
+---
+// Original geometric capitals on a 120-unit height: compass circles, straight strokes, a slant for speed.
+const glyphs = {
+  A: [124, 'M13 120L62 13L111 120M32 84H92'], O: [124, 'M62 13a47 47 0 0 1 0 94a47 47 0 0 1 0-94Z'],
+  N: [108, 'M13 120V0M95 120V0M15 8L93 112'], M: [142, 'M17 120V0M125 120V0M19 6L71 82L123 6'],
+  I: [44, 'M24 0V120'], L: [80, 'M13 0V107H80'], T: [96, 'M0 13H96M48 13V120'],
+  S: [86, 'M78 13H37a23.500 23.500 0 0 0 0 47H50a23.500 23.500 0 0 1 0 47H5'],
+  R: [94, 'M13 120V13H52a26 26 0 0 1 0 52H13M50 65L84 120'],
+};
+const WIDTH = 700;
+const set = (text, scale) => {
+  const w = (c) => (c === ' ' ? 60 : glyphs[c][0]) * scale;
+  const gap = (WIDTH - [...text].reduce((sum, c) => sum + w(c), 0)) / (text.length - 1);
+  let x = 0;
+  return [...text].flatMap((c) => { const at = x; x += w(c) + gap; return c === ' ' ? [] : [{ d: glyphs[c][1], x: at, scale }]; });
+};
+const small = set('LAST TRAIN TO', .38), big = set('AONAMI', 1);
+// Aonami means "blue wave": waves cut through the foot of the big letters.
+const wave = (y) => `M-40 ${y}${'q20-11 40 0t40 0'.repeat(11)}`;
+---
+<h1 class={Astro.props.class}>
+  <span class="sr-only">Last Train to Aonami</span>
+  <svg viewBox="-24 0 734 196" fill="none" stroke-width="26" stroke-linejoin="bevel" class="block w-full overflow-visible" aria-hidden="true">
+    <defs>
+      <mask id="waves" maskUnits="userSpaceOnUse" x="-60" y="-10" width="820" height="150">
+        <rect x="-60" y="-10" width="820" height="150" fill="#fff" />
+        <g stroke="#000"><path stroke-width="3.500" d={wave(72)} /><path stroke-width="5" d={wave(90)} /><path stroke-width="7" d={wave(109)} /></g>
+      </mask>
+    </defs>
+    {[['var(--title-under)', 5, 4], ['var(--title)', 0, 0]].map(([ink, dx, dy]) => (
+      <g stroke={ink} transform={`translate(${dx} ${dy})`}>
+        <g transform="skewX(-10)">{small.map((g) => <path d={g.d} transform={`translate(${g.x + 8} 0) scale(${g.scale})`} />)}</g>
+        <g transform="translate(12 70)" mask="url(#waves)"><g transform="skewX(-10)">{big.map((g) => <path d={g.d} transform={`translate(${g.x} 0)`} />)}</g></g>
+      </g>
+    ))}
+  </svg>
+</h1>

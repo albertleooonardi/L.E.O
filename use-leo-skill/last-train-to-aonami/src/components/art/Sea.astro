@@ -1,0 +1,25 @@
+---
+// Water in flat bands with hand-cut wavy edges, then three sets of glints under the sun.
+const bands = [[510, 1], [548, 2], [606, 3], [684, 4], [786, 5]];
+const edge = (y, i) => `M-60 ${y}${`q${20 + i * 6} ${-3 - i * 1.500} ${40 + i * 12} 0t${40 + i * 12} 0`.repeat(17)}V900H-60Z`;
+let seed = 9;
+const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const sets = [0, 1, 2].map((s) => Array.from({ length: 16 }, (_, i) => {
+  const depth = (i * 3 + s) / 48, w = 30 + random() * 70 + depth * 60;
+  return { x: 600 + (random() - .5) * (330 - 60 * depth) - w / 2, y: 518 + depth ** 1.200 * 366, w, h: 3 + depth * 5 };
+}));
+const chop = Array.from({ length: 40 }, () => { const d = random(); return [random() * 1200, 530 + d * 350, 16 + d * 50]; });
+---
+<div class="layer">
+  <svg viewBox="0 0 1200 900" aria-hidden="true">
+    {bands.map(([y, n], i) => <path d={i ? edge(y, i) : `M0 ${y}H1200V900H0Z`} fill={`var(--sea-${n})`} />)}
+    <g fill="var(--line)" opacity=".25">{chop.map(([x, y, w]) => <rect x={x} y={y} width={w} height="2.600" rx="1.300" />)}</g>
+  </svg>
+</div>
+{sets.length && (
+  <div class="layer">
+    {sets.map((set) => (
+      <div class="layer glints move"><svg viewBox="0 0 1200 900" aria-hidden="true"><g fill="var(--glint)">{set.map((g) => <path d={`M${g.x} ${g.y}l${g.h * 2}-${g.h / 2}h${g.w}l${g.h * 2} ${g.h / 2}l-${g.h * 2} ${g.h / 2}h-${g.w}Z`} />)}</g></svg></div>
+    ))}
+  </div>
+)}

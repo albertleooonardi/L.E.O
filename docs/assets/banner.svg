@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="L.E.O.">
+  <rect width="1280" height="360" fill="#000"/>
+  <g transform="translate(419.7 105) scale(1.5)" fill="none" stroke="#fff" stroke-width="14">
+    <path d="M7 0V93H62M92 7H160M92 50H160M92 93H160"/>
+    <circle cx="242" cy="50" r="44.5"/>
+  </g>
+</svg>

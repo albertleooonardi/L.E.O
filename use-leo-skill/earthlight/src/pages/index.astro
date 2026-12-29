@@ -1,0 +1,34 @@
+---
+import '@fontsource-variable/hanken-grotesk/wght.css';
+import '../styles/global.css';
+import ControlPanel from '../components/ControlPanel.astro';
+import Fallback from '../components/Fallback.astro';
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#04070f" />
+    <title>Earthlight</title>
+    <meta name="description" content="An interactive 3D Earth. Move the sun and watch night cross the planet." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body class="font-sans antialiased">
+    <main class="relative h-dvh overflow-hidden">
+      <canvas data-canvas tabindex="0" role="application" aria-label="3D Earth. Arrow keys orbit, plus and minus zoom."
+        class="absolute inset-0 size-full focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-lamp"></canvas>
+      <header data-header class="over-earth pointer-events-none absolute inset-x-0 top-0 px-5 pt-4 md:px-8 md:pt-6">
+        <h1 class="text-2xl font-semibold tracking-tight md:text-3xl">Earthlight</h1>
+        <p data-hint class="mt-0.5 text-haze">Drag to orbit, scroll or pinch to zoom</p>
+        <p class="mt-1 text-sm text-haze md:absolute md:top-7 md:right-8 md:mt-0">Images: NASA and Solar System Scope (<a href="https://creativecommons.org/licenses/by/4.0/" class="pointer-events-auto underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lamp">CC BY 4.0</a>)</p>
+      </header>
+      <p data-loading role="status" class="absolute inset-0 grid place-items-center text-haze">Loading Earth…</p>
+      <Fallback />
+      <ControlPanel />
+    </main>
+    <script>
+      import '../scripts/main.js';
+    </script>
+  </body>
+</html>

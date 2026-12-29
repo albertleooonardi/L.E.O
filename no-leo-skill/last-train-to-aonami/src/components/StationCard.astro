@@ -1,0 +1,15 @@
+---
+/* Station name and the line that describes the current scene. */
+import Kanji from './Kanji.astro';
+interface Props { caption: string }
+const { caption } = Astro.props;
+---
+<div class="flex flex-wrap items-center gap-x-6 gap-y-1 lg:flex-nowrap lg:gap-x-9">
+  <p class="flex items-center gap-3 text-[1.7rem] leading-none font-semibold lg:text-[2.6rem]">
+    <span class="sr-only">青波 / Aonami</span>
+    <svg class="h-[1.05em] w-auto" viewBox="0 0 212 100" aria-hidden="true"><Kanji /></svg>
+    <span aria-hidden="true" class="font-medium text-vermilion">/</span>
+    <span aria-hidden="true">Aonami</span>
+  </p>
+  <p id="caption" role="status" class="max-w-[44ch] text-base leading-snug lg:text-lg">{caption}</p>
+</div>

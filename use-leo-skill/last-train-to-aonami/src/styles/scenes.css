@@ -1,0 +1,56 @@
+/* ============ SCENES ============
+   Colours, and where the sun or moon sits on the 1200 x 900 sheet (horizon at y = 510). */
+.poster {
+  --sky: #9fbfb1;  --ring-4: #c9d0b1;  --ring-3: #efd9ab;  --ring-2: #f3bf88;  --ring-1: #ee9c66;
+  --sun: #d8432b;  --sun-y: 392;       --sun-size: 1;
+  --hill-far: #6d9793;  --hill-near: #2f5a66;  --hill-dots: #16284a;
+  --sea-1: #e3a27a;  --sea-2: #a9a48f;  --sea-3: #5d9291;  --sea-4: #3d7479;  --sea-5: #2c5a68;
+  --glint: #ffe9c0;  --line: #16284a;  --cloud: #f6ecd6;
+  --deck: #e9dcbd;  --deck-side: #b39d7a;
+  --cream: #f5ead2;  --train: #3f7f80;  --glass: #223d58;
+  --title: #16284a;  --title-under: #d8432b;
+  --lamps: 0;  --stars: 0;  --mist: 0;  --gulls: 0;  --clouds: 1;
+}
+.poster[data-scene="night"] {
+  --sky: #0e1a35;  --ring-4: #132544;  --ring-3: #193355;  --ring-2: #224866;  --ring-1: #316377;
+  --sun: #f6ecd6;  --sun-y: 330;       --sun-size: .6;
+  --hill-far: #1d4252;  --hill-near: #10233f;  --hill-dots: #0a152c;
+  --sea-1: #2a566a;  --sea-2: #22485f;  --sea-3: #1b3b54;  --sea-4: #162f49;  --sea-5: #11253f;
+  --glint: #f6ecd6;  --line: #091329;  --cloud: #3a6478;
+  --deck: #55707c;  --deck-side: #2a4356;
+  --cream: #e2d9c2;  --train: #2f6a70;  --glass: #f8ca6c;
+  --title: #f5ead2;
+  --lamps: 1;  --stars: 1;  --clouds: .55;
+}
+.poster[data-scene="dawn"] {
+  --sky: #b9d3c6;  --ring-4: #e3e0c4;  --ring-3: #f5d3b1;  --ring-2: #f4c29d;  --ring-1: #f0ac88;
+  --sun: #e4634a;  --sun-y: 492;       --sun-size: .84;
+  --hill-far: #9dbcb3;  --hill-near: #578a88;  --hill-dots: #33666c;
+  --sea-1: #f2cda6;  --sea-2: #d3d2b6;  --sea-3: #a7c6b9;  --sea-4: #84b0a9;  --sea-5: #6a9d9a;
+  --glint: #fff8e6;  --cloud: #fbf4e2;
+  --deck: #f0e4c8;  --deck-side: #c5b18d;
+  --cream: #fbf2dd;  --train: #4f8a88;  --glass: #35627a;
+  --title-under: #e4634a;
+  --mist: 1;  --gulls: 1;  --clouds: 0;
+}
+
+/* The 4:3 sheet always covers its frame and is anchored to the bottom. A 390 px phone sees x = 306 to 894.
+   The frame is absolutely positioned because container units need a definite height. */
+.frame { position: absolute; inset: 0; overflow: hidden; container-type: size; }
+.sheet {
+  position: absolute; bottom: 0; left: 50%; container-type: inline-size;
+  width: max(100cqw, 100cqh * 4 / 3); aspect-ratio: 4 / 3; transform: translateX(-50%);
+}
+.layer { position: absolute; inset: 0; }
+.layer > svg { display: block; width: 100%; height: 100%; overflow: visible; }
+
+.sun {
+  --u: calc(100cqw / 1200);
+  transform: translateY(calc(var(--u) * (var(--sun-y) - 450))) scale(var(--sun-size));
+}
+.lit { opacity: var(--lamps); }
+
+/* data-changed is set by the first scene choice, so nothing fades in while the page loads. */
+.poster[data-changed] :is(path, rect, circle, ellipse, polygon, g, text) { transition: fill .9s, stroke .9s, opacity .9s; }
+.poster[data-changed] .sun { transition: transform 1.5s cubic-bezier(.4, 0, .2, 1); }
+@media (prefers-reduced-motion: reduce) { .poster, .poster * { transition: none !important; } }

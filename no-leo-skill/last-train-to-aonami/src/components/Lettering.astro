@@ -1,0 +1,39 @@
+---
+/* Original title lettering, drawn as thick strokes with a thin inline, like a
+   pair of rails. Each glyph is a centre line in a 100-unit-high box. */
+const glyphs: Record<string, [number, string]> = {
+  L: [64, 'M11 0V89H64'],
+  A: [88, 'M11 100V44a33 33 0 0 1 66 0V100M11 66H77'],
+  S: [78, 'M73 11H33a19.5 19.5 0 0 0 0 39H45a19.5 19.5 0 0 1 0 39H5'],
+  T: [76, 'M0 11H76M38 11V100'],
+  R: [80, 'M11 100V11H45a20 20 0 0 1 0 40H11M45 51a24 24 0 0 1 24 24V100'],
+  I: [22, 'M11 0V100'],
+  N: [88, 'M11 100V11H44a33 33 0 0 1 33 33V100'],
+  O: [92, 'M11 46a35 35 0 0 1 70 0V54a35 35 0 0 1-70 0Z'],
+  M: [120, 'M11 100V11H35.5A24.5 24.5 0 0 1 60 35.5V100M60 35.5a24.5 24.5 0 0 1 49 0V100'],
+};
+const gap = 12, wordGap = 46, leading = 126;
+
+function setLine(text: string, y: number) {
+  let x = 0;
+  const parts: { d: string; x: number; y: number }[] = [];
+  for (const letter of text) {
+    if (letter === ' ') { x += wordGap - gap; continue; }
+    const [width, d] = glyphs[letter];
+    parts.push({ d, x, y });
+    x += width + gap;
+  }
+  return { parts, width: x - gap };
+}
+const lines = ['LAST TRAIN', 'TO AONAMI'].map((text, i) => setLine(text, i * leading));
+const width = Math.max(...lines.map((l) => l.width));
+const parts = lines.flatMap((l) => l.parts);
+---
+<h1 class="m-0">
+  <span class="sr-only">Last Train to Aonami</span>
+  <svg class="lettering block h-auto w-full overflow-visible" viewBox={`0 0 ${width} ${leading + 100}`} aria-hidden="true">
+    <g transform="translate(6 6)">{parts.map((p) => <path class="title-ghost" d={p.d} transform={`translate(${p.x} ${p.y})`} />)}</g>
+    {parts.map((p) => <path class="title-ink" d={p.d} transform={`translate(${p.x} ${p.y})`} />)}
+    {parts.map((p) => <path class="title-inline" d={p.d} transform={`translate(${p.x} ${p.y})`} />)}
+  </svg>
+</h1>

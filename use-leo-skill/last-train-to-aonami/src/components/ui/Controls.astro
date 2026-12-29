@@ -1,0 +1,19 @@
+---
+import Button from './Button.astro';
+const { scenes, class: extra } = Astro.props;
+---
+<div class:list={['flex flex-col gap-2.5', extra]}>
+  <div role="group" aria-label="Scene" class="grid grid-cols-3 gap-2.5 lg:grid-cols-1">
+    {scenes.map((s, i) => (
+      <Button data-scene-button={s.id} data-sky-text={s.sky} aria-pressed={String(i === 0)} class="max-lg:flex-col max-lg:justify-center max-lg:gap-1 max-lg:py-2 lg:justify-between">
+        {s.name}
+        {/* the inks this scene is printed in */}
+        <span class="flex border border-current" aria-hidden="true">{s.inks.map((ink) => <i class="block h-3.5 w-4 lg:h-5 lg:w-5" style={`background:${ink}`} />)}</span>
+      </Button>
+    ))}
+  </div>
+  <Button data-motion-button class="justify-center">
+    <svg viewBox="0 0 24 24" class="size-5" fill="currentColor" aria-hidden="true"><path data-icon="pause" d="M5 4h5v16H5zM14 4h5v16h-5z" /><path data-icon="play" hidden d="M6 3L21 12L6 21Z" /></svg>
+    <span data-motion-label>Pause</span>
+  </Button>
+</div>

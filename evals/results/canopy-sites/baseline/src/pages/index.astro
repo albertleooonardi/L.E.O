@@ -1,0 +1,239 @@
+---
+const features = [
+  { icon: '▤', title: 'See the whole project', copy: 'Give every brief, task, and deadline a home. A shared board makes it easy to see what’s moving and what needs a hand.' },
+  { icon: '◫', title: 'Keep feedback in context', copy: 'Leave a note where the work happens, so the next revision starts with the right feedback.' },
+  { icon: '✳', title: 'Make room for ideas', copy: 'Collect rough concepts and references in a shared space where everyone can build on them.' },
+];
+
+const columns = [
+  { name: 'To do', color: 'sand', items: [['Moodboard', 'Research', 'MR'], ['Packaging references', 'Inspiration', 'AL']] },
+  { name: 'In progress', color: 'leaf', items: [['Wordmark exploration', 'Design', 'AL'], ['Color palette', 'Design', 'SR']] },
+  { name: 'Done', color: 'pine', items: [['Creative brief', 'Strategy', 'SR'], ['Kickoff notes', 'Planning', 'MR']] },
+];
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Canopy brings projects, feedback, and ideas together for small creative teams." />
+    <meta name="theme-color" content="#f8f6ee" />
+    <title>Canopy — A workspace for creative teams</title>
+  </head>
+  <body id="top">
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="shell masthead flex items-center justify-between">
+      <a class="brand inline-flex items-center gap-2" href="#top"><span class="brand-mark" aria-hidden="true"></span>Canopy</a>
+      <nav aria-label="Main navigation" class="flex items-center">
+        <a href="#features">Features</a>
+        <a href="#pricing">Pricing <span aria-hidden="true">↗</span></a>
+      </nav>
+    </header>
+    <main id="main">
+      <section class="hero shell text-center" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="eyebrow"><span></span> A WORKSPACE FOR CREATIVE TEAMS</p>
+          <h1 id="hero-title">Good work<br /> <em>grows together.</em></h1>
+          <p class="intro">A shared home for projects, feedback, and ideas.<br class="desktop-break" /> Built for small teams making things together.</p>
+          <a class="button inline-flex items-center justify-center gap-4" href="#pricing">Explore pricing <span aria-hidden="true">↗</span></a>
+        </div>
+
+        <figure class="showcase" aria-label="Canopy dashboard preview showing the Fieldwork Studio brand refresh board">
+          <div class="dashboard text-left" aria-hidden="true">
+            <div class="window-bar flex items-center gap-1.5"><i></i><i></i><i></i><span>Canopy / Fieldwork Studio</span></div>
+            <div class="dashboard-body">
+              <div class="sidebar">
+                <div class="studio"><b>F</b><strong>Fieldwork Studio</strong></div>
+                <p>WORKSPACE</p>
+                <div>◈ &nbsp; Overview</div>
+                <div class="selected">▦ &nbsp; Projects</div>
+                <div>◫ &nbsp; Notes</div>
+              </div>
+              <div class="board">
+                <div class="board-top flex items-end justify-between">
+                  <div><small>Projects / Fieldwork</small><div class="board-title">Brand refresh</div></div>
+                  <div class="avatars flex"><b>AL</b><b>SR</b><b>MR</b></div>
+                </div>
+                <div class="board-tab">▦ &nbsp; Board</div>
+                <div class="columns grid grid-cols-3 gap-3">
+                  {columns.map(column => (
+                    <div class="column">
+                      <div class="column-title flex items-center gap-1.5"><i class={column.color}></i>{column.name}<span>2</span></div>
+                      {column.items.map(([title, tag, initials]) => (
+                        <div class="task">
+                          <strong>{title}</strong>
+                          <div class="task-meta flex items-center justify-between gap-1"><span class={column.color}>{tag}</span><b>{initials}</b></div>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </figure>
+      </section>
+
+      <section id="features" class="shell features" aria-labelledby="features-title">
+        <h2 id="features-title">How your team works in Canopy</h2>
+        <div class="feature-grid grid">
+          {features.map(feature => (
+            <article>
+              <span class="feature-icon inline-grid place-items-center" aria-hidden="true">{feature.icon}</span>
+              <h3>{feature.title}</h3>
+              <p>{feature.copy}</p>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section id="pricing" class="shell pricing" aria-labelledby="pricing-title">
+        <div class="pricing-inner grid">
+          <div>
+            <h2 id="pricing-title">One plan for the whole studio</h2>
+            <p>Everyone gets the same tools, from the first brief to the final handoff.</p>
+          </div>
+          <div class="plan">
+            <h3>Studio</h3>
+            <p class="price"><strong>$8</strong> <span>per person / month</span></p>
+            <ul>
+              <li>Unlimited projects and shared boards</li>
+              <li>Project notes and contextual feedback</li>
+              <li>Shared space for ideas and references</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="shell footer flex items-center justify-between">
+      <a class="brand inline-flex items-center gap-2" href="#top"><span class="brand-mark" aria-hidden="true"></span>Canopy</a>
+      <p>A fictional workspace for creative teams.</p>
+      <nav aria-label="Footer navigation" class="flex"><a href="#features">Features</a><a href="#pricing">Pricing</a></nav>
+    </footer>
+  </body>
+</html>
+
+<style is:global>
+  @import "tailwindcss";
+
+  :root {
+    color-scheme: light;
+    --paper: #f8f6ee;
+    --pine: #19372b;
+    --muted: #4d6155;
+    --line: #d9ded0;
+    --lime: #d8ef86;
+  }
+
+  body { margin: 0; background: var(--paper); color: var(--pine); font-family: system-ui, sans-serif; }
+  a { text-decoration: none; }
+  a:focus-visible { outline: 2px solid currentColor; outline-offset: 5px; border-radius: 4px; }
+  section[id] { scroll-margin-top: 1.5rem; }
+  .shell { width: min(100% - 3rem, 72rem); margin-inline: auto; }
+  .skip { position: absolute; z-index: 3; top: .75rem; left: 1rem; padding: .6rem 1rem; background: var(--lime); transform: translateY(-200%); }
+  .skip:focus { transform: none; }
+  .masthead { min-height: 74px; border-bottom: 1px solid var(--line); }
+  .brand { font-size: 1.45rem; font-weight: 750; letter-spacing: -.06em; }
+  .brand-mark { position: relative; display: block; width: 23px; height: 19px; }
+  .brand-mark::before, .brand-mark::after { content: ""; position: absolute; background: currentColor; width: 13px; height: 17px; top: 1px; }
+  .brand-mark::before { left: 0; border-radius: 10px 10px 2px 10px; transform: rotate(-23deg); }
+  .brand-mark::after { right: 0; border-radius: 10px 10px 10px 2px; transform: rotate(23deg); }
+  nav { gap: clamp(1rem, 3vw, 2rem); font-size: .9rem; font-weight: 620; }
+  nav a:hover { text-decoration: underline; text-underline-offset: .3em; }
+  .hero { padding-top: clamp(3.5rem, 6vw, 5.3rem); }
+  .hero-copy { animation: rise 750ms cubic-bezier(.2,.65,.3,1) both; }
+  .eyebrow { display: inline-flex; align-items: center; gap: .55rem; border: 1px solid #dbe4ca; border-radius: 99px; background: #eef1df; padding: .42rem .8rem; font-size: .63rem; font-weight: 750; letter-spacing: .12em; }
+  .eyebrow span { width: 7px; height: 7px; border-radius: 50%; background: #61813e; }
+  h1, h2 { font-family: Georgia, serif; font-weight: 400; }
+  h1 { margin-block: 1.2rem 1rem; font-size: clamp(3.25rem, 8vw, 7.15rem); line-height: .91; letter-spacing: -.075em; }
+  h1 em { color: #3e6746; font-weight: 400; }
+  .intro { margin-inline: auto; margin-block: 1.55rem 1.55rem; max-width: 29rem; color: var(--muted); font-size: clamp(1rem, 1.35vw, 1.18rem); line-height: 1.6; }
+  .button { background: var(--lime); min-height: 49px; padding: .6rem 1.15rem; border-radius: 8px; font-weight: 750; font-size: .9rem; box-shadow: inset 0 0 0 1px #b9cf6d; transition: background-color 180ms; }
+  .button:hover { background: #c9e368; }
+  .showcase {
+    margin: clamp(2.5rem, 5vw, 4.4rem) auto 0;
+    padding: clamp(.65rem, 3vw, 2.6rem) clamp(.65rem, 6vw, 5.6rem) 0;
+    max-width: 64rem;
+    border-radius: 20px;
+    background-color: #e6ead8;
+    background-image: radial-gradient(#adb99f 1px, transparent 1px);
+    background-size: 16px 16px;
+    overflow: hidden;
+    animation: rise 850ms 130ms cubic-bezier(.2,.65,.3,1) both;
+  }
+  @keyframes rise { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: translateY(0); } }
+  .dashboard { border: 1px solid #c9d2c1; border-bottom: 0; border-radius: 12px 12px 0 0; overflow: hidden; background: #fffef9; box-shadow: 0 12px 42px #223c2729; font-size: .77rem; }
+  .window-bar { min-height: 36px; padding-inline: 12px; background: #f9f9f1; border-bottom: 1px solid #e6eadf; position: relative; }
+  .window-bar i { width: 7px; height: 7px; background: #bac7b2; border-radius: 50%; }
+  .window-bar span { position: absolute; left: 50%; transform: translateX(-50%); color: var(--muted); white-space: nowrap; font-size: .65rem; }
+  .dashboard-body { display: grid; grid-template-columns: 10rem minmax(0,1fr); }
+  .sidebar { padding: 17px 10px; background: #f2f4e9; border-right: 1px solid #e4e9db; }
+  .sidebar > div { padding: 6px; }
+  .sidebar p { margin: 21px 6px 6px; font-size: .56rem; letter-spacing: .1em; color: var(--muted); }
+  .studio { display: flex; align-items: center; gap: 7px; }
+  .studio b { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 5px; background: var(--pine); color: white; }
+  .selected { background: #e2e9d8; border-radius: 5px; font-weight: 650; }
+  .board { min-width: 0; padding: 19px 18px 22px; }
+  .board-top small { color: var(--muted); }
+  .board-title { font-size: 1.55rem; letter-spacing: -.05em; font-weight: 750; }
+  .avatars b, .task-meta b { display: grid; place-items: center; width: 23px; height: 23px; border-radius: 50%; background: #e1ebc9; font-size: .55rem; }
+  .avatars b { margin-left: -3px; border: 1px solid white; }
+  .avatars b:nth-child(2) { background: #eadcc9; }
+  .avatars b:nth-child(3) { background: #d5e6dc; }
+  .board-tab { width: fit-content; border-bottom: 2px solid #55794c; padding: 10px 2px 5px; font-weight: 700; }
+  .columns { border-top: 1px solid #e8ece2; padding-top: 10px; }
+  .column { min-width: 0; border-radius: 7px; background: #f3f5ee; padding: 7px; }
+  .column-title { font-size: .68rem; font-weight: 750; margin-bottom: 7px; }
+  .column-title i { width: 7px; height: 7px; flex: none; border-radius: 50%; }
+  .column-title span { margin-left: auto; color: var(--muted); }
+  .sand { background: #f1e3c6; }
+  .leaf { background: #e1edbb; }
+  .pine { background: #d4e7d7; }
+  .task { background: white; border: 1px solid #e5eae0; padding: 7px; border-radius: 5px; }
+  .task + .task { margin-top: 6px; }
+  .task strong { display: block; line-height: 1.25; }
+  .task-meta { margin-top: 6px; }
+  .task-meta span { border-radius: 3px; padding: 2px 4px; font-size: .55rem; }
+  .task-meta b { width: 17px; height: 17px; flex: none; font-size: .47rem; }
+  .features { padding-block: clamp(4rem, 8vw, 7rem); }
+  h2 { max-width: 22ch; font-size: clamp(2.35rem, 4.4vw, 4.25rem); line-height: 1; letter-spacing: -.055em; }
+  .feature-grid { grid-template-columns: repeat(3, minmax(0,1fr)); gap: 1rem; margin-top: 1.75rem; }
+  .feature-grid article { border: 1px solid var(--line); border-radius: 12px; padding: clamp(1.2rem, 3vw, 2rem); background: #fcfbf5; }
+  .feature-icon { width: 40px; height: 40px; background: #e6efcc; border-radius: 8px; font-size: 1.25rem; }
+  h3 { font-size: 1.16rem; font-weight: 750; }
+  .feature-grid h3 { margin-block: 1rem .45rem; }
+  .feature-grid p, .pricing-inner > div:first-child p { color: var(--muted); line-height: 1.65; }
+  .pricing-inner { grid-template-columns: 1fr 1fr; gap: clamp(1.5rem, 6vw, 5rem); align-items: center; border-radius: 16px; background: var(--pine); color: var(--paper); padding: clamp(1.45rem, 5vw, 4.5rem); }
+  .pricing-inner > div:first-child p { margin-top: 1rem; color: #d8e4d3; max-width: 32ch; }
+  .plan { padding: clamp(1rem, 3vw, 2rem); background: var(--lime); color: var(--pine); border-radius: 9px; }
+  .price { margin-block: .35rem .8rem; }
+  .price strong { font-family: Georgia, serif; font-size: 3.8rem; font-weight: 400; line-height: 1; letter-spacing: -.08em; }
+  .price span, .plan li { font-size: .9rem; }
+  .plan ul { border-top: 1px solid #aebf70; padding-top: .85rem; display: grid; gap: .35rem; }
+  .plan li { padding-left: .9rem; position: relative; }
+  .plan li::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; position: absolute; left: 0; top: .55rem; }
+  .footer { margin-top: 3rem; border-top: 1px solid var(--line); padding-block: 1.4rem; gap: .8rem 1.5rem; flex-wrap: wrap; }
+  .footer p { color: var(--muted); font-size: .85rem; }
+  @media (max-width: 680px) {
+    .shell { width: calc(100% - 2rem); }
+    .masthead { min-height: 62px; }
+    .desktop-break, .sidebar { display: none; }
+    .dashboard-body, .feature-grid, .pricing-inner { grid-template-columns: minmax(0,1fr); }
+    .showcase { border-radius: 13px; }
+    .dashboard { font-size: .62rem; }
+    .board { padding: 10px 7px 12px; }
+    .board-title { font-size: 1.15rem; }
+    .columns { gap: 4px; }
+    .column { padding: 4px; }
+    .column-title { font-size: .57rem; gap: 3px; }
+    .task { padding: 4px; min-height: 49px; }
+    .task-meta span { padding: 1px 2px; font-size: .5rem; }
+    .task-meta b { width: 13px; height: 13px; font-size: .4rem; }
+    .footer p { order: 1; flex-basis: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .hero-copy, .showcase { animation: none; }
+    .button { transition: none; }
+  }
+</style>

@@ -1,0 +1,94 @@
+/* ART: every colour in the picture, by scene. */
+:root {
+  --sky-1: #f1dfb9; --sky-2: #f1c996; --sky-3: #eba873; --sky-dots: #d8432b;
+  --disc: #d8432b; --disc-ghost: #2f6f73;
+  --cloud: #f7ecd4; --cloud-far: #e58e63;
+  --hill-far: #7b9d95; --hill-near: #3f7274; --hill-dots: #17263f;
+  --sea: #2f6f73; --sea-line: #8db8ab; --glint: #f5c08a;
+  --land: #17263f; --platform: #d9c9a6; --platform-side: #7f8a82; --platform-edge: #f3ead6;
+  --plume: #f3ead6; --iron: #17263f; --roof: #e4d3ac;
+  --train: #d8432b; --train-band: #f3ead6; --train-dark: #17263f; --window: #2b4a5e;
+  --title: #17263f; --title-inline: #f1dfb9; --title-ghost: #d8432b;
+
+  /* MOTION: seconds. One train loop includes the empty pause after it leaves. */
+  --train-loop: 18s;
+  --train-pose: -5.5s;   /* where the loop starts, and the reduced-motion still */
+  --cloud-near-loop: 110s;
+  --cloud-far-loop: 190s;
+  --shimmer: 3.4s;
+  --scene-change: 1.3s;
+}
+[data-scene="night"] {
+  --sky-1: #13213c; --sky-2: #1a3150; --sky-3: #244a62; --sky-dots: #5f9793;
+  --disc-ghost: #d8432b;
+  --cloud: #35546b; --cloud-far: #223e58;
+  --hill-far: #1f4256; --hill-near: #142c44; --hill-dots: #0c1729;
+  --sea: #17384d; --sea-line: #3f7179; --glint: #f3ead6;
+  --land: #0b1526; --platform: #6d7775; --platform-side: #26394a; --platform-edge: #f3d694;
+  --plume: #7f9a9c; --iron: #0b1526; --roof: #5c7780;
+  --train: #b93624; --train-band: #d8ceb8; --train-dark: #0b1526; --window: #f8cf77;
+  --title: #f3ead6; --title-inline: #13213c; --title-ghost: #d8432b;
+}
+[data-scene="dawn"] {
+  --sky-1: #a9cdc3; --sky-2: #d3dfca; --sky-3: #f4d6b8; --sky-dots: #e8795a;
+  --disc: #e8643f; --disc-ghost: #f3ead6;
+  --cloud: #f8efdc; --cloud-far: #f0b99b;
+  --hill-far: #a3c1b6; --hill-near: #5f9290; --hill-dots: #2f6f73;
+  --sea: #5d9a99; --sea-line: #c3ddd0; --glint: #fbe3c0;
+  --land: #26455a; --platform: #e8dbbd; --platform-side: #8fa39a; --platform-edge: #fbf4e4;
+  --plume: #fbf4e4; --iron: #21384f; --roof: #f4e8cd;
+  --train: #dd4f33; --window: #6fa3a5;
+  --title-inline: #a9cdc3;
+}
+
+/* Paint classes used by the artwork components. */
+.sky-1 { fill: var(--sky-1) } .sky-2 { fill: var(--sky-2) } .sky-3 { fill: var(--sky-3) }
+.sky-dots { fill: var(--sky-dots) } .hill-dots { fill: var(--hill-dots) }
+.disc { fill: var(--disc) } .disc-ghost { fill: none; stroke: var(--disc-ghost); stroke-width: 5 }
+.cloud { fill: var(--cloud) } .cloud-far { fill: var(--cloud-far) }
+.hill-far { fill: var(--hill-far) } .hill-near { fill: var(--hill-near) }
+.sea { fill: var(--sea) } .glint { fill: var(--glint) }
+.sea-line { fill: none; stroke: var(--sea-line); stroke-width: 3; stroke-linecap: round }
+.land { fill: var(--land) } .grass { fill: none; stroke: var(--hill-near); stroke-width: 5; stroke-linecap: round }
+.platform { fill: var(--platform) } .platform-side { fill: var(--platform-side) } .platform-edge { fill: var(--platform-edge) }
+.plume { fill: var(--plume) } .iron { fill: var(--iron) } .wire { fill: none; stroke: var(--iron) } .roof { fill: var(--roof) }
+.train { fill: var(--train) } .train-band { fill: var(--train-band) } .train-dark { fill: var(--train-dark) }
+.train-line { fill: none; stroke: var(--train-dark); stroke-width: 5; stroke-linejoin: round }
+.window { fill: var(--window) }
+.title-ink { fill: none; stroke: var(--title); stroke-width: 22 }
+.title-inline { fill: none; stroke: var(--title-inline); stroke-width: 3.4 }
+.title-ghost { fill: none; stroke: var(--title-ghost); stroke-width: 22 }
+.artwork * , .lettering * { transition: fill var(--scene-change), stroke var(--scene-change), opacity var(--scene-change) }
+
+/* Scene details: what appears, and where the sun and moon stand. */
+.sun, .moon { transition: transform var(--scene-change) cubic-bezier(.4, 0, .2, 1) }
+.moon { transform: translateY(460px) }
+.only-dusk, .only-night, .only-dawn { opacity: 0; transition: opacity var(--scene-change) }
+[data-scene="dusk"] .only-dusk, [data-scene="night"] .only-night, [data-scene="dawn"] .only-dawn { opacity: 1 }
+[data-scene="night"] .sun { transform: translateY(420px) }
+[data-scene="night"] .moon { transform: none }
+[data-scene="dawn"] .sun { transform: translateY(92px) }
+
+/* Motion. Everything pauses together through data-motion on <html>. */
+.anim { animation: var(--name) var(--time) linear infinite; animation-play-state: running }
+.train-run { --name: train-pass; --time: var(--train-loop); animation-delay: var(--train-pose); animation-timing-function: cubic-bezier(.22, .52, .78, .48) }
+.signal-go { --name: signal; --time: var(--train-loop); animation-delay: var(--train-pose) }
+.drift-near { --name: drift; --time: var(--cloud-near-loop) }
+.drift-far { --name: drift; --time: var(--cloud-far-loop) }
+.shimmer { --name: shimmer; --time: var(--shimmer); animation-direction: alternate; animation-timing-function: ease-in-out; animation-delay: calc(var(--i) * -.83s) }
+.glint-bar { --name: glint; --time: calc(var(--shimmer) * .7); transform-box: fill-box; transform-origin: center; animation-direction: alternate; animation-timing-function: ease-in-out; animation-delay: calc(var(--i) * -.61s) }
+
+/* Enters from the left edge, eases past the platform, leaves right, then the
+   line stays empty for the last quarter of the loop. */
+@keyframes train-pass { 0% { transform: translateX(-1270px) } 74%, 100% { transform: translateX(1700px) } }
+/* The signal clears shortly before the train arrives and closes once it is gone. */
+@keyframes signal { 0%, 62% { opacity: 1 } 64%, 92% { opacity: 0 } 94%, 100% { opacity: 1 } }
+@keyframes drift { to { transform: translateX(1600px) } }
+@keyframes shimmer { from { transform: translateX(-16px); opacity: .35 } to { transform: translateX(16px); opacity: 1 } }
+@keyframes glint { from { transform: scaleX(.62); opacity: .7 } to { transform: scaleX(1.08); opacity: 1 } }
+
+:root[data-motion="paused"] .anim { animation-play-state: paused }
+@media (prefers-reduced-motion: reduce) {
+  :root { --scene-change: 0s }
+  :root:not([data-motion="playing"]) .anim { animation-play-state: paused }
+}

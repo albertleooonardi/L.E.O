@@ -1,0 +1,41 @@
+---
+import '@fontsource/jost/latin-500.css';
+import '@fontsource/jost/latin-600.css';
+import '../styles/global.css';
+import Scene from '../components/art/Scene.astro';
+import Title from '../components/art/Title.astro';
+import StationMeta from '../components/ui/StationMeta.astro';
+import Controls from '../components/ui/Controls.astro';
+
+const scenes = [
+  { id: 'dusk', name: 'Dusk', sky: 'Sun setting into the bay', inks: ['#9fbfb1', '#f3bf88', '#d8432b', '#2c5a68'] },
+  { id: 'night', name: 'Night', sky: 'Moon up, station lamps lit', inks: ['#0e1a35', '#316377', '#f6ecd6', '#f8ca6c'] },
+  { id: 'dawn', name: 'Dawn', sky: 'Sun rising, mist on the hills', inks: ['#b9d3c6', '#f4c29d', '#e4634a', '#fbf4e2'] },
+];
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Last Train to Aonami</title>
+    <meta name="description" content="An animated railway poster for Aonami, a fictional station by the sea." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body class="font-sans font-medium antialiased">
+    <main class="poster relative flex min-h-svh flex-col gap-3 p-3 pb-4 lg:flex-row lg:gap-7 lg:p-7" data-scene={scenes[0].id}>
+      <div class="relative min-h-[420px] flex-1 overflow-hidden">
+        <Scene />
+        <Title class="absolute top-[3.5%] left-1/2 w-[90%] max-w-[680px] -translate-x-1/2 lg:w-[56%]" />
+      </div>
+      <div class="relative z-10 flex flex-col gap-3 lg:w-56 lg:justify-between">
+        <StationMeta sky={scenes[0].sky} />
+        <Controls scenes={scenes} />
+      </div>
+      <div class="grain pointer-events-none absolute inset-0 opacity-[.2]" aria-hidden="true"></div>
+    </main>
+    <script>
+      import '../scripts/poster.js';
+    </script>
+  </body>
+</html>

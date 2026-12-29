@@ -1,0 +1,26 @@
+---
+import Artwork from './Artwork.astro';
+import Lettering from './Lettering.astro';
+import StationCard from './StationCard.astro';
+import Controls from './Controls.astro';
+import { scenes } from '../scripts/scenes.js';
+---
+<main class="grain relative isolate flex min-h-dvh flex-col bg-paper p-3 text-ink lg:p-6 lg:pb-5">
+  <!-- The picture. On narrow screens the frame crops to the sun, sign and train. -->
+  <div class="picture relative min-h-[23rem] flex-1 overflow-hidden lg:min-h-[25rem]">
+    <Artwork />
+    <div class="absolute top-[4.5%] left-[5%] w-[88%] max-w-[26rem] lg:top-[8%] lg:left-[3.6%] lg:w-[47%] lg:max-w-[52rem]"><Lettering /></div>
+  </div>
+  <div class="relative z-10 flex flex-col gap-4 pt-4 lg:flex-row lg:items-center lg:justify-between lg:gap-8 lg:pt-5">
+    <StationCard caption={scenes[0].caption} />
+    <Controls />
+  </div>
+</main>
+<style>
+  /* The artwork always covers its frame, cropping the sky first. */
+  .picture :global(.artwork) { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; }
+  /* Portrait screens: full height, centred on the sun, sign and train (66.5% across). */
+  @media (max-aspect-ratio: 3/4) {
+    .picture :global(.artwork) { inset: 0 auto auto 50%; width: auto; aspect-ratio: 16 / 9; transform: translateX(-66.5%); }
+  }
+</style>

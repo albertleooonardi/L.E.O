@@ -1,0 +1,11 @@
+---
+interface Props { id: string; label: string }
+const { id, label } = Astro.props;
+---
+<button id={id} type="button" role="switch" aria-checked="true"
+  class="focus-ring group flex min-h-11 cursor-pointer items-center gap-2 rounded-sm text-base md:gap-3 md:text-lg text-moonlit">
+  <span aria-hidden="true" class="relative h-6 w-11 shrink-0 rounded-full border-2 border-haze bg-space group-aria-checked:border-rim group-aria-checked:bg-rim">
+    <span class="absolute top-0.5 left-0.5 size-4 rounded-full bg-haze transition-transform duration-200 group-aria-checked:translate-x-5 group-aria-checked:bg-space motion-reduce:transition-none"></span>
+  </span>
+  {label}
+</button>

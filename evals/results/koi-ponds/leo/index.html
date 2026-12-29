@@ -1,0 +1,657 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ASCII Koi Pond</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #071c21; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100dvh; touch-action: manipulation; }
+  #controls, #play {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    font: 12px/1.5 ui-monospace, Menlo, monospace; color: #c8deda;
+    background: #0a2429; border: 1px solid #325054; border-radius: 4px;
+  }
+  #controls {
+    bottom: max(18px, env(safe-area-inset-bottom)); padding: 5px 10px;
+    margin: 0; white-space: nowrap; pointer-events: none;
+    font-size: min(12px, 2.55vw);
+    animation: dismiss 1.5s 4s forwards;
+  }
+  #play { top: 50%; padding: 8px 16px; cursor: pointer; }
+  @keyframes dismiss { to { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { #controls { animation-duration: 1ms; } }
+</style>
+</head>
+<body>
+<canvas aria-label="Animated ASCII koi pond. Tap or click to feed the fish."></canvas>
+<p id="controls">Tap / click · feed &nbsp; Space · pause &nbsp; F · food &nbsp; +/− · koi</p>
+<button id="play" type="button" hidden>Play pond</button>
+<script>
+'use strict';
+
+// Main settings. Speeds are multipliers; character sizes are in CSS pixels.
+// Koi palettes run from edge to highlight. Adjust these to recolor the scales.
+const settings = {
+  fishCount: 6, phoneFishCount: 4, speed: 1,
+  characterSize: 13, phoneCharacterSize: 14,
+  water: '#071c21',
+  waterMarks: ['#112e34', '#16383d', '#1c4245'],
+  ripple: ['#15363b', '#245156', '#367276', '#579697'],
+  shadow: '#102b31',
+  stone: ['#233e43', '#365357', '#4d6768'],
+  leaf: ['#315d46', '#477c55', '#69a06a', '#9db77a'],
+  petal: ['#a66579', '#eeb3b4', '#f7d3b6'],
+  ivory: ['#947e6c', '#d5bda2', '#fff0d8'],
+  orange: ['#a94c27', '#f27936', '#ffab58'],
+  red: ['#a4423b', '#e75649', '#ff8c74'],
+  ink: ['#445052', '#697474', '#929991'],
+  gold: ['#a27732', '#dfad49', '#ffda80']
+};
+
+const canvas = document.querySelector('canvas');
+const ctx = canvas.getContext('2d', { alpha: false });
+const play = document.querySelector('#play');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const tau = Math.PI * 2;
+const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+const mix = (a, b, amount) => a + (b - a) * amount;
+const angleDelta = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+const noise = (x, y) => {
+  const value = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+  return value - Math.floor(value);
+};
+
+const colorTable = [''];
+const glyphTable = [' '];
+const styles = new Map();
+function cell(glyph, color) {
+  const key = glyph + color;
+  if (styles.has(key)) return styles.get(key);
+  let colorIndex = colorTable.indexOf(color);
+  let glyphIndex = glyphTable.indexOf(glyph);
+  if (colorIndex < 0) colorIndex = colorTable.push(color) - 1;
+  if (glyphIndex < 0) glyphIndex = glyphTable.push(glyph) - 1;
+  const value = (colorIndex << 8) | glyphIndex;
+  styles.set(key, value);
+  return value;
+}
+
+const patterns = [
+  ['ivory', 'orange', 1.05], ['ivory', 'red', 0.86], ['ink', 'orange', 0.94],
+  ['gold', 'gold', 0.78], ['ivory', 'orange', 0.73], ['ivory', 'red', 0.96]
+];
+const koi = [];
+const food = [];
+const ripples = [];
+let width, height, columns, rows, cellWidth, cellHeight, baseline, font;
+let inset, sizeUnit, compact, grid, border, plants, coverage, waterDots;
+let time = 0;
+let paused = reducedMotion.matches;
+let lastFrame = 0;
+let requestedCount;
+let pointer;
+
+function seedFish(fish, index) {
+  const angle = index * 2.39996 + 0.7;
+  fish.x = width * (0.5 + 0.27 * Math.cos(angle));
+  fish.y = height * (0.5 + 0.25 * Math.sin(angle));
+  fish.angle = Math.atan2(Math.cos(angle), -Math.sin(angle));
+  fish.length = fish.size * sizeUnit;
+  fish.gap = fish.length / (fish.spine.length - 1);
+  Object.assign(fish.spine[0], { x: fish.x, y: fish.y });
+  for (let i = 1; i < fish.spine.length; i++) {
+    const bend = fish.angle + i * 0.067 * Math.cos(angle);
+    fish.spine[i].x = fish.spine[i - 1].x - Math.cos(bend) * fish.gap;
+    fish.spine[i].y = fish.spine[i - 1].y - Math.sin(bend) * fish.gap;
+  }
+  const margin = inset + fish.length * 0.26;
+  const xs = fish.spine.map(point => point.x);
+  const ys = fish.spine.map(point => point.y);
+  const dx = clamp(0, margin - Math.min(...xs), width - margin - Math.max(...xs));
+  const dy = clamp(0, margin - Math.min(...ys), height - margin - Math.max(...ys));
+  fish.x += dx;
+  fish.y += dy;
+  for (const point of fish.spine) {
+    point.x += dx;
+    point.y += dy;
+  }
+}
+
+function setCount(count) {
+  count = clamp(count, 1, 15);
+  koi.length = Math.min(koi.length, count);
+  while (koi.length < count) {
+    const index = koi.length;
+    const [base, accent, size] = patterns[index % patterns.length];
+    const fish = {
+      base, accent, size, phase: index * 1.8, seed: index * 2.73 + 1,
+      speed: 0.24, scare: 0, burst: 0, nextBurst: time + 4 + index * 1.7,
+      spine: Array.from({ length: 12 }, () => ({ x: 0, y: 0 })),
+      shape: Array.from({ length: 12 }, () => ({ x: 0, y: 0 })),
+      patches: [
+        [0.19, Math.sin(index) * 0.38, 0.146, 0.92],
+        [0.43 + 0.043 * Math.cos(index), 0.47, 0.105, 0.83],
+        [0.63, -0.52, 0.138, 1.05],
+        [0.83, 0.32, 0.086, 0.9]
+      ]
+    };
+    seedFish(fish, index);
+    koi.push(fish);
+  }
+}
+
+// Rasterize in CSS pixels. Only the bounding rectangle of each shape is visited.
+function raster(x0, y0, x1, y1, sample) {
+  const left = Math.max(0, Math.ceil(x0 / cellWidth - 0.5));
+  const right = Math.min(columns - 1, Math.floor(x1 / cellWidth - 0.5));
+  const top = Math.max(0, Math.ceil(y0 / cellHeight - 0.5));
+  const bottom = Math.min(rows - 1, Math.floor(y1 / cellHeight - 0.5));
+  for (let row = top; row <= bottom; row++) {
+    for (let col = left; col <= right; col++) {
+      sample((col + 0.5) * cellWidth, (row + 0.5) * cellHeight, row * columns + col);
+    }
+  }
+}
+
+function stamp(x, y, value) {
+  const col = Math.floor(x / cellWidth);
+  const row = Math.floor(y / cellHeight);
+  if (col >= 0 && row >= 0 && col < columns && row < rows) grid[row * columns + col] = value;
+}
+
+function setupScenery() {
+  border = [];
+  plants = [];
+  waterDots = [];
+  raster(0, 0, width, height, (x, y, index) => {
+    const distance = Math.min(x, width - x, y, height - y);
+    const grain = noise(x, y);
+    const lip = inset * (0.92 + 0.24 * Math.sin((x + y) * 0.048));
+    if (distance < lip && grain > (distance > lip * 0.68 ? 0.51 : 0.18)) {
+      const marks = 'oO0.:';
+      border.push([index, cell(marks[Math.floor(grain * marks.length)],
+        settings.stone[Math.floor(noise(x + 8, y) * 3)])]);
+    } else if (distance > inset + cellHeight && grain > 0.938) {
+      waterDots.push([x, y, noise(y, x) * tau, grain]);
+    }
+  });
+
+  const groups = compact
+    ? [[0.76, 0.19], [0.23, 0.77]]
+    : [[0.18, 0.23], [0.79, 0.19], [0.84, 0.75], [0.22, 0.83]];
+  groups.forEach(([px, py], group) => {
+    const radius = Math.max(cellHeight * 1.35, sizeUnit * 0.21);
+    for (let leaf = 0; leaf < 3; leaf++) {
+      const angle = group + leaf * 2.1;
+      const r = radius * [1, 0.73, 0.62][leaf];
+      const cx = px * width + Math.cos(angle) * radius * leaf * 0.9;
+      const cy = py * height + Math.sin(angle) * radius * leaf * 0.9;
+      raster(cx - r, cy - r, cx + r, cy + r, (x, y, index) => {
+        const dx = (x - cx) / r;
+        const dy = (y - cy) / r;
+        const d = Math.hypot(dx, dy);
+        const vein = angleDelta(Math.atan2(dy, dx), angle);
+        if (d > 1 || (d > 0.22 && Math.abs(vein) < 0.31)) return;
+        const fine = noise(x + leaf, y);
+        const shade = d > 0.77 ? 0 : fine > 0.75 ? 2 : 1;
+        const glyph = d > 0.79 ? ',' : '.=+%&'[Math.floor(fine * 5)];
+        plants.push([index, cell(glyph, settings.leaf[shade])]);
+      });
+      if (leaf === 0 && group % 2 === 0) {
+        plants.push(...[
+          [-1, 0, '<', 0], [1, 0, '>', 0], [0, -1, '*', 1],
+          [0, 1, '~', 1], [0, 0, '@', 2]
+        ].map(([dx, dy, glyph, tint]) => {
+          const col = clamp(Math.floor(cx / cellWidth) + dx, 0, columns - 1);
+          const row = clamp(Math.floor(cy / cellHeight) + dy, 0, rows - 1);
+          return [row * columns + col, cell(glyph, settings.petal[tint])];
+        }));
+      }
+    }
+  });
+}
+
+function resize() {
+  const oldWidth = width;
+  const oldHeight = height;
+  ({ width, height } = canvas.getBoundingClientRect());
+  compact = width < 620;
+  const minimum = Math.min(width, height);
+  const fontSize = Math.min(compact ? settings.phoneCharacterSize : settings.characterSize,
+    Math.max(5, minimum / 22));
+  font = `${fontSize}px ui-monospace, Menlo, Consolas, monospace`;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.max(1, Math.round(width * dpr));
+  canvas.height = Math.max(1, Math.round(height * dpr));
+  ctx.setTransform(canvas.width / Math.max(1, width), 0, 0, canvas.height / Math.max(1, height), 0, 0);
+  ctx.font = font;
+  ctx.textBaseline = 'alphabetic';
+  const metrics = ctx.measureText('Mg');
+  cellWidth = ctx.measureText('M').width;
+  const ascent = metrics.fontBoundingBoxAscent ?? metrics.actualBoundingBoxAscent;
+  const descent = metrics.fontBoundingBoxDescent ?? metrics.actualBoundingBoxDescent;
+  cellHeight = Math.ceil(ascent + descent);
+  baseline = ascent + (cellHeight - ascent - descent) / 2;
+  columns = Math.max(1, Math.floor(width / cellWidth));
+  rows = Math.max(1, Math.floor(height / cellHeight));
+  grid = new Uint16Array(columns * rows);
+  coverage = new Float32Array(grid.length);
+  inset = Math.min(cellHeight * 1.45, minimum * 0.085);
+  sizeUnit = Math.min(compact ? 145 : 218, minimum * (compact ? 0.36 : 0.30));
+  if (oldWidth && oldHeight) {
+    koi.forEach((fish, index) => {
+      const previous = { x: fish.x, y: fish.y, length: fish.length };
+      fish.x = clamp(fish.x * width / oldWidth, inset, width - inset);
+      fish.y = clamp(fish.y * height / oldHeight, inset, height - inset);
+      fish.length = fish.size * sizeUnit;
+      fish.gap = fish.length / (fish.spine.length - 1);
+      const scale = fish.length / previous.length;
+      for (const point of fish.spine) {
+        point.x = fish.x + (point.x - previous.x) * scale;
+        point.y = fish.y + (point.y - previous.y) * scale;
+      }
+      if (fish.spine.some(point => point.x < inset || point.x > width - inset ||
+          point.y < inset || point.y > height - inset)) seedFish(fish, index);
+    });
+    for (const item of [...food, ...ripples]) {
+      item.x *= width / oldWidth;
+      item.y *= height / oldHeight;
+    }
+  }
+  setCount(requestedCount ?? (compact ? settings.phoneFishCount : settings.fishCount));
+  setupScenery();
+  render();
+}
+
+function steer(fish, dt) {
+  const { x, y, angle, length } = fish;
+  const headingX = Math.cos(angle);
+  const headingY = Math.sin(angle);
+  const cruise = sizeUnit * settings.speed * 0.29;
+  const turnRate = 1.85;
+  const wander = Math.sin(time * 0.31 + fish.seed) * 0.51 +
+    Math.sin(time * 0.83 + fish.seed * 2) * 0.27;
+  let vx = Math.cos(angle + wander);
+  let vy = Math.sin(angle + wander);
+
+  let target;
+  let nearest = sizeUnit * 2.4;
+  for (const pellet of food) {
+    const distance = Math.hypot(pellet.x - x, pellet.y - y);
+    if (distance < nearest) {
+      target = pellet;
+      nearest = distance;
+    }
+  }
+  let desiredSpeed = 0.84 + Math.sin(time * 0.62 + fish.seed) * 0.21;
+  if (target && nearest > 0) {
+    vx = vx * 0.26 + (target.x - x) / nearest * 2.5;
+    vy = vy * 0.26 + (target.y - y) / nearest * 2.5;
+    desiredSpeed = 1.25;
+  }
+  if (time > fish.nextBurst) {
+    fish.burst = time + 0.7 + Math.random() * 0.55;
+    fish.nextBurst = time + 6 + Math.random() * 8;
+  }
+  if (fish.burst > time) desiredSpeed *= 1.55;
+  if (fish.scare > time) {
+    vx = vx * 0.35 + fish.escapeX * 3;
+    vy = vy * 0.35 + fish.escapeY * 3;
+    desiredSpeed = 2.05;
+  }
+
+  for (const other of koi) {
+    if (other === fish) continue;
+    const point = other.spine[3];
+    const dx = x + headingX * length * 0.12 - point.x;
+    const dy = y + headingY * length * 0.12 - point.y;
+    const distance = Math.hypot(dx, dy);
+    const range = (length + other.length) * 0.37;
+    if (distance < range && distance > 0.01) {
+      const force = (1 - distance / range) ** 2 * (target ? 1.1 : 4.3);
+      vx += dx / distance * force;
+      vy += dy / distance * force;
+    }
+  }
+
+  const margin = inset + length * 0.26;
+  const lookAhead = Math.max(length * 0.38, cruise * 2 / turnRate);
+  const wallForce = distance => clamp(1 - distance / lookAhead, 0, 2) ** 2 * 7;
+  vx += wallForce(x - margin) - wallForce(width - margin - x);
+  vy += wallForce(y - margin) - wallForce(height - margin - y);
+  let turn = angleDelta(Math.atan2(vy, vx), angle);
+  const clearance = Math.min(x - margin, width - margin - x, y - margin, height - margin - y);
+  // Commit to a turn if steering points almost directly backwards.
+  if (Math.abs(turn) > 2.75) {
+    fish.turnSide ||= Math.sign(turn);
+    turn = fish.turnSide * Math.abs(turn);
+  } else {
+    fish.turnSide = 0;
+  }
+  fish.angle = angleDelta(angle + clamp(turn, -turnRate * dt, turnRate * dt), 0);
+  const nx = Math.cos(fish.angle);
+  const ny = Math.sin(fish.angle);
+  const closing = Math.min(
+    nx > 0 ? (width - margin - x) / nx : nx < 0 ? (x - margin) / -nx : Infinity,
+    ny > 0 ? (height - margin - y) / ny : ny < 0 ? (y - margin) / -ny : Infinity
+  );
+  if (clearance < lookAhead) desiredSpeed *= mix(0.64, 1, clamp(clearance / lookAhead, 0, 1));
+  fish.speed = mix(fish.speed, desiredSpeed, 1 - Math.exp(-dt * 2.6));
+  const distance = Math.max(0, Math.min(cruise * fish.speed * dt, closing * dt * 3.8));
+  fish.x += nx * distance;
+  fish.y += ny * distance;
+  fish.phase = (fish.phase + dt * (2.1 + fish.speed * 3.5)) % tau;
+
+  fish.spine[0].x = fish.x;
+  fish.spine[0].y = fish.y;
+  for (let i = 1; i < fish.spine.length; i++) {
+    const leader = fish.spine[i - 1];
+    const point = fish.spine[i];
+    const direction = Math.atan2(point.y - leader.y, point.x - leader.x);
+    point.x = leader.x + Math.cos(direction) * fish.gap;
+    point.y = leader.y + Math.sin(direction) * fish.gap;
+  }
+}
+
+const profile = [0.068, 0.126, 0.155, 0.149, 0.132, 0.106, 0.078, 0.055, 0.038, 0.027, 0.020, 0.015];
+function widthAt(t) {
+  const i = Math.min(profile.length - 2, Math.floor(t * (profile.length - 1)));
+  return mix(profile[i], profile[i + 1], t * (profile.length - 1) - i);
+}
+
+function deform(fish) {
+  const last = fish.spine.length - 1;
+  for (let i = 0; i <= last; i++) {
+    const point = fish.spine[i];
+    const previous = fish.spine[Math.max(0, i - 1)];
+    const next = fish.spine[Math.min(last, i + 1)];
+    const direction = Math.atan2(next.y - previous.y, next.x - previous.x);
+    const t = i / last;
+    const sway = Math.sin(fish.phase - t * 5.1) * t ** 1.85 *
+      fish.length * (0.045 + 0.013 * fish.speed);
+    fish.shape[i].x = point.x - Math.sin(direction) * sway;
+    fish.shape[i].y = point.y + Math.cos(direction) * sway;
+  }
+}
+
+function body(fish, shadow) {
+  const last = fish.shape.length - 1;
+  const offset = shadow ? cellHeight * 0.62 : 0;
+  const shadowCell = cell(':', settings.shadow);
+  for (let i = 0; i < last; i++) {
+    const a = fish.shape[i];
+    const b = fish.shape[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const squared = dx * dx + dy * dy;
+    const segment = Math.sqrt(squared);
+    const radius = fish.length * Math.max(widthAt(i / last), widthAt((i + 1) / last));
+    raster(Math.min(a.x, b.x) - radius + offset, Math.min(a.y, b.y) - radius + offset,
+      Math.max(a.x, b.x) + radius + offset, Math.max(a.y, b.y) + radius + offset,
+      (x, y, index) => {
+        const px = x - a.x - offset;
+        const py = y - a.y - offset;
+        const projection = (px * dx + py * dy) / squared;
+        const u = clamp(projection, 0, 1);
+        const lateral = (dx * py - dy * px) / segment;
+        const t = (i + u) / last;
+        const width = widthAt(t) * fish.length;
+        const d = Math.hypot(px - dx * u, py - dy * u) / width;
+        if (d > 1) return;
+        if (shadow) {
+          grid[index] = shadowCell;
+          return;
+        }
+        const prominence = 1 - d;
+        if (coverage[index] >= prominence + 0.0001) return;
+        coverage[index] = prominence + 0.0001;
+        const side = lateral / width;
+        let palette = settings[fish.base];
+        for (const [center, offset, span, breadth] of fish.patches) {
+          const along = (t - center) / span;
+          const across = (side - offset + 0.15 * Math.sin(t * 29 + fish.seed)) / breadth;
+          if (along * along + across * across < 1) {
+            palette = settings[fish.accent];
+            break;
+          }
+        }
+        const grain = noise(Math.floor(t * 45), Math.floor(side * 7));
+        const glyphs = d < 0.57 ? '@#%' : '*+=';
+        const shade = d > 0.74 ? 0 : side < -0.1 || d < 0.24 ? 2 : 1;
+        grid[index] = cell(glyphs[Math.floor(grain * 3)], palette[shade]);
+      });
+  }
+}
+
+function stroke(dx, dy) {
+  const angle = (Math.atan2(dy, dx) + Math.PI) % Math.PI;
+  return ['-', '\\', '|', '/', '-'][Math.round(angle * 4 / Math.PI)];
+}
+
+function finTriangle(a, b, c, palette, translucent = false) {
+  const area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  if (Math.abs(area) < 0.01) return;
+  raster(Math.min(a.x, b.x, c.x), Math.min(a.y, b.y, c.y),
+    Math.max(a.x, b.x, c.x), Math.max(a.y, b.y, c.y), (x, y, index) => {
+      const dx = x - a.x;
+      const dy = y - a.y;
+      const u = (dx * (c.y - a.y) - dy * (c.x - a.x)) / area;
+      const v = ((b.x - a.x) * dy - (b.y - a.y) * dx) / area;
+      if (u < 0 || v < 0 || u + v > 1) return;
+      const shade = u + v > 0.74 ? 0 : u > v ? 2 : 1;
+      grid[index] = cell(translucent && shade === 0 ? '~' : stroke(dx, dy), palette[shade]);
+    });
+}
+
+function fins(fish) {
+  const points = fish.shape;
+  const last = points.length - 1;
+  const root = points[last - 1];
+  const tail = points[last];
+  const length = fish.length;
+  const tailAngle = Math.atan2(tail.y - root.y, tail.x - root.x);
+  const extend = (from, angle, along, across) => ({
+    x: from.x + length * (Math.cos(angle) * along - Math.sin(angle) * across),
+    y: from.y + length * (Math.sin(angle) * along + Math.cos(angle) * across)
+  });
+  const palette = settings[fish.base === 'ink' ? fish.accent : fish.base];
+  const fork = extend(tail, tailAngle, 0.105, 0);
+  // Preserve the thin connection to the tail when it falls between cell centers.
+  for (let i = last - 3; i < last; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const glyph = stroke(b.x - a.x, b.y - a.y);
+    const steps = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / (cellWidth * 0.6));
+    for (let step = 0; step <= steps; step++) {
+      const t = step / steps;
+      stamp(mix(a.x, b.x, t), mix(a.y, b.y, t), cell(glyph, palette[1]));
+    }
+  }
+  for (const side of [-1, 1]) {
+    const tip = extend(tail, tailAngle, 0.238, side * 0.108);
+    const shoulder = extend(tail, tailAngle, 0.103, side * 0.079);
+    finTriangle(root, shoulder, tip, palette);
+    finTriangle(root, tip, fork, palette);
+    const front = points[2];
+    const angle = Math.atan2(points[4].y - front.y, points[4].x - front.x);
+    const paddle = Math.sin(fish.phase + side * 0.8);
+    const joint = extend(front, angle, -0.035, side * 0.101);
+    const end = extend(front, angle, 0.11 + paddle * 0.034, side * (0.225 - paddle * 0.021));
+    const heel = extend(front, angle, 0.20, side * 0.11);
+    finTriangle(joint, end, heel, palette, true);
+  }
+}
+
+function drawFish(fish) {
+  coverage.fill(0);
+  fins(fish);
+  body(fish, false);
+  if (fish.length < cellHeight * 8) return;
+  const head = fish.shape[0];
+  const next = fish.shape[1];
+  const angle = Math.atan2(next.y - head.y, next.x - head.x);
+  for (const side of [-1, 1]) {
+    const eye = fish.length * 0.060 * side;
+    stamp(mix(head.x, next.x, 0.87) - Math.sin(angle) * eye,
+      mix(head.y, next.y, 0.87) + Math.cos(angle) * eye, cell('o', '#24292c'));
+  }
+}
+
+function ring(ripple) {
+  const age = time - ripple.start;
+  const radius = cellWidth * 1.4 + age * sizeUnit * 0.41;
+  const thickness = cellWidth * 0.67;
+  const strength = clamp(1 - age / ripple.life, 0, 1);
+  const reach = radius + thickness;
+  raster(ripple.x - reach, ripple.y - reach, ripple.x + reach, ripple.y + reach,
+    (x, y, index) => {
+      const dx = x - ripple.x;
+      const dy = y - ripple.y;
+      const delta = Math.abs(Math.hypot(dx, dy) - radius);
+      const light = strength * (1 - delta / thickness * 0.65);
+      if (delta > thickness || light < 0.13) return;
+      grid[index] = cell(stroke(-dy, dx), settings.ripple[Math.min(3, Math.floor(light * 4))]);
+    });
+}
+
+function render() {
+  grid.fill(0);
+  for (const [x, y, phase, grain] of waterDots) {
+    const drift = phase + time * 0.19;
+    stamp(x + Math.sin(drift) * cellWidth * 2.2, y + Math.cos(drift * 0.83) * cellHeight * 0.68,
+      cell(grain > 0.982 ? '~' : grain > 0.969 ? '-' : '.', settings.waterMarks[grain > 0.984 ? 2 : grain > 0.96 ? 1 : 0]));
+  }
+  for (const ripple of ripples) ring(ripple);
+  for (const pellet of food) stamp(pellet.x, pellet.y, cell('*', '#e0ba75'));
+  for (const fish of koi) {
+    deform(fish);
+    body(fish, true);
+  }
+  for (const fish of koi) drawFish(fish);
+  for (const [index, value] of plants) grid[index] = value;
+  for (const [index, value] of border) grid[index] = value;
+
+  ctx.fillStyle = settings.water;
+  ctx.fillRect(0, 0, width, height);
+  let lastColor = 0;
+  for (let row = 0; row < rows; row++) {
+    const y = row * cellHeight + baseline;
+    for (let col = 0; col < columns; col++) {
+      const value = grid[row * columns + col];
+      if (!value) continue;
+      const color = value >> 8;
+      if (color !== lastColor) {
+        ctx.fillStyle = colorTable[color];
+        lastColor = color;
+      }
+      ctx.fillText(glyphTable[value & 255], col * cellWidth, y);
+    }
+  }
+}
+
+function splash(x, y, life = 1.55) {
+  ripples.push({ x, y, start: time, life });
+  if (ripples.length > 32) ripples.shift();
+}
+
+function feed(x, y) {
+  const safe = inset + sizeUnit * 0.28;
+  x = clamp(x, safe, width - safe);
+  y = clamp(y, safe, height - safe);
+  food.push({ x, y });
+  if (food.length > 12) food.shift();
+  splash(x, y);
+  if (paused) render();
+}
+
+function update(dt) {
+  time += dt;
+  for (const fish of koi) {
+    steer(fish, dt);
+    for (let i = food.length - 1; i >= 0; i--) {
+      const pellet = food[i];
+      if (Math.hypot(pellet.x - fish.x, pellet.y - fish.y) < Math.max(cellWidth, fish.length * 0.091)) {
+        food.splice(i, 1);
+        splash(pellet.x, pellet.y, 0.85);
+      }
+    }
+  }
+  for (let i = ripples.length - 1; i >= 0; i--) {
+    if (time - ripples[i].start >= ripples[i].life) ripples.splice(i, 1);
+  }
+}
+
+function frame(now) {
+  if (paused) return;
+  const dt = Math.min((now - (lastFrame || now)) / 1000, 1 / 30);
+  lastFrame = now;
+  update(dt);
+  render();
+  animation = requestAnimationFrame(frame);
+}
+
+function setPaused(value) {
+  paused = value;
+  play.hidden = !paused;
+  play.blur();
+  lastFrame = 0;
+  pointer = undefined;
+  cancelAnimationFrame(animation);
+  if (!paused) animation = requestAnimationFrame(frame);
+}
+
+canvas.addEventListener('click', event => feed(event.clientX, event.clientY));
+canvas.addEventListener('pointerleave', () => { pointer = undefined; });
+canvas.addEventListener('pointermove', event => {
+  if (paused || event.pointerType === 'touch') return;
+  const x = event.clientX;
+  const y = event.clientY;
+  if (pointer && event.timeStamp - pointer.stamp < 130) {
+    const elapsed = Math.max(8, event.timeStamp - pointer.stamp) / 1000;
+    const dx = x - pointer.x;
+    const dy = y - pointer.y;
+    const squared = dx * dx + dy * dy;
+    if (Math.sqrt(squared) / elapsed > 660) {
+      for (const fish of koi) {
+        const u = clamp(((fish.x - pointer.x) * dx + (fish.y - pointer.y) * dy) / squared, 0, 1);
+        const awayX = fish.x - pointer.x - dx * u;
+        const awayY = fish.y - pointer.y - dy * u;
+        const distance = Math.hypot(awayX, awayY);
+        if (distance > fish.length * 0.49 || fish.scare > time) continue;
+        fish.escapeX = distance > 0.01 ? awayX / distance : -dy / Math.sqrt(squared);
+        fish.escapeY = distance > 0.01 ? awayY / distance : dx / Math.sqrt(squared);
+        fish.scare = time + 1.1;
+        splash(fish.x, fish.y, 0.85);
+      }
+    }
+  }
+  pointer = { x, y, stamp: event.timeStamp };
+});
+
+window.addEventListener('keydown', event => {
+  const key = event.key.toLowerCase();
+  if (key === ' ') {
+    event.preventDefault();
+    if (!event.repeat) setPaused(!paused);
+  } else if (key === 'f') {
+    feed(width * (0.2 + Math.random() * 0.6), height * (0.2 + Math.random() * 0.6));
+  } else if (['+', '=', '-', '−', '_'].includes(key)) {
+    requestedCount = clamp(koi.length + (['+', '='].includes(key) ? 1 : -1), 1, 15);
+    setCount(requestedCount);
+    if (paused) render();
+  }
+});
+play.addEventListener('click', () => setPaused(false));
+window.addEventListener('resize', resize);
+document.addEventListener('visibilitychange', () => { lastFrame = 0; pointer = undefined; });
+reducedMotion.addEventListener('change', event => {
+  if (event.matches) setPaused(true);
+});
+let animation;
+resize();
+setPaused(paused);
+</script>
+</body>
+</html>

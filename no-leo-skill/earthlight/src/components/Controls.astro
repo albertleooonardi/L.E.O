@@ -1,0 +1,13 @@
+---
+import Switch from './Switch.astro';
+import SunSlider from './SunSlider.astro';
+---
+<section id="controls" aria-label="Earth controls"
+  class="absolute inset-x-0 bottom-0 bg-linear-to-t from-space via-space/85 to-transparent px-5 pt-8 pb-[max(1.25rem,env(safe-area-inset-bottom))] md:px-10 md:pb-7">
+  <div class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-x-3 gap-y-2 md:flex-nowrap md:gap-x-10">
+    <Switch id="rotation" label="Rotation" />
+    <Switch id="clouds" label="Clouds" />
+    <div class="order-last w-full md:order-none"><SunSlider /></div>
+    <button id="reset" type="button" class="focus-ring min-h-11 cursor-pointer rounded-full border-2 border-haze px-3.5 text-base whitespace-nowrap text-moonlit hover:border-moonlit hover:bg-deep md:px-5 md:text-lg">Reset view</button>
+  </div>
+</section>

@@ -1,0 +1,119 @@
+---
+/* The printed picture, back to front, in a 1600 x 900 box. */
+import Train from './Train.astro';
+import Station from './Station.astro';
+
+// A halftone ramp: staggered dots that grow from the top of a tile to the bottom.
+const ramp = (rows: number, step: number, max: number, start = 0) =>
+  Array.from({ length: rows }, (_, i) => ({ cx: i % 2 ? step / 2 : 0, cy: (i + 0.5) * step / 2, r: max * Math.max(0, ((i + 1) / rows - start) / (1 - start)) ** 1.1 }))
+    .filter((d) => d.r > 0.3)
+    .flatMap((d) => (d.cx ? [d] : [d, { ...d, cx: step }]));
+const skyDots = ramp(40, 15, 5.2);
+const discDots = ramp(58, 12, 4.6, 0.42);
+const hillDots = ramp(26, 13, 4);
+
+const pill = (x: number, y: number, w: number, h: number) => `M${x} ${y}h${w}a${h / 2} ${h / 2} 0 0 1 0 ${h}h${-w}a${h / 2} ${h / 2} 0 0 1 0 ${-h}Z`;
+const clouds = [
+  { near: true, d: pill(640, 232, 250, 26) + pill(712, 206, 130, 26) },
+  { near: true, d: pill(1270, 176, 270, 26) + pill(1380, 150, 96, 26) },
+  { near: false, d: pill(500, 392, 300, 16) },
+  { near: false, d: pill(1150, 330, 310, 16) },
+  { near: false, d: pill(90, 372, 230, 14) },
+];
+const stars = [[90, 420], [210, 380], [420, 402], [560, 360], [700, 420], [780, 330], [850, 180], [890, 90], [960, 130], [1150, 110], [1240, 240], [1300, 90], [1380, 280], [1460, 120], [1530, 240], [880, 300], [1260, 400], [640, 440]];
+const sea = [580, 594, 610, 628, 648, 670];
+const glints = [150, 122, 134, 96, 110, 70, 84];
+const masts = [100, 600, 1100, 1600];
+const wires = [-400, ...masts, 2100];
+const ground = (x: number) => 778 + Math.max(0, x - 260) ** 1.6 * 0.0052; // top of the near bank
+const plumes = [[52, 128, 12], [84, 94, 16], [118, 142, 20], [262, 86, 12], [296, 116, 18], [452, 66, 14]];
+const grass = Array.from({ length: 46 }, (_, i) => ({ x: 6 + i * 14.6, h: 26 + ((i * 37) % 34), lean: ((i * 23) % 26) - 9 }));
+---
+<svg class="artwork" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice" role="img" aria-labelledby="art-title">
+  <title id="art-title">A red two-car local train passes Aonami, a small station beside the sea, with hills and overhead wires behind it.</title>
+  <defs>
+    <pattern id="dots-sky" width="15" height="300" patternUnits="userSpaceOnUse" y="262">{skyDots.map((d) => <circle class="sky-dots" {...d} />)}</pattern>
+    <pattern id="dots-disc" width="12" height="348" patternUnits="userSpaceOnUse" y="236">{discDots.map((d) => <circle class="sky-3" {...d} />)}</pattern>
+    <pattern id="dots-hill" width="13" height="169" patternUnits="userSpaceOnUse" y="398">{hillDots.map((d) => <circle class="hill-dots" {...d} />)}</pattern>
+    <pattern id="dots-land" width="10" height="10" patternUnits="userSpaceOnUse"><circle class="hill-dots" cx="5" cy="5" r="2.2" /></pattern>
+    <linearGradient id="lamp" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f8cf77" stop-opacity=".75" /><stop offset="1" stop-color="#f8cf77" stop-opacity=".12" /></linearGradient>
+    <mask id="crescent"><circle cx="1060" cy="300" r="104" fill="#fff" /><circle cx="1012" cy="272" r="92" fill="#000" /></mask>
+  </defs>
+
+  <!-- Sky: three flat inks and a halftone blend -->
+  <path class="sky-1" d="M0 0H1600V570H0Z" />
+  <path class="sky-2" d="M0 318H1600V570H0Z" />
+  <path class="sky-3" d="M0 456H1600V570H0Z" />
+  <path fill="url(#dots-sky)" d="M0 262H1600V562H0Z" opacity=".5" />
+  <g class="only-night glint">{stars.map(([x, y], i) => <path class={y < 200 ? 'max-lg:hidden' : undefined} d={`M${x} ${y - 7 - (i % 3) * 2}l2.4 7 7 2.4-7 2.4-2.4 7-2.4-7-7-2.4 7-2.4Z`} />)}</g>
+
+  <!-- Sun, with its second plate slightly out of register -->
+  <g class="sun">
+    <circle class="disc" cx="1060" cy="412" r="164" />
+    <circle fill="url(#dots-disc)" cx="1060" cy="412" r="164" opacity=".75" />
+    <circle class="disc-ghost" cx="1068" cy="406" r="164" />
+  </g>
+  <g class="moon">
+    <circle cx="1067" cy="295" r="104" fill="none" class="disc-ghost" style="stroke-width:3" />
+    <circle cx="1060" cy="300" r="104" fill="#2b4d66" />
+    <circle cx="1060" cy="300" r="104" fill="#f3ead6" mask="url(#crescent)" />
+  </g>
+
+  <!-- Clouds: one period plus a copy, so the drift never shows a seam -->
+  {[false, true].map((near) => (
+    <g class={near ? 'anim drift-near cloud' : 'anim drift-far cloud-far'}>
+      {[-1600, 0].map((x) => <g transform={`translate(${x})`}>{clouds.filter((c) => c.near === near).map((c) => <path d={c.d} />)}</g>)}
+    </g>
+  ))}
+  <g class="only-dusk wire" stroke-width="4" stroke-linecap="round">
+    <path d="M842 300q12-13 21 0q10-13 22 0M890 336q9-10 16 0q8-10 17 0M806 344q8-9 14 0q7-9 15 0" />
+  </g>
+
+  <!-- Hills -->
+  <path class="hill-far" d="M0 470C90 438 150 452 230 420S400 398 480 440S640 500 720 524S860 552 900 562H0ZM1160 562C1220 536 1270 496 1350 478S1500 430 1600 452V562Z" />
+  <g class="only-dawn"><path class="platform-edge" d="M40 498h430a10 10 0 0 1 0 20H40a10 10 0 0 1 0-20ZM300 474h260a8 8 0 0 1 0 16H300a8 8 0 0 1 0-16ZM1290 500h290a9 9 0 0 1 0 18h-290a9 9 0 0 1 0-18Z" /></g>
+  <path class="hill-near" d="M0 512C70 500 120 470 200 486S340 540 430 548S560 560 610 562V570H0ZM1330 570C1390 548 1430 530 1490 524S1570 498 1600 500V570Z" />
+  <path fill="url(#dots-hill)" d="M0 512C70 500 120 470 200 486S340 540 430 548S560 560 610 562V570H0ZM1330 570C1390 548 1430 530 1490 524S1570 498 1600 500V570Z" opacity=".55" />
+
+  <!-- Sea -->
+  <path class="sea" d="M0 562H1600V740H0Z" />
+  {sea.map((y, i) => <path class="anim shimmer sea-line" style={`--i:${i}`} stroke-dasharray={`${34 + i * 13} ${70 + i * 17} ${12 + i * 6} ${96 + i * 9}`} d={`M${-60 + i * 23} ${y}H1660`} />)}
+  {glints.map((w, i) => <rect class="anim glint-bar glint" style={`--i:${i}`} x={1060 - w} y={568 + i * 17} width={w * 2} height={5 + i * 0.7} rx="3" />)}
+  <g class="only-dawn">
+    <path class="iron" d="M792 566H876L862 583H806ZM830 516H834V566H830Z" />
+    <path class="platform-edge" d="M838 520L868 560H838Z" />
+  </g>
+
+  <!-- Line: bank, masts, wires, rails -->
+  <path class="land" d="M0 716H1600V900H0Z" />
+  {masts.map((x) => <path class="iron" d={`M${x} 470h9V730h-9ZM${x - 58} 496h62v6h-62ZM${x - 52} 540h52v5h-52Z`} />)}
+  {masts.map((x) => <path class="wire" stroke-width="4" d={`M${x - 52} 498L${x} 474`} />)}
+  {wires.slice(1).map((x, i) => {
+    const a = wires[i] - 50, b = x - 50;
+    return <g>
+      <path class="wire" stroke-width="3" d={`M${a} 499Q${(a + b) / 2} 543 ${b} 499`} />
+      {[0.14, 0.3, 0.5, 0.7, 0.86].map((t) => <path class="wire" stroke-width="2" d={`M${a + (b - a) * t} ${499 + 88 * t * (1 - t)}V543`} />)}
+    </g>;
+  })}
+  <path class="wire" stroke-width="4" d="M0 543H1600" />
+  <!-- Signal: teal when a train is due -->
+  <path class="iron" d="M476 610h8V730h-8ZM464 566h32v52h-32Z" />
+  <circle cx="480" cy="605" r="8" fill="#d8432b" />
+  <circle cx="480" cy="581" r="8" fill="#2b3d52" />
+  <g class="anim signal-go"><circle cx="480" cy="581" r="8" fill="#8fe0c8" /><circle cx="480" cy="605" r="8" fill="#4a2a30" /></g>
+  <path class="platform-side" d="M0 730H1600V736H0Z" />
+
+  <g transform="translate(0 591)"><g class="anim train-run"><Train /></g></g>
+
+  <!-- Foreground -->
+  <path class="hill-near" d="M0 782C150 764 300 774 430 792S650 846 750 900H0Z" />
+  <path fill="url(#dots-land)" d="M0 846C160 818 320 826 470 850S600 880 640 900H0Z" opacity=".7" />
+  {grass.map((g) => <path class="grass" d={`M${g.x} ${ground(g.x) + 10}q${g.lean / 3} ${-g.h * 0.6} ${g.lean} ${-g.h}`} />)}
+  {plumes.map(([x, h, lean]) => (
+    <g>
+      <path class="wire" stroke-width="3" d={`M${x} 900Q${x} ${900 - h * 0.6} ${x + lean} ${900 - h}`} />
+      <path class="plume" d={`M${x + lean} ${900 - h + 34}q-9-26 ${lean * 0.5}-62q16 30 ${-lean * 0.5 + 6} 62Z`} />
+    </g>
+  ))}
+  <Station />
+</svg>

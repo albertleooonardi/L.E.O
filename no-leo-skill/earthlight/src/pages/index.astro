@@ -1,0 +1,32 @@
+---
+import '../styles/global.css';
+import Controls from '../components/Controls.astro';
+import Fallback from '../components/Fallback.astro';
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#04070f" />
+    <meta name="description" content="An interactive 3D Earth. Orbit the planet and move the line between day and night." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>Earthlight</title>
+  </head>
+  <body class="overflow-hidden bg-space font-sans text-moonlit antialiased">
+    <main class="relative h-dvh min-h-80 overflow-hidden">
+      <canvas id="earth" tabindex="0" role="application" aria-label="3D Earth. Arrow keys orbit, plus and minus zoom."
+        class="absolute inset-0 size-full cursor-grab touch-none opacity-0 transition-opacity duration-700 focus-visible:outline-3 focus-visible:-outline-offset-4 focus-visible:outline-rim active:cursor-grabbing data-ready:opacity-100 motion-reduce:transition-none"></canvas>
+      <header class="pointer-events-none absolute inset-x-0 top-0 bg-linear-to-b from-space/75 to-transparent p-5 pb-12 md:p-10 md:pb-16">
+        <h1 class="text-3xl leading-none font-semibold tracking-tight md:text-5xl">Earthlight</h1>
+        <p class="mt-2 text-base text-haze md:mt-3 md:text-lg">
+          <span class="pointer-coarse:hidden">Drag to orbit, scroll to zoom.</span><span class="hidden pointer-coarse:inline">Drag to orbit, pinch to zoom.</span>
+        </p>
+      </header>
+      <p id="loading" role="status" class="absolute inset-x-0 top-[42%] text-center text-lg text-haze [&[hidden]]:hidden">Loading Earth…</p>
+      <Controls />
+      <Fallback />
+    </main>
+    <script>import '../scripts/main.js';</script>
+  </body>
+</html>

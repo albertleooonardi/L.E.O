@@ -1,0 +1,30 @@
+/* ============ MOTION ============  Only transform and opacity are animated. */
+.poster {
+  --play: running;
+  --train-loop: 18s;      /* one pass plus the quiet gap after it */
+  --train-start: -5.87s;  /* where the loop begins; also the still frame for reduced motion */
+  --drift: 40s;           /* hills and clouds, one way */
+  --shimmer: 3.4s;
+  --lighthouse: 5s;
+}
+@media (prefers-reduced-motion: reduce) { .poster { --play: paused; } }
+.poster[data-motion="playing"] { --play: running; }
+.poster[data-motion="paused"] { --play: paused; }
+.move { animation-play-state: var(--play) !important; }
+
+/* The train is 890 units long and runs right to left. It starts far enough out to hide its headlight
+   beam, has left the sheet at 70%, and the line stays empty until the loop ends. */
+@keyframes pass { 0% { transform: translateX(159.55%); } 70%, 100% { transform: translateX(-102.3%); } }
+.train { animation: pass var(--train-loop) linear var(--train-start) infinite; will-change: transform; }
+
+/* Parallax: one slow pan, wider for nearer layers. */
+@keyframes pan { from { transform: translateX(var(--pan)); } to { transform: translateX(calc(var(--pan) * -1)); } }
+.pan { animation: pan var(--drift) ease-in-out calc(var(--drift) * -.5) infinite alternate; will-change: transform; }
+
+@keyframes shimmer { 0%, 100% { opacity: 1; transform: translateX(-.3%); } 50% { opacity: .15; transform: translateX(.4%); } }
+.glints { animation: shimmer var(--shimmer) ease-in-out infinite; will-change: transform, opacity; }
+.glints:nth-child(2) { animation-delay: calc(var(--shimmer) * -.33); }
+.glints:nth-child(3) { animation-delay: calc(var(--shimmer) * -.66); }
+
+@keyframes flash { 0%, 62%, 100% { opacity: .25; } 74%, 82% { opacity: 1; } }
+.flash { animation: flash var(--lighthouse) ease-in-out calc(var(--lighthouse) * -.78) infinite; }

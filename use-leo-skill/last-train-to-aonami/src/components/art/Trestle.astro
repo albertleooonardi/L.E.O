@@ -1,0 +1,26 @@
+---
+// The line across the bay: piles in the water, deck, poles and overhead wires. Drawn behind the train.
+const piles = Array.from({ length: 13 }, (_, i) => i * 100);
+const poles = [130, 430, 730, 1030];
+---
+<div class="layer">
+  <svg viewBox="0 0 1200 900" aria-hidden="true">
+    <g stroke="var(--line)" fill="none">
+      {piles.map((x) => <path stroke-width="8" d={`M${x - 14} 580L${x - 20} 648M${x + 14} 580L${x + 20} 648`} />)}
+      {piles.map((x) => <path stroke-width="3.500" d={`M${x - 15} 594L${x + 19} 636M${x + 15} 594L${x - 19} 636`} />)}
+    </g>
+    <g fill="var(--glint)" opacity=".7">{piles.map((x) => <path d={`M${x - 36} 648h72l-10 4h-52z`} />)}</g>
+    <path d="M0 566H1200V584H0Z" fill="var(--deck-side)" /><path d="M0 566H1200M0 584H1200" stroke="var(--line)" stroke-width="4" />
+    <g stroke="var(--line)" fill="none">
+      {[-170, ...poles].map((x) => (
+        <g>
+          <path stroke-width="2.200" d={`M${x} 392Q${x + 150} 428 ${x + 300} 392`} />
+          {[.2, .4, .6, .8].map((t) => <path stroke-width="1.500" d={`M${x + 300 * t} ${392 + 72 * t * (1 - t)}V424`} />)}
+        </g>
+      ))}
+      <path stroke-width="2.200" d="M0 424H1200" />
+      {poles.map((x) => <path stroke-width="7" d={`M${x + 12} 376V568`} />)}
+      {poles.map((x) => <path stroke-width="3.600" d={`M${x + 12} 384L${x} 392M${x + 12} 412L${x} 392M${x + 12} 412L${x - 6} 424`} />)}
+    </g>
+  </svg>
+</div>

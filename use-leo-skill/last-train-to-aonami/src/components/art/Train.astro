@@ -1,0 +1,30 @@
+---
+// Three-car local, 890 units long, heading left. The sheet for it starts at y = 420 of the scene.
+const cars = [0, 300, 600];
+const body = (lead) => lead ? 'M40 462H284Q290 462 290 468V556H4V520Q8 474 24 466Q30 462 40 462Z' : 'M6 462H284Q290 462 290 468V556H0V468Q0 462 6 462Z';
+---
+<div class="train move absolute left-0 w-[74.1667%]" style="top: 46.6667%">
+  <svg viewBox="0 420 890 160" class="block w-full overflow-visible" aria-hidden="true">
+    <defs><linearGradient id="beam" x1="1" x2="0" y1="0" y2="0"><stop offset="0" stop-color="#f8dc94" stop-opacity=".8" /><stop offset="1" stop-color="#f8dc94" stop-opacity="0" /></linearGradient></defs>
+    <polygon class="lit" points="10,536 -210,500 -210,590 10,544" fill="url(#beam)" />
+    <path fill="none" stroke="var(--line)" stroke-width="3.500" stroke-linejoin="round" d="M392 460L416 443L388 425M440 460L416 443L444 425M384 425H448" />
+    {cars.map((x, i) => (
+      <g transform={`translate(${x} 0)`}>
+        {i > 0 && <path fill="var(--line)" d="M-12 474H2V554H-12Z" />}
+        <path fill="var(--line)" d="M70 454H130V463H70ZM170 454H230V463H170ZM14 554H284V563H14Z" />
+        {[38, 72, 222, 256].map((cx) => <circle cx={cx} cy="564" r="8.500" fill="var(--line)" />)}
+        <path fill="var(--train)" d={body(i === 0)} />
+        <path fill="var(--cream)" d={i === 0 ? 'M12 480H290V520H4Q6 494 12 480Z' : 'M0 480H290V520H0Z'} />
+        <path fill="var(--color-vermilion)" d={i === 0 ? 'M4 524H290V532H4Z' : 'M0 524H290V532H0Z'} />
+        {(i === 0 ? [104, 136, 200, 232] : [16, 48, 112, 144, 208, 240]).map((w) => <rect x={w} y="484" width="27" height="30" rx="3" fill="var(--glass)" />)}
+        {(i === 0 ? [70, 166, 262] : [80, 176]).filter((d) => d < 260).map((d) => (
+          <g><path fill="var(--cream)" stroke="var(--line)" stroke-width="1.800" d={`M${d} 478h28v76h-28z`} /><path fill="var(--glass)" d={`M${d + 4} 484h8.500v30h-8.500zM${d + 15.500} 484h8.500v30h-8.500z`} /><path fill="var(--color-vermilion)" d={`M${d + 1} 524h26v8h-26z`} /></g>
+        ))}
+        <g fill="var(--line)"><path d={i === 1 ? 'M56 514v-7q0-6 5-6a5 5 0 1 1 5 0q5 0 5 6v7zM216 514v-8q0-6 5-6a5 5 0 1 1 5 0q5 0 5 6v8z' : 'M208 514v-7q0-6 5-6a5 5 0 1 1 5 0q5 0 5 6v7z'} /></g>
+        {i === 0 && <g><path fill="var(--glass)" d="M18 484H58V514H10Q12 496 18 484Z" /><path fill="var(--line)" d="M30 514v-8q0-7 6-7a6 6 0 1 1 6 0q6 0 6 7v8z" /><circle cx="13" cy="541" r="5.500" fill="#fbe9b8" stroke="var(--line)" stroke-width="2" /></g>}
+        {/* the key plate sits slightly off the colour plates */}
+        <path fill="none" stroke="var(--line)" stroke-width="2.200" transform="translate(2 1.800)" d={body(i === 0)} />
+      </g>
+    ))}
+  </svg>
+</div>

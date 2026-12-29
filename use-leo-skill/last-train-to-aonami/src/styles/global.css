@@ -1,0 +1,18 @@
+@import "tailwindcss";
+@import "./scenes.css";
+@import "./motion.css";
+
+@theme {
+  --color-paper: #f2e7cf;
+  --color-ink: #16284a;
+  --color-vermilion: #d8432b;
+  --color-teal: #4f8a88;
+  --font-sans: "Jost", "Century Gothic", sans-serif;
+}
+
+body { background: var(--color-paper); color: var(--color-ink); }
+
+/* Print grain: a small noise tile, rasterised once and repeated over the sheet. */
+.grain {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.78' numOctaves='2' seed='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .97 0 0 0 0 .92 0 0 0 0 .82 0 0 0 5 -2.8'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)'/%3E%3C/svg%3E");
+}

@@ -1,0 +1,14 @@
+---
+import SunSlider from './SunSlider.astro';
+import Toggle from './Toggle.astro';
+---
+<section data-panel aria-label="Controls"
+  class="absolute inset-x-0 bottom-0 flex flex-col gap-1 border-t border-edge/50 bg-space/85 px-5 pt-3 pb-[max(.75rem,env(safe-area-inset-bottom))] md:flex-row md:items-center md:gap-8 md:px-8 md:pt-3">
+  <SunSlider />
+  <div class="flex items-center justify-between gap-1 max-[359px]:text-sm md:gap-4">
+    <Toggle label="Rotation" data-rotation />
+    <Toggle label="Clouds" data-clouds />
+    <button type="button" data-reset
+      class="min-h-11 cursor-pointer rounded-md border border-edge px-2.5 md:px-3 font-medium whitespace-nowrap hover:border-haze focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lamp">Reset view</button>
+  </div>
+</section>
