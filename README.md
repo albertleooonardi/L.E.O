@@ -121,7 +121,9 @@ The [earlier Codex koi pond benchmark](evals/results/codex-koi-pond.md) includes
 
 ## Claude Code comparison — Animated ASCII koi pond
 
-[Watch the 16-second side-by-side video](evals/results/claude-koi-comparison/koi-side-by-side.webm). Plain Claude Code is on the left and Claude Code with L.E.O. is on the right. Both ponds use the same viewport, with a food drop six seconds into the clip. The plain version has larger koi and heavier shadows. The L.E.O. version has darker water and brighter tail strokes.
+[Play or download the full 16-second WebM](https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/evals/results/claude-koi-comparison/koi-side-by-side.webm). The loop below previews the motion inline on GitHub. Plain Claude Code is on the left and Claude Code with L.E.O. is on the right. Both ponds use the same viewport, with a food drop six seconds into the clip.
+
+[![Animated side-by-side preview of both Claude Code koi ponds](evals/results/claude-koi-comparison/koi-preview.gif)](https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/evals/results/claude-koi-comparison/koi-side-by-side.webm)
 
 | Configuration | Reported total tokens | Reported time |
 | --- | ---: | ---: |
@@ -143,6 +145,6 @@ Both Astro and Tailwind projects built successfully. Chrome verified Dusk, Night
 
 The L.E.O. log reports **48.16% fewer tokens** and **5m 33s less elapsed time**. This was a manual comparison with different session history and reporting boundaries. The L.E.O. run followed an earlier build of the same brief and reused some work, so the figures do not establish a token saving attributable to the skill.
 
-[![Play the side-by-side Aonami recording](evals/results/claude-aonami-comparison/side-by-side-dusk.png)](evals/results/claude-aonami-comparison/aonami-side-by-side.webm)
+[![Animated side-by-side preview of Last Train to Aonami](evals/results/claude-aonami-comparison/aonami-preview.gif)](https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/evals/results/claude-aonami-comparison/aonami-side-by-side.webm)
 
-[Play or download the video](evals/results/claude-aonami-comparison/aonami-side-by-side.webm) · [All scene and mobile screenshots, calculations, and browser checks](evals/results/claude-aonami-comparison/README.md)
+[Play or download the video](https://raw.githubusercontent.com/albertleooonardi/L.E.O/main/evals/results/claude-aonami-comparison/aonami-side-by-side.webm) · [All scene and mobile screenshots, calculations, and browser checks](evals/results/claude-aonami-comparison/README.md)
