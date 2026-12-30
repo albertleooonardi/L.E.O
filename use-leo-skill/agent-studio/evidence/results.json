@@ -1,0 +1,342 @@
+{
+  "date": "2026-12-30T15:02:50.391Z",
+  "passed": 67,
+  "failed": 0,
+  "results": [
+    {
+      "name": "no WebGL 390: fallback shown",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "no WebGL 390: graph is on the first screen",
+      "pass": true,
+      "detail": "starts at 718px"
+    },
+    {
+      "name": "no WebGL 390 typo: panel and graph update",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "no WebGL 390 export: panel and graph update",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "no WebGL 390 workspaces: panel and graph update",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "no WebGL 390 double-booking: panel and graph update",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "no WebGL 390: no uncaught errors",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "1440 typo: scores, sum, level, workers",
+      "pass": true,
+      "detail": "0+0+0+0=0 Easy, 0 workers"
+    },
+    {
+      "name": "1440 typo: graph edges and verifier",
+      "pass": true,
+      "detail": "3 edges"
+    },
+    {
+      "name": "1440 typo: desk lights and labels",
+      "pass": true,
+      "detail": "lit: lead"
+    },
+    {
+      "name": "1440 typo: no horizontal overflow",
+      "pass": true,
+      "detail": "0px"
+    },
+    {
+      "name": "390 typo: scores, sum, level, workers",
+      "pass": true,
+      "detail": "0+0+0+0=0 Easy, 0 workers"
+    },
+    {
+      "name": "390 typo: graph edges and verifier",
+      "pass": true,
+      "detail": "3 edges"
+    },
+    {
+      "name": "390 typo: desk lights and labels",
+      "pass": true,
+      "detail": "lit: lead"
+    },
+    {
+      "name": "390 typo: no horizontal overflow",
+      "pass": true,
+      "detail": "0px"
+    },
+    {
+      "name": "no WebGL 1440: fallback shown",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "no WebGL 1440: graph is on the first screen",
+      "pass": true,
+      "detail": "starts at 541px"
+    },
+    {
+      "name": "no WebGL 1440 typo: panel and graph update",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "no WebGL 1440 export: panel and graph update",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "no WebGL 1440 workspaces: panel and graph update",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "no WebGL 1440 double-booking: panel and graph update",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "no WebGL 1440: no uncaught errors",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "390 export: scores, sum, level, workers",
+      "pass": true,
+      "detail": "1+1+1+1=4 Medium, 1 workers"
+    },
+    {
+      "name": "390 export: graph edges and verifier",
+      "pass": true,
+      "detail": "6 edges"
+    },
+    {
+      "name": "390 export: desk lights and labels",
+      "pass": true,
+      "detail": "lit: lead,w1"
+    },
+    {
+      "name": "390 export: no horizontal overflow",
+      "pass": true,
+      "detail": "0px"
+    },
+    {
+      "name": "1440 export: scores, sum, level, workers",
+      "pass": true,
+      "detail": "1+1+1+1=4 Medium, 1 workers"
+    },
+    {
+      "name": "1440 export: graph edges and verifier",
+      "pass": true,
+      "detail": "6 edges"
+    },
+    {
+      "name": "1440 export: desk lights and labels",
+      "pass": true,
+      "detail": "lit: lead,w1"
+    },
+    {
+      "name": "1440 export: no horizontal overflow",
+      "pass": true,
+      "detail": "0px"
+    },
+    {
+      "name": "1440 workspaces: scores, sum, level, workers",
+      "pass": true,
+      "detail": "2+1+2+2=7 Hard, 2 workers"
+    },
+    {
+      "name": "1440 workspaces: graph edges and verifier",
+      "pass": true,
+      "detail": "9 edges"
+    },
+    {
+      "name": "1440 workspaces: desk lights and labels",
+      "pass": true,
+      "detail": "lit: lead,w1,w2"
+    },
+    {
+      "name": "1440 workspaces: no horizontal overflow",
+      "pass": true,
+      "detail": "0px"
+    },
+    {
+      "name": "390 workspaces: scores, sum, level, workers",
+      "pass": true,
+      "detail": "2+1+2+2=7 Hard, 2 workers"
+    },
+    {
+      "name": "390 workspaces: graph edges and verifier",
+      "pass": true,
+      "detail": "9 edges"
+    },
+    {
+      "name": "390 workspaces: desk lights and labels",
+      "pass": true,
+      "detail": "lit: lead,w1,w2"
+    },
+    {
+      "name": "390 workspaces: no horizontal overflow",
+      "pass": true,
+      "detail": "0px"
+    },
+    {
+      "name": "390 double-booking: scores, sum, level, workers",
+      "pass": true,
+      "detail": "1+2+2+2=7 Hard, 0 workers"
+    },
+    {
+      "name": "390 double-booking: graph edges and verifier",
+      "pass": true,
+      "detail": "9 edges"
+    },
+    {
+      "name": "390 double-booking: desk lights and labels",
+      "pass": true,
+      "detail": "lit: lead"
+    },
+    {
+      "name": "390 double-booking: no horizontal overflow",
+      "pass": true,
+      "detail": "0px"
+    },
+    {
+      "name": "1440 double-booking: scores, sum, level, workers",
+      "pass": true,
+      "detail": "1+2+2+2=7 Hard, 0 workers"
+    },
+    {
+      "name": "1440 double-booking: graph edges and verifier",
+      "pass": true,
+      "detail": "9 edges"
+    },
+    {
+      "name": "1440 double-booking: desk lights and labels",
+      "pass": true,
+      "detail": "lit: lead"
+    },
+    {
+      "name": "1440 double-booking: no horizontal overflow",
+      "pass": true,
+      "detail": "0px"
+    },
+    {
+      "name": "1440: no page errors",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "1440: all assets local",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "390: no page errors",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "390: all assets local",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "390: controls are at least 44px",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "390: zoom button works by touch",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "WebGL lost mid-session: falls back to the graph",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "reduced motion: room holds still",
+      "pass": true,
+      "detail": "0 frames in 1 s"
+    },
+    {
+      "name": "camera: drag orbits",
+      "pass": true,
+      "detail": "0 to 0.95"
+    },
+    {
+      "name": "reduced motion: lights switch at once",
+      "pass": true,
+      "detail": "1 frame(s)"
+    },
+    {
+      "name": "reduced motion: camera jumps, controls still work",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "camera: zoom in button",
+      "pass": true,
+      "detail": "14.46 to 11.857"
+    },
+    {
+      "name": "motion resumes when the preference changes",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "camera: zoom out button",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Pause motion button stops the room",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "camera: orbit buttons",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "camera: reset returns to start",
+      "pass": true,
+      "detail": "0, 14.46"
+    },
+    {
+      "name": "camera: keyboard orbit and zoom",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "camera: Ctrl + scroll zooms",
+      "pass": true,
+      "detail": "13.05"
+    },
+    {
+      "name": "camera: plain scroll moves the page",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "clip recorded",
+      "pass": true,
+      "detail": "evidence/solo-and-delegated.webm"
+    }
+  ]
+}

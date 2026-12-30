@@ -1,6 +1,6 @@
 # L.E.O. Skill PRD
 
-L.E.O. stands for **LLM Execution Orchestrator**.
+L.E.O. stands for **Lean Engineering Output**.
 
 ## Goal
 

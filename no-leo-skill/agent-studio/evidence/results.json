@@ -1,0 +1,162 @@
+{
+  "browser": "Google Chrome, headless",
+  "results": [
+    {
+      "name": "1440px without WebGL: message, graph and examples",
+      "ok": true
+    },
+    {
+      "name": "390px without WebGL: message, graph and examples",
+      "ok": true
+    },
+    {
+      "name": "reduced motion: switches and camera moves are immediate",
+      "ok": true
+    },
+    {
+      "name": "1440px typo: scores, workers, graph, no overflow",
+      "ok": true,
+      "detail": "0 + 0 + 0 + 1 = 1 out of 8, Easy, 0 workers"
+    },
+    {
+      "name": "1440px typo: room lamps, screens and evidence tray",
+      "ok": true,
+      "detail": {
+        "lead": 1,
+        "a": 0,
+        "b": 0
+      }
+    },
+    {
+      "name": "390px typo: scores, workers, graph, no overflow",
+      "ok": true,
+      "detail": "0 + 0 + 0 + 1 = 1 out of 8, Easy, 0 workers"
+    },
+    {
+      "name": "390px typo: room lamps, screens and evidence tray",
+      "ok": true,
+      "detail": {
+        "lead": 1,
+        "a": 0,
+        "b": 0
+      }
+    },
+    {
+      "name": "1440px export: scores, workers, graph, no overflow",
+      "ok": true,
+      "detail": "1 + 1 + 1 + 1 = 4 out of 8, Medium, 1 workers"
+    },
+    {
+      "name": "1440px export: room lamps, screens and evidence tray",
+      "ok": true,
+      "detail": {
+        "lead": 1,
+        "a": 1,
+        "b": 0
+      }
+    },
+    {
+      "name": "390px export: scores, workers, graph, no overflow",
+      "ok": true,
+      "detail": "1 + 1 + 1 + 1 = 4 out of 8, Medium, 1 workers"
+    },
+    {
+      "name": "390px export: room lamps, screens and evidence tray",
+      "ok": true,
+      "detail": {
+        "lead": 1,
+        "a": 1,
+        "b": 0
+      }
+    },
+    {
+      "name": "1440px limits: scores, workers, graph, no overflow",
+      "ok": true,
+      "detail": "2 + 1 + 2 + 2 = 7 out of 8, Hard, 2 workers"
+    },
+    {
+      "name": "1440px limits: room lamps, screens and evidence tray",
+      "ok": true,
+      "detail": {
+        "lead": 1,
+        "a": 1,
+        "b": 1
+      }
+    },
+    {
+      "name": "390px limits: scores, workers, graph, no overflow",
+      "ok": true,
+      "detail": "2 + 1 + 2 + 2 = 7 out of 8, Hard, 2 workers"
+    },
+    {
+      "name": "390px limits: room lamps, screens and evidence tray",
+      "ok": true,
+      "detail": {
+        "lead": 1,
+        "a": 1,
+        "b": 1
+      }
+    },
+    {
+      "name": "1440px orders: scores, workers, graph, no overflow",
+      "ok": true,
+      "detail": "2 + 2 + 2 + 1 = 7 out of 8, Hard, 0 workers"
+    },
+    {
+      "name": "1440px orders: room lamps, screens and evidence tray",
+      "ok": true,
+      "detail": {
+        "lead": 1,
+        "a": 0,
+        "b": 0
+      }
+    },
+    {
+      "name": "390px orders: scores, workers, graph, no overflow",
+      "ok": true,
+      "detail": "2 + 2 + 2 + 1 = 7 out of 8, Hard, 0 workers"
+    },
+    {
+      "name": "390px orders: room lamps, screens and evidence tray",
+      "ok": true,
+      "detail": {
+        "lead": 1,
+        "a": 0,
+        "b": 0
+      }
+    },
+    {
+      "name": "390px: camera buttons work by touch and are at least 44px",
+      "ok": true
+    },
+    {
+      "name": "camera buttons: turn, zoom, reset",
+      "ok": true
+    },
+    {
+      "name": "wheel scrolls the page until the room is clicked",
+      "ok": true
+    },
+    {
+      "name": "3D room can be hidden and shown again",
+      "ok": true
+    },
+    {
+      "name": "drag orbits, then wheel zooms, then reset",
+      "ok": true
+    },
+    {
+      "name": "nothing is drawn while the room is still",
+      "ok": true
+    },
+    {
+      "name": "examples work from the keyboard",
+      "ok": true,
+      "detail": "2 + 1 + 2 + 2 = 7 out of 8, Hard, 2 workers"
+    },
+    {
+      "name": "no page errors and no requests to other hosts",
+      "ok": true
+    }
+  ]
+}
