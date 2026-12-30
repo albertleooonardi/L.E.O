@@ -13,7 +13,21 @@ L.E.O. began as a full application that orchestrated many AI agents and models. 
 
 ## Quick start
 
-Clone this repository, then copy the skill into the project where you want to use it:
+Open Claude Code in the project where you want to use L.E.O., then paste this:
+
+```text
+Set up the L.E.O. skill in this project from https://github.com/albertleooonardi/L.E.O
+Clone the repo to a temporary folder, copy its skills/leo folder to .claude/skills/leo here,
+and don't overwrite an existing copy without asking me. Then tell me how to start using it.
+```
+
+Claude does the setup and may ask you to approve the commands. When it finishes, start a new session and type `/leo`.
+
+Using Codex or Gemini CLI? Paste the same prompt with `.agents/skills/leo` as the destination.
+
+### Manual setup
+
+Clone this repository, then copy the skill into your project:
 
 ```bash
 git clone https://github.com/albertleooonardi/L.E.O.git
