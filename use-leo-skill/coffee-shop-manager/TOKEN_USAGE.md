@@ -46,3 +46,31 @@ Not counted in the table:
 - Reported tokens are not billing.
 - Another session working from the same PRD ran on this computer during Phases 1 and 2, so those wall times may be affected. Whether one ran during Phase 3 was not checked.
 - No shared starter was in the repository. This run used the PRD's fallback stack.
+
+# Token usage: sales CSV and stock filters
+
+A later run, separate from the phases above. None of its tokens are in the earlier tables.
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-30 |
+| Model | `claude-opus-5-6` |
+| Run mode | `/leo Long Run`, fresh session |
+| Lead agents | 1 |
+| Workers started | 0 |
+
+| Category | Lead | Workers | Total |
+| --- | ---: | ---: | ---: |
+| Uncached input | 16 | 0 | 16 |
+| Cache reads | 600,462 | 0 | 600,462 |
+| Cache writes | 111,397 | 0 | 111,397 |
+| Output | 14,117 | 0 | 14,117 |
+| **Total tokens** | **725,992** | **0** | **725,992** |
+| Model calls | 7 | 0 | 7 |
+| Wall time | 3 min 19 s | n/a | 3 min 19 s |
+| Cost | Unavailable | n/a | Unavailable |
+
+- **Reporting window (UTC):** 15:27:44, when the prompt was sent, to 15:31:04, the last response recorded when usage was read. Both features, the final test run, and the screenshot review are included.
+- **Not counted:** the closing calls that wrote this section and the final reply. Their usage is unavailable because this was written before they ended.
+- **Source:** the usage fields in the Claude Code session transcript, counting each call once by message ID. Not checked against `/usage`. The session has no worker transcripts.
+- **Limits:** cache reads count the same context again on every call. The context also includes this computer's own tool and skill lists, so another setup would give different numbers.

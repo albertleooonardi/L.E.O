@@ -9,11 +9,25 @@ L.E.O. began as a full application that orchestrated many AI agents and models. 
 [Quick start](#quick-start) · [Modes](#modes) · [From orchestrator to skill](#from-orchestrator-to-skill) · [How it works](#how-the-skill-works) · [Benchmarks](#what-the-benchmarks-show) · [Product requirements](docs/leo-skill-prd.md)
 
 > [!NOTE]
-> Lower token use is the goal. L.E.O. used fewer reported tokens in 5 of the 13 recorded comparisons below. The runs do not establish consistent savings.
+> Lower token use is the goal. L.E.O. used fewer reported tokens in 6 of the 15 recorded comparisons below. The runs do not establish consistent savings.
 
 ## Quick start
 
-Clone this repository, then copy the skill into the project where you want to use it:
+Open Claude Code in the project where you want to use L.E.O., then paste this:
+
+```text
+Set up the L.E.O. skill in this project from https://github.com/albertleooonardi/L.E.O
+Clone the repo to a temporary folder, copy its skills/leo folder to .claude/skills/leo here,
+and don't overwrite an existing copy without asking me. Then tell me how to start using it.
+```
+
+Claude does the setup and may ask you to approve the commands. When it finishes, start a new session and type `/leo`.
+
+Using Codex or Gemini CLI? Paste the same prompt with `.agents/skills/leo` as the destination.
+
+### Manual setup
+
+Clone this repository, then copy the skill into your project:
 
 ```bash
 git clone https://github.com/albertleooonardi/L.E.O.git
@@ -151,8 +165,10 @@ Each row compares the same brief with and without L.E.O. A negative number means
 | Claude Code | [Earthlight](#claude-code-comparison--earthlight) | Long Run | **−13.29%** |
 | Claude Code | [Interrupted bookings migration](#claude-code-comparison--interrupted-bookings-migration) | Long Run + Resume | **−11.90%** |
 | Claude Code | [Offline inventory reservations](#claude-code-comparison--offline-inventory-reservations) | Three phases | **−24.00%** |
+| Claude Code | [Coffee Shop Manager](#claude-code-comparison--coffee-shop-manager) | Long Run + Resume | **−30.05%** |
+| Claude Code | [Agent Studio](#claude-code-comparison--agent-studio) | Long Run | +8.23% |
 
-Plain Codex used fewer tokens in seven of eight comparisons, and the larger tasks tied on their scored functional checks. L.E.O. used fewer reported tokens in four of five Claude Code comparisons. Session history, loaded skills, or reporting boundaries differed in those manual runs. Each row is a single pair, and the results do not establish repeatable savings or better creative output.
+Plain Codex used fewer tokens in seven of eight comparisons, and the larger tasks tied on their scored functional checks. L.E.O. used fewer reported tokens in five of seven Claude Code comparisons. The Coffee Shop figure narrows to −13.66% once separately logged closing calls are included. Session history, loaded skills, or reporting boundaries differed in those manual runs. Each row is a single pair, and the results do not establish repeatable savings or better creative output.
 
 To test this yourself, run the [manual Claude Code comparison](evals/claude-code-manual.md) with the same model and brief in a fresh plain session and a fresh L.E.O. session.
 
@@ -336,9 +352,9 @@ L.E.O. reported **24.0% fewer tokens** at the same measured score, calculated as
 
 [LinkedIn carousel PDF](output/pdf/leo-linkedin-carousel.pdf) shows this benchmark alongside the L.E.O. workflow and app-to-skill transition.
 
-[![Coffee shop order walkthrough with plain Claude on the left and L.E.O. on the right](evals/results/claude-coffee-comparison/side-by-side.png)](evals/results/claude-coffee-comparison/coffee-shop-side-by-side.webm)
+![Animated coffee shop walkthrough with plain Claude on the left and L.E.O. on the right](evals/results/claude-coffee-comparison/coffee-shop-side-by-side.gif)
 
-[Play or download the 20-second video](evals/results/claude-coffee-comparison/coffee-shop-side-by-side.webm). The edited walkthrough uses actual browser captures from both apps and shows order entry, payment, readiness, stock, and reporting.
+The looping walkthrough uses browser captures from both apps and shows order entry, payment, readiness, stock, and reporting.
 
 Both production builds passed. I reran both projects' API and Chrome suites against disposable databases. The suites have different granularity, so the output score uses the same [eight PRD criteria](PRD.md#shared-acceptance-scorecard) for each app.
 
@@ -364,3 +380,53 @@ The suites also exercised walk-in ordering, stock deliveries and waste, low-stoc
 The raw logs show **30.05% fewer reported tokens** with L.E.O. Including its separately logged 481,427 Phase 2 closing tokens narrows the difference to **13.66% fewer**, before any uncounted Phase 3 calls. The reporting windows differ and the runs overlapped on one machine, so the pair does not establish a repeatable cost or speed difference.
 
 [Plain test output](evals/results/claude-coffee-comparison/plain-tests.txt) · [L.E.O. test output](evals/results/claude-coffee-comparison/leo-tests.txt) · [Plain token log](no-leo-skill/coffee-shop-manager/TOKEN_USAGE.md) · [L.E.O. token log](use-leo-skill/coffee-shop-manager/TOKEN_USAGE.md)
+
+## Claude Code comparison — Agent Studio
+
+![Animated Agent Studio comparison with plain Claude Code on the left and L.E.O. on the right](evals/results/claude-agent-studio-comparison/agent-studio-side-by-side.gif)
+
+Both apps run the same steps: an easy task, a medium task, a hard task, then turning the 3D room.
+
+One agent built each version of this 3D studio, with no workers. The room, controls, and 2D fallback depended on the same unsettled example data, so splitting the work would have added coordination. The workers shown on screen are simulated examples inside the app.
+
+```mermaid
+flowchart LR
+    A["Inspect brief and workspace"] --> B["One agent builds shared data, 3D room, and 2D graph"]
+    B --> C["Browser checks and visual review"]
+    C --> D["Fix camera loop, mobile overlap, and fallback layout"]
+    D --> E["67/67 browser checks passed"]
+```
+
+| Recorded run | Workers | Total tokens | Wall time | Saved browser suite |
+| --- | ---: | ---: | ---: | ---: |
+| Plain Claude Code | 0 | 1,790,546 | 9m 12s | 27/27 |
+| Claude Code with L.E.O. | 0 | 1,937,940 | 12m 37s | 67/67 |
+
+L.E.O. reported **8.23% more tokens** and took **3m 25s longer** in this pair. Both browser suites covered the four examples, desktop and mobile layouts, camera controls, reduced motion, and WebGL fallback. Their check counts differ in granularity and do not establish a difference in output quality.
+
+### Why L.E.O. used more tokens here
+
+| Category | Plain Claude Code | Claude Code with L.E.O. | Difference | Share of gap |
+| --- | ---: | ---: | ---: | ---: |
+| Cache reads | 1,602,605 | 1,735,193 | +132,588 | 90% |
+| Cache writes | 135,561 | 144,622 | +9,061 | 6% |
+| Output | 52,350 | 58,089 | +5,739 | 4% |
+| Uncached input | 30 | 36 | +6 | <1% |
+| **Total** | **1,790,546** | **1,937,940** | **+147,394** | |
+| Model calls | 14 | 15 | +1 | |
+
+About 90% of the gap is context that was read again. Every model call re-reads the conversation so far, about 115,000 tokens per call here, and L.E.O. made one more call. Average tokens per call were within about 1% of each other. The plain log includes the call that wrote its usage report and the L.E.O. log does not, so the real gap may be larger.
+
+[Plain decision log](no-leo-skill/agent-studio/ASO_DECISION.md) · [Plain token log](no-leo-skill/agent-studio/TOKEN_USAGE.md) · [Plain browser evidence](no-leo-skill/agent-studio/evidence/results.json)
+
+The real builds each used one lead and zero workers. A second plain attempt has no usage record or saved browser results and is excluded.
+
+L.E.O.'s browser suite recorded **67 checks** versus **27** in the plain run. For each example and viewport, L.E.O. separately asserted scoring, graph edges and verifier, desk lights and labels, and horizontal overflow. The plain suite grouped scoring, worker count, graph, and overflow into a single assertion per example and viewport. L.E.O. also recorded individual camera tests for drag, zoom, reset, keyboard controls, and scroll behavior. The more detailed verification is a plausible contributor to its higher reported token use. The aggregate logs cannot show how much the checks cost or establish that the extra assertions explain the full difference.
+
+[Build analysis](evals/results/agent-studio-aso.md) · [Decision log](use-leo-skill/agent-studio/ASO_DECISION.md) · [Token log](use-leo-skill/agent-studio/TOKEN_USAGE.md) · [Browser evidence](use-leo-skill/agent-studio/evidence/results.json) · [Carousel PDF](output/pdf/leo-linkedin-carousel.pdf)
+
+## Next update — Agent Swarm Optimization (ASO)
+
+ASO is in testing and planned for the next L.E.O. update. It decides how many agents a task needs. One lead scores the task, hands off a separate piece of work only when that is worth the coordination, and then integrates and verifies the result. If nothing is worth handing off, the lead works alone.
+
+No Claude Code build on this page used a worker. The Agent Studio run tried the scoring step, which chose to work solo, so it does not test a swarm. Whether adding workers saves tokens or improves the output is still unmeasured.
