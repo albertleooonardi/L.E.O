@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inventory</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Inventory</h1>
+      <p id="connection" role="status">Connecting</p>
+    </header>
+
+    <section aria-labelledby="stock-title">
+      <h2 id="stock-title">Available stock</h2>
+      <dl id="stock"></dl>
+      <p id="stock-note" class="note"></p>
+    </section>
+
+    <section aria-labelledby="reserve-title">
+      <h2 id="reserve-title">Reserve units</h2>
+      <form id="reserve">
+        <label>SKU <select name="sku" required></select></label>
+        <label>Quantity
+          <input name="quantity" type="number" min="1" max="1000000" step="1" value="1" required>
+        </label>
+        <button>Reserve</button>
+      </form>
+      <p id="form-error" class="note" role="alert"></p>
+    </section>
+
+    <section aria-labelledby="requests-title">
+      <h2 id="requests-title">Your requests</h2>
+      <p id="empty" class="note">Requests made in this browser appear here.</p>
+      <ol id="requests"></ol>
+    </section>
+  </main>
+</body>
+</html>

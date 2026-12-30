@@ -1,0 +1,145 @@
+:root {
+  --wall: #1f4a50;
+  --wall-text: #eef5f3;
+  --floor: #dfe9e6;
+  --ink: #16312f;
+  --glow: #ffd36b;
+  --pending: #7a4b00;
+  --accepted: #14603a;
+  --rejected: #98243a;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--floor);
+  color: var(--ink);
+  font: 1.0625rem/1.5 "Avenir Next", Seravek, "Segoe UI", Ubuntu, sans-serif;
+}
+
+header, main { padding-inline: max(1.5rem, calc((100vw - 60rem) / 2)); }
+
+header {
+  background: var(--wall);
+  color: var(--wall-text);
+  padding-bottom: 2rem;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(1.75rem, 5vw, 2.75rem);
+  font-weight: 600;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+h2 { margin: 0 0 1rem; font-size: 1.25rem; font-weight: 600; }
+
+#connection { margin: 0.5rem 0 0; }
+
+/* One pendant lamp per available unit, lit only while the count is live. */
+#lamps {
+  display: flex;
+  gap: clamp(0.5rem, 3vw, 2.5rem);
+  height: 14.5rem;
+}
+
+.lamp {
+  position: relative;
+  flex: 0 1 6rem;
+  height: 9rem;
+  background: linear-gradient(var(--wall-text), var(--wall-text)) top / 2px 100% no-repeat;
+}
+.lamp:nth-child(3n + 2) { height: 11rem; }
+.lamp:nth-child(3n) { height: 7.5rem; }
+
+.lamp::before, .lamp::after { content: ""; position: absolute; left: 0; right: 0; }
+
+.lamp::before { /* shade */
+  bottom: 0;
+  height: 3rem;
+  background: #7d9a9a;
+  clip-path: polygon(38% 0, 62% 0, 100% 100%, 0 100%);
+}
+
+.lamp::after { /* light */
+  top: 100%;
+  height: 2.5rem;
+  background: linear-gradient(var(--glow), transparent);
+  clip-path: polygon(8% 0, 92% 0, 100% 100%, 0 100%);
+  opacity: 0;
+}
+
+.live .lamp::before { background: var(--glow); }
+.live .lamp::after { opacity: 0.45; }
+
+main {
+  display: grid;
+  grid-template-columns: 16rem 1fr;
+  gap: 2rem 4rem;
+  padding-block: 2.5rem 4rem;
+}
+
+label { display: block; margin-bottom: 0.25rem; }
+
+.row { display: flex; gap: 0.5rem; }
+
+input, button {
+  min-height: 2.75rem;
+  border-radius: 4px;
+  font: inherit;
+}
+
+input {
+  width: 6rem;
+  padding: 0 0.75rem;
+  border: 1px solid #5d7a77;
+  background: #fff;
+  color: inherit;
+}
+
+button {
+  padding: 0 1.25rem;
+  border: 0;
+  background: var(--wall);
+  color: var(--wall-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+button:hover { background: #163a3f; }
+
+:focus-visible { outline: 3px solid #b46a00; outline-offset: 2px; }
+
+#problem { margin: 0.75rem 0 0; color: var(--rejected); }
+#problem:empty { display: none; }
+
+#empty { margin: 0; }
+
+#requests { margin: 0; padding: 0; list-style: none; }
+
+#requests li {
+  display: grid;
+  grid-template-columns: 6.5rem 1fr auto;
+  gap: 0 1rem;
+  padding: 0.875rem 0;
+  border-top: 1px solid #b4c8c4;
+}
+#requests li:first-child { border-top: 0; padding-top: 0; }
+
+.status { font-weight: 600; order: -1; }
+.what { font-weight: 600; }
+.detail { grid-column: 2; }
+.when { grid-column: 3; grid-row: 1; font-variant-numeric: tabular-nums; }
+
+[data-status="pending"] .status { color: var(--pending); }
+[data-status="accepted"] .status { color: var(--accepted); }
+[data-status="rejected"] .status { color: var(--rejected); }
+
+@media (max-width: 44rem) {
+  main { grid-template-columns: 1fr; }
+  #lamps { height: 12.5rem; }
+  .lamp { height: 7.5rem; }
+  .lamp:nth-child(3n + 2) { height: 9rem; }
+  .lamp:nth-child(3n) { height: 6.5rem; }
+}

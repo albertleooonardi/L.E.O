@@ -1,0 +1,35 @@
+@import "tailwindcss";
+@import "@fontsource-variable/bricolage-grotesque/opsz.css";
+
+/* The room is cool (enamel blue on pale grey); the only warm colours come from the drinks. */
+@theme {
+  --font-sans: "Bricolage Grotesque Variable", system-ui, sans-serif;
+  --color-room: #e8edf3;
+  --color-ink: #17233f;
+  --color-soft: #52607c;
+  --color-line: #c3cedc;
+  --color-enamel: #2347c5;
+  --color-enamel-dark: #1a3699;
+  --color-pay: #ffd257;
+  --color-done: #14694a;
+  --color-stop: #b3261e;
+}
+
+@layer base {
+  html { background: var(--color-room); color: var(--color-ink); }
+  body { font-variant-numeric: tabular-nums; min-height: 100dvh; }
+  :focus-visible { outline: 3px solid var(--color-enamel); outline-offset: 2px; }
+  button:not(:disabled) { cursor: pointer; }
+}
+
+@utility shelf { border-bottom: 5px solid var(--color-ink); }
+
+/* A finished drink pours in from the bottom of its glass. */
+.pour { transition: clip-path 1.1s cubic-bezier(0.3, 0, 0.2, 1); }
+
+@media (prefers-reduced-motion: reduce) {
+  .pour { transition: none; }
+}
+@media print {
+  .no-print { display: none !important; }
+}

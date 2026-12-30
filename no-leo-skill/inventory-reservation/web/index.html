@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lamp reservations</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <div id="lamps" aria-hidden="true"></div>
+    <h1 id="stock" aria-live="polite">Checking stock</h1>
+    <p id="connection" role="status">Connecting</p>
+  </header>
+  <main>
+    <form id="reserve">
+      <h2>Reserve lamps</h2>
+      <label for="quantity">Quantity</label>
+      <div class="row">
+        <input id="quantity" type="number" min="1" step="1" value="1" required>
+        <button type="submit">Reserve</button>
+      </div>
+      <p id="problem" role="alert"></p>
+    </form>
+    <section aria-labelledby="requests-title">
+      <h2 id="requests-title">Your requests</h2>
+      <p id="empty">Requests you make on this device appear here.</p>
+      <ul id="requests" aria-live="polite"></ul>
+    </section>
+  </main>
+  <noscript>This page needs JavaScript to reserve lamps.</noscript>
+  <script src="/app.js"></script>
+</body>
+</html>
