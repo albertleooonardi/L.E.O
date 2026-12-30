@@ -1,0 +1,18 @@
+{
+  "name": "leo",
+  "description": "Route substantial coding tasks to L.E.O. for focused verification and checkpointed handoffs.",
+  "version": "0.1.0",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "printf '%s\\n' 'L.E.O. routing: Before implementing a task with multiple independently verifiable milestones, a risky migration or integration, or an expected session handoff, invoke the leo:leo skill in Long Run mode. Use Resume when continuing from a requested L.E.O. checkpoint. Continue the chosen workflow on follow-ups for the same task. For a small, self-contained change, work directly unless the user asks for L.E.O.'"
+          }
+        ]
+      }
+    ]
+  }
+}

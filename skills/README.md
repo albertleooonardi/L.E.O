@@ -20,4 +20,18 @@ Start a session in the target repository and ask for a mode:
 
 In Codex you can reference `$leo`. In Claude Code you can invoke `/leo` with a mode and task. Gemini CLI lists discovered skills with `/skills list` and can activate the skill from a request. Mode names travel with the skill.
 
+## Automatic Long Run routing in Claude Code
+
+From the repository where you want Claude to work, start Claude Code with the path to this L.E.O. checkout:
+
+```sh
+claude --plugin-dir /path/to/L.E.O
+```
+
+The opt-in [Claude plugin](../.claude-plugin/plugin.json) includes the same `leo` skill. Its session-start hook adds a short instruction to select Long Run for substantial changes with independently verifiable milestones, risky integrations or migrations, and work likely to span sessions. A small, self-contained edit should go directly to implementation. The hook adds the routing instruction and Claude decides whether to invoke the skill for the request. The plugin's explicit invocation is `/leo:leo`.
+
+Try asking for a multi-step feature with tests in one fresh session and a typo fix in another. Check whether Claude invokes `leo:leo` for the feature and handles the typo directly. For a plain-Claude control, start without the plugin and make sure the session cannot discover another installed copy. [Claude Code plugin loading](https://code.claude.com/docs/en/plugins/overview) · [SessionStart hooks](https://code.claude.com/docs/en/hooks#sessionstart)
+
+A Claude Code 2.1.332 smoke test confirmed that a three-milestone migration handoff prompt invoked `leo:leo` without a slash command. A separate typo prompt completed without a skill call. These checks cover two example prompts.
+
 See the [PRD](../docs/leo-skill-prd.md) for acceptance criteria and the benchmark plan.

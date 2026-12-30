@@ -1,11 +1,13 @@
 ---
 name: leo
-description: Complete coding tasks with focused verification. Use for L.E.O. Quick, Long Run, Multitask, Review, Review Plan, Compact, Resume, or Status.
+description: Use when the user asks to implement and verify a multi-step change, build and test an app against acceptance criteria, coordinate independent coding tasks, review a plan for testable requirements, or checkpoint or resume unfinished coding work. Also use for explicit L.E.O. mode requests.
 ---
 
 # L.E.O.
 
 Use the target and acceptance criteria already supplied. Fill in gaps that affect correctness. Choose Quick for narrow work and Long Run for work with meaningful verification or handoff boundaries.
+
+Apply the selected workflow to follow-up turns that continue the same task until the target is verified, paused, or replaced. Keep the same acceptance criteria across those turns unless the user changes them.
 
 ## Quick and Long Run
 
