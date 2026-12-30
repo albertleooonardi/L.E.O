@@ -20,6 +20,27 @@ Start a session in the target repository and ask for a mode:
 
 In Codex you can reference `$leo`. In Claude Code you can invoke `/leo` with a mode and task. Gemini CLI lists discovered skills with `/skills list` and can activate the skill from a request. Mode names travel with the skill.
 
+## Claude Code slash commands
+
+Type `/leo-` in the command picker to find the mode shortcuts. For a standalone install, copy the files from [`commands/`](../commands/) into the target project's `.claude/commands/` alongside the installed skill. The plugin includes them under `/leo:leo-`, such as `/leo:leo-resume`.
+
+| Standalone command | Example argument |
+| --- | --- |
+| `/leo-quick` | `Fix the failing parser test` |
+| `/leo-long-run` | `Implement PRD.md` |
+| `/leo-multitask` | `Implement the API and settings page` |
+| `/leo-review` | `Review the current diff` |
+| `/leo-review-plan` | `docs/feature.md` |
+| `/leo-compact` | `.leo/checkpoints/feature.md` |
+| `/leo-resume` | `.leo/checkpoints/feature.md` |
+| `/leo-status` | `.leo/checkpoints/feature.md` |
+
+The original `/leo` and `/leo:leo` entrypoints also remain available.
+
+## Agent allocation in Long Run and Multitask
+
+L.E.O. scores scope, uncertainty, risk, and verification to classify the task as Easy, Medium, or Hard. It then decides separately whether an independent handoff is worth the coordination cost. Hard tasks can still run solo. When delegation is authorized and available, the default allocation considers one worker for Medium and up to two for Hard. See the [scoring and allocation rubric](leo/references/agent-allocation.md).
+
 ## Automatic Long Run routing in Claude Code
 
 From the repository where you want Claude to work, start Claude Code with the path to this L.E.O. checkout:

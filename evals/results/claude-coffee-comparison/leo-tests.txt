@@ -1,0 +1,42 @@
+
+> build
+> tsc --noEmit && vite build
+
+vite v8.4.6 building client environment for production...
+transforming...
+✓ 60 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                                                                0.73 kB │ gzip:   0.45 kB
+dist/assets/atkinson-hyperlegible-next-extra-wght-normal-B7--D2re.woff2        7.24 kB
+dist/assets/gabarito-latin-ext-wght-normal-M0s4hi9V.woff2                     11.22 kB
+dist/assets/gabarito-extra-wght-normal-CnmPR7Oh.woff2                         13.47 kB
+dist/assets/atkinson-hyperlegible-next-latin-ext-wght-normal-CEqc2yT1.woff2   18.37 kB
+dist/assets/gabarito-latin-wght-normal-CvFBG7FT.woff2                         32.84 kB
+dist/assets/atkinson-hyperlegible-next-latin-wght-normal-C_xdwKcO.woff2       33.26 kB
+dist/assets/index-DRv0vptA.css                                                22.84 kB │ gzip:   5.51 kB
+dist/assets/index-CPFzc5zn.js                                                313.25 kB │ gzip: 100.07 kB
+
+✓ built in 144ms
+.............................................                            [100%]
+45 passed in 18.48s
+
+> test
+> playwright test
+
+
+Running 5 tests using 3 workers
+
+(node:96296) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:96295) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:96297) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  2 phase1.spec.js:10:1 › guest scans a printed table code, orders, and tracks (3.4s)
+  ✓  4 phase1.spec.js:38:1 › guest becomes a member, orders pickup, and keeps history private (1.3s)
+  ✓  3 phase3.spec.js:10:1 › guest latte waits for milk, then becomes ready and shows on the dashboard (12.8s)
+  ✓  1 phase2.spec.js:10:1 › one guest QR order, from placement through payment, preparation, and closure (19.0s)
+  ✓  5 phase2.spec.js:81:1 › cashier creates a walk-in order (471ms)
+
+  5 passed (21.2s)

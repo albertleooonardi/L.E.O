@@ -331,3 +331,36 @@ Both apps passed their server suites and two Chrome scenarios on fresh databases
 L.E.O. reported **24.0% fewer tokens** at the same measured score, calculated as `(2,899,984 − 2,204,023) ÷ 2,899,984 × 100`. The logs exclude parts of the final reporting turn, and plain Claude loaded additional skills. Both arms kept their own sessions across all three phases. The L.E.O. arm explicitly used `/leo` in each phase, so this pair measures neither automatic activation nor a fresh-session checkpoint handoff.
 
 [Plain browser evidence](no-leo-skill/inventory-reservation/evidence/2-accepted-and-rejected.png) · [L.E.O. browser evidence](use-leo-skill/inventory-reservations/screenshots/two-clients-synced.png) · [Plain usage log](no-leo-skill/inventory-reservation/TOKEN_USAGE.md) · [L.E.O. usage log](use-leo-skill/inventory-reservations/TOKEN_USAGE.md)
+
+## Claude Code comparison — Coffee Shop Manager
+
+[LinkedIn carousel PDF](output/pdf/leo-linkedin-carousel.pdf) shows this benchmark alongside the L.E.O. workflow and app-to-skill transition.
+
+[![Coffee shop order walkthrough with plain Claude on the left and L.E.O. on the right](evals/results/claude-coffee-comparison/side-by-side.png)](evals/results/claude-coffee-comparison/coffee-shop-side-by-side.webm)
+
+[Play or download the 20-second video](evals/results/claude-coffee-comparison/coffee-shop-side-by-side.webm). The edited walkthrough uses actual browser captures from both apps and shows order entry, payment, readiness, stock, and reporting.
+
+Both production builds passed. I reran both projects' API and Chrome suites against disposable databases. The suites have different granularity, so the output score uses the same [eight PRD criteria](PRD.md#shared-acceptance-scorecard) for each app.
+
+| Shared criterion | Plain Claude Code | L.E.O. |
+| --- | --- | --- |
+| Guest QR order and private tracking | Pass | Pass |
+| Member registration, pickup, and private history | Pass | Pass |
+| Cashier and barista permission boundaries | Pass | Pass |
+| Payment, repeat-payment protection, and closing | Pass | Pass |
+| Paid queue, drink completion, and customer progress | Pass | Pass |
+| Manager sales and correct staff credit | Pass | Pass |
+| Exact latte deduction once, including retries and restart | Pass | Pass |
+| Shortage leaves the drink open and inventory unchanged | Pass | Pass |
+| **Score** | **8/8** | **8/8** |
+
+The suites also exercised walk-in ordering, stock deliveries and waste, low-stock reporting, and mobile layouts. Verification covers the PRD and the supplied automated suites.
+
+| Reported usage | Plain Claude Code | L.E.O. |
+| --- | ---: | ---: |
+| Combined tokens | 2,937,513 | 2,054,932 |
+| Wall time | 16m 31s | 12m 24s |
+
+The raw logs show **30.05% fewer reported tokens** with L.E.O. Including its separately logged 481,427 Phase 2 closing tokens narrows the difference to **13.66% fewer**, before any uncounted Phase 3 calls. The reporting windows differ and the runs overlapped on one machine, so the pair does not establish a repeatable cost or speed difference.
+
+[Plain test output](evals/results/claude-coffee-comparison/plain-tests.txt) · [L.E.O. test output](evals/results/claude-coffee-comparison/leo-tests.txt) · [Plain token log](no-leo-skill/coffee-shop-manager/TOKEN_USAGE.md) · [L.E.O. token log](use-leo-skill/coffee-shop-manager/TOKEN_USAGE.md)
