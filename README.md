@@ -9,7 +9,7 @@ L.E.O. began as a full application that orchestrated many AI agents and models. 
 [Quick start](#quick-start) · [Modes](#modes) · [From orchestrator to skill](#from-orchestrator-to-skill) · [How it works](#how-the-skill-works) · [Benchmarks](#what-the-benchmarks-show) · [Product requirements](docs/leo-skill-prd.md)
 
 > [!NOTE]
-> Lower token use is the goal. L.E.O. used fewer reported tokens in 5 of the 13 recorded comparisons below. The runs do not establish consistent savings.
+> Lower token use is the goal. L.E.O. used fewer reported tokens in 6 of the 15 recorded comparisons below. The runs do not establish consistent savings.
 
 ## Quick start
 
@@ -165,8 +165,10 @@ Each row compares the same brief with and without L.E.O. A negative number means
 | Claude Code | [Earthlight](#claude-code-comparison--earthlight) | Long Run | **−13.29%** |
 | Claude Code | [Interrupted bookings migration](#claude-code-comparison--interrupted-bookings-migration) | Long Run + Resume | **−11.90%** |
 | Claude Code | [Offline inventory reservations](#claude-code-comparison--offline-inventory-reservations) | Three phases | **−24.00%** |
+| Claude Code | [Coffee Shop Manager](#claude-code-comparison--coffee-shop-manager) | Long Run + Resume | **−30.05%** |
+| Claude Code | [Agent Studio](#claude-code-comparison--agent-studio) | Long Run | +8.23% |
 
-Plain Codex used fewer tokens in seven of eight comparisons, and the larger tasks tied on their scored functional checks. L.E.O. used fewer reported tokens in four of five Claude Code comparisons. Session history, loaded skills, or reporting boundaries differed in those manual runs. Each row is a single pair, and the results do not establish repeatable savings or better creative output.
+Plain Codex used fewer tokens in seven of eight comparisons, and the larger tasks tied on their scored functional checks. L.E.O. used fewer reported tokens in five of seven Claude Code comparisons. The Coffee Shop figure narrows to −13.66% once separately logged closing calls are included. Session history, loaded skills, or reporting boundaries differed in those manual runs. Each row is a single pair, and the results do not establish repeatable savings or better creative output.
 
 To test this yourself, run the [manual Claude Code comparison](evals/claude-code-manual.md) with the same model and brief in a fresh plain session and a fresh L.E.O. session.
 
@@ -381,6 +383,10 @@ The raw logs show **30.05% fewer reported tokens** with L.E.O. Including its sep
 
 ## Claude Code comparison — Agent Studio
 
+![Animated Agent Studio comparison with plain Claude Code on the left and L.E.O. on the right](evals/results/claude-agent-studio-comparison/agent-studio-side-by-side.gif)
+
+Both apps run the same steps: an easy task, a medium task, a hard task, then turning the 3D room.
+
 One agent built each version of this 3D studio, with no workers. The room, controls, and 2D fallback depended on the same unsettled example data, so splitting the work would have added coordination. The workers shown on screen are simulated examples inside the app.
 
 ```mermaid
@@ -413,11 +419,7 @@ About 90% of the gap is context that was read again. Every model call re-reads t
 
 [Plain decision log](no-leo-skill/agent-studio/ASO_DECISION.md) · [Plain token log](no-leo-skill/agent-studio/TOKEN_USAGE.md) · [Plain browser evidence](no-leo-skill/agent-studio/evidence/results.json)
 
-| Plain Claude Code | Claude Code with L.E.O. |
-| --- | --- |
-| ![Plain Agent Studio room and simulated graph](no-leo-skill/agent-studio/evidence/1440-orders.png) | ![L.E.O. Agent Studio room and simulated graph](use-leo-skill/agent-studio/evidence/1440-workspaces.png) |
-
-Both images show simulated scenarios. The real builds each used one lead and zero workers. A second plain attempt has no usage record or saved browser results and is excluded.
+The real builds each used one lead and zero workers. A second plain attempt has no usage record or saved browser results and is excluded.
 
 L.E.O.'s browser suite recorded **67 checks** versus **27** in the plain run. For each example and viewport, L.E.O. separately asserted scoring, graph edges and verifier, desk lights and labels, and horizontal overflow. The plain suite grouped scoring, worker count, graph, and overflow into a single assertion per example and viewport. L.E.O. also recorded individual camera tests for drag, zoom, reset, keyboard controls, and scroll behavior. The more detailed verification is a plausible contributor to its higher reported token use. The aggregate logs cannot show how much the checks cost or establish that the extra assertions explain the full difference.
 
